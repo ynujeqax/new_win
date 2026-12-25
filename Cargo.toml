@@ -1,33 +1,125 @@
-[workspace]
-resolver = "3"
-members = [
-    "crates/core",
-    "crates/config",
-    "crates/platform",
-    "crates/ui",
-    "apps/shell",
-    "apps/settings",
-]
-
-[workspace.package]
+[package]
+name = "new_win"
+version = "2.0.0"
 edition = "2024"
-version = "1.0.6"
-license = "MIT"
+publish = false
+default-run = "new_win"
 
-[workspace.dependencies]
-newwin-core = { path = "crates/core" }
-newwin-config = { path = "crates/config" }
-newwin-platform = { path = "crates/platform" }
-newwin-ui = { path = "crates/ui" }
-windows = "0.62.2"
-windows-core = "0.62.2"
-serde = { version = "1.0.229", features = ["derive"] }
-toml = "1.1.8"
-log = { version = "0.4.34", features = ["std"] }
+[[bin]]
+name = "setup"
+path = "src/setup.rs"
+test = false
+
+[features]
+test-profile = []
+
+[dependencies]
+num-bigint = "0.4"
+num-rational = "0.4"
+unicode-segmentation = "1.14"
+
+[target.'cfg(windows)'.dependencies]
+# Already part of windows. Its implement macro needs the crate by name.
+windows-core = "0.62"
+# Point and matrix types of the Direct2D calls. Also already part of windows.
+windows-numerics = "0.3"
+# The list type of WinRT calls, such as the Share window. Part of windows too.
+windows-collections = "0.3"
+windows = { version = "0.62.2", features = [
+    "ApplicationModel_DataTransfer",
+    "Data_Pdf",
+    "Graphics_DirectX_Direct3D11",
+    "Media_Control",
+    "Media_Core",
+    "Media_MediaProperties",
+    "Media_Playback",
+    "Storage_Streams",
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Devices_Radios",
+    "Networking_Connectivity",
+    "UI_ViewManagement",
+    "Security_Authorization_AppCapabilityAccess",
+    "Wdk_Foundation",
+    "Wdk_Graphics_Direct3D",
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
+    "Win32_Data_Xml_XmlLite",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Display",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Devices_Properties",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_WinRT",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Graphics_Dwm",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_System_DataExchange",
+    "Win32_System_Environment",
+    "Win32_System_EventLog",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Pipes",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SecurityCenter",
+    "Win32_System_Services",
+    "Win32_System_RemoteDesktop",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_System_Threading",
+    "Win32_System_SystemServices",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_System_TpmBaseServices",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_RichEdit",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Registry",
+    "Win32_System_RestartManager",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
-opt-level = 3
-lto = "fat"
-codegen-units = 1
-panic = "abort"
-strip = true
+lto = "thin"
+strip = "debuginfo"

@@ -1,0 +1,554 @@
+//! On-demand compositor thumbnails. No screen captures or image files.
+use super::*;
+use crate::workspace::{controls, window::emit};
+use new_win::start::menu::pixels;
+use windows::{
+    Win32::{
+        Graphics::{Dwm::*, Gdi::*},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::Controls::DRAWITEMSTRUCT,
+    },
+    core::{BOOL, Error, w},
+};
+
+pub const SHOW: usize = 2;
+pub const LEAVE: usize = 3;
+pub const CARD: u16 = 210;
+pub const CLOSE: u16 = 220;
+pub const PREVIOUS: u16 = 230;
+pub const NEXT: u16 = 231;
+pub const BODY: u16 = 240;
+const LIMIT: usize = 5;
+
+fn fit(source: SIZE, bounds: RECT) -> Option<RECT> {
+    let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+    if source.cx <= 0 || source.cy <= 0 || w < 1 || h < 1 {
+        return None;
+    }
+    let scale = (f64::from(w) / f64::from(source.cx)).min(f64::from(h) / f64::from(source.cy));
+    let (width, height) = (
+        (f64::from(source.cx) * scale).round() as i32,
+        (f64::from(source.cy) * scale).round() as i32,
+    );
+    let left = bounds.left + (w - width) / 2;
+    let top = bounds.top + (h - height) / 2;
+    Some(RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    })
+}
+
+fn rect(window: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(window, &mut r) }.ok()?;
+    Some(r)
+}
+
+pub fn over(window: HWND) -> bool {
+    let Some(r) = rect(window) else {
+        return false;
+    };
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p).is_ok() && PtInRect(&r, p).as_bool() }
+}
+
+pub(super) struct Live(isize);
+impl Live {
+    /// Nothing is shown until `place`.
+    pub(super) fn of(parent: HWND, source: HWND) -> Option<Self> {
+        unsafe { DwmRegisterThumbnail(parent, source) }
+            .ok()
+            .map(Self)
+    }
+
+    /// `rects` holds the place in the parent and the part of the source
+    /// window, `frame` the source window on the screen.
+    pub(super) fn place(&self, rects: Option<(RECT, RECT)>, frame: RECT) {
+        let mut props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+            fVisible: rects.is_some().into(),
+            ..Default::default()
+        };
+        unsafe {
+            if let Some((place, mut source)) = rects
+                && let Ok(size) = DwmQueryThumbnailSourceSize(self.0)
+            {
+                // A window with another DPI has a source of another size.
+                let (w, h) = (frame.right - frame.left, frame.bottom - frame.top);
+                for (v, from, to) in [
+                    (&mut source.left, w, size.cx),
+                    (&mut source.right, w, size.cx),
+                    (&mut source.top, h, size.cy),
+                    (&mut source.bottom, h, size.cy),
+                ] {
+                    *v = (i64::from(*v) * i64::from(to) / i64::from(from.max(1))) as i32;
+                }
+                props.dwFlags |= DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE;
+                props.rcDestination = place;
+                props.rcSource = source;
+            }
+            let _ = DwmUpdateThumbnailProperties(self.0, &props);
+        }
+    }
+
+    fn new(parent: HWND, target: Target, bounds: RECT) -> Option<Self> {
+        let source = target.window()?;
+        unsafe {
+            let mut affinity = 0;
+            if GetWindowDisplayAffinity(source, &mut affinity).is_ok() && affinity != 0 {
+                return None;
+            }
+            let thumbnail = Self(DwmRegisterThumbnail(parent, source).ok()?);
+            let source_size = DwmQueryThumbnailSourceSize(thumbnail.0).ok()?;
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: fit(source_size, bounds)?,
+                fVisible: BOOL(1),
+                fSourceClientAreaOnly: BOOL(0),
+                ..Default::default()
+            };
+            DwmUpdateThumbnailProperties(thumbnail.0, &props).ok()?;
+            Some(thumbnail)
+        }
+    }
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DwmUnregisterThumbnail(self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => return crate::surface::whole::paint(hwnd),
+            WM_PRINTCLIENT => {
+                let dc = HDC(w.0 as *mut _);
+                let (right, bottom) = crate::surface::whole::size(hwnd);
+                let r = RECT {
+                    right,
+                    bottom,
+                    ..Default::default()
+                };
+                controls::themed(|t, dpi, _| {
+                    flyout::paint::sheet(dc, r, (0, 0), (right, bottom), t);
+                    let (d, edge) = (pixels(32, dpi), t.edge(0xffffff30));
+                    crate::ink::ring(dc, r, d, pixels(1, dpi), edge);
+                });
+            }
+            WM_COMMAND if l.0 != 0 && (w.0 >> 16) as u32 == BN_CLICKED => {
+                emit(Event::Button(w.0 as u16))
+            }
+            WM_DRAWITEM if l.0 != 0 => {
+                controls::paint(&*(l.0 as *const DRAWITEMSTRUCT));
+                return LRESULT(1);
+            }
+            WM_CLOSE => emit(Event::Button(0)),
+            _ => return DefWindowProcW(hwnd, msg, w, l),
+        }
+    }
+    LRESULT(0)
+}
+
+pub struct Popup {
+    handle: HWND,
+    live: Vec<Option<Live>>,
+    pub from: u16,
+    pub offset: usize,
+    pub tasks: Vec<Target>,
+    pub selected: usize,
+    pub closing: bool,
+    pub keyboard: bool,
+    away: Option<Instant>,
+    /// The pointer has not moved since the cards changed under it.
+    still: Option<POINT>,
+    pub total: usize,
+    buttons: Vec<HWND>,
+    labels: Vec<String>,
+    notes: Vec<&'static str>,
+}
+
+fn part(card: paint::Card) -> Option<paint::Item> {
+    Some(paint::Item {
+        card: Some(card),
+        ..paint::Item::new(Role::App(0))
+    })
+}
+
+fn symbol(id: u16, mark: &'static str, active: bool) {
+    let bar = part(paint::Card::Symbol(mark));
+    controls::button(
+        id,
+        Button {
+            active,
+            bar,
+            ..Default::default()
+        },
+    );
+}
+
+fn picture(n: u16, note: &str, active: bool) {
+    controls::button(
+        BODY + n,
+        Button {
+            label: note.into(),
+            active,
+            bar: part(paint::Card::Picture),
+            ..Default::default()
+        },
+    );
+}
+
+impl Popup {
+    pub fn new(
+        win: &Window,
+        from: u16,
+        group: &Group,
+        icon: Option<Rc<controls::Icon>>,
+        offset: usize,
+        keyboard: bool,
+    ) -> Result<Self> {
+        let area = tasks::work_area(false)?;
+        let p = |x| win.px(x);
+        let space = (area.right - area.left - p(38)).max(1);
+        let max = (space / p(266)).clamp(1, LIMIT as i32) as usize;
+        let count = group.windows.len().min(max);
+        let offset = offset.min(group.windows.len().saturating_sub(count));
+        let slice = &group.windows[offset..offset + count];
+        let width = p(14 + 266 * count as i32);
+        let height = p(211);
+        let anchor = rect(win.child(from)).ok_or_else(Error::from_thread)?;
+        let left = ((anchor.left + anchor.right - width) / 2)
+            .min(area.right - p(12) - width)
+            .max(area.left + p(12));
+        let top = (anchor.top - height - p(12)).max(area.top);
+        unsafe {
+            let class = w!("new_win.Thumbnails");
+            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+            let spec = WNDCLASSW {
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpfnWndProc: Some(proc),
+                hInstance: instance,
+                lpszClassName: class,
+                ..Default::default()
+            };
+            if RegisterClassW(&spec) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(Error::from_thread());
+            }
+            let handle = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class,
+                w!("new_win · Previews"),
+                WS_POPUP | WS_CLIPCHILDREN,
+                left,
+                top,
+                width,
+                height,
+                Some(win.handle),
+                None,
+                Some(instance),
+                None,
+            )?;
+            let mut popup = Self {
+                handle,
+                live: Vec::new(),
+                from,
+                offset,
+                selected: 0,
+                closing: false,
+                keyboard,
+                away: None,
+                still: None,
+                tasks: slice.iter().map(|t| t.target).collect(),
+                total: group.windows.len(),
+                buttons: Vec::new(),
+                labels: Vec::new(),
+                notes: Vec::new(),
+            };
+            crate::surface::halo::popup(handle, (width, height), p(32));
+            for (n, task) in slice.iter().enumerate() {
+                let x = 11 + n as i32 * 266;
+                let bounds = RECT {
+                    left: p(x) + p(2),
+                    top: p(44) + p(2),
+                    right: p(x + 258) - p(2),
+                    bottom: p(200) - p(2),
+                };
+                let live = Live::new(handle, task.target, bounds);
+                let caption = task.title.clone();
+                let leading = if n == 0 && offset > 0 { 32 } else { 0 };
+                let trailing = if n + 1 == count && offset + count < group.windows.len() {
+                    32
+                } else {
+                    0
+                };
+                let id = CARD + n as u16;
+                let card = |id: u16, start: i32, w: i32, name: &str| -> Result<HWND> {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE::default(),
+                        w!("BUTTON"),
+                        &HSTRING::from(name),
+                        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                        p(start),
+                        p(7),
+                        p(w),
+                        p(32),
+                        Some(handle),
+                        Some(HMENU(id as usize as *mut _)),
+                        Some(instance),
+                        None,
+                    )
+                };
+                let mut bar = part(paint::Card::Title);
+                if let Some(item) = &mut bar {
+                    item.mark = match group.app {
+                        AppKey::Files => paint::Mark::Files,
+                        AppKey::Manager => paint::Mark::Manager,
+                        _ => paint::Mark::App,
+                    };
+                }
+                controls::button(
+                    id,
+                    Button {
+                        label: task.label().into(),
+                        icon: icon.clone(),
+                        bar,
+                        ..Default::default()
+                    },
+                );
+                symbol(CLOSE + n as u16, "\u{e711}", false);
+                popup
+                    .buttons
+                    .push(card(id, x + leading, 226 - leading - trailing, &caption)?);
+                popup.labels.push(caption.clone());
+                let close = win.tr("Close", "Закрити");
+                popup.buttons.push(card(
+                    CLOSE + n as u16,
+                    x + 226,
+                    32,
+                    &format!("{close} {caption}"),
+                )?);
+                if leading != 0 {
+                    symbol(PREVIOUS, "\u{e76b}", false);
+                    let name = win.tr("Previous", "Попередні");
+                    popup.buttons.push(card(PREVIOUS, x, 32, name)?);
+                }
+                if trailing != 0 {
+                    symbol(NEXT, "\u{e76c}", false);
+                    let name = win.tr("Next", "Наступні");
+                    popup.buttons.push(card(NEXT, x + 194, 32, name)?);
+                }
+                let body = BODY + n as u16;
+                let note = if live.is_some() {
+                    ""
+                } else {
+                    win.tr("Preview unavailable", "Перегляд недоступний")
+                };
+                picture(n as u16, note, n == 0);
+                popup.notes.push(note);
+                let child = CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("BUTTON"),
+                    &HSTRING::from(&caption),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                    p(x),
+                    p(44),
+                    p(258),
+                    p(156),
+                    Some(handle),
+                    Some(HMENU(body as usize as *mut _)),
+                    Some(instance),
+                    None,
+                )?;
+                popup.buttons.push(child);
+                popup.live.push(live);
+            }
+            if keyboard {
+                popup.highlight();
+            }
+            crate::surface::halo::reveal(handle, || {
+                let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+                let _ = SetWindowPos(handle, Some(HWND_TOP), 0, 0, 0, 0, flags);
+            });
+            Ok(popup)
+        }
+    }
+
+    pub fn matches(&self, group: &Group) -> bool {
+        self.total == group.windows.len()
+            && self.tasks.iter().zip(&self.labels).eq(group
+                .windows
+                .iter()
+                .skip(self.offset)
+                .take(self.tasks.len())
+                .map(|t| (&t.target, &t.title)))
+    }
+
+    pub fn highlight(&self) {
+        for (n, note) in self.notes.iter().enumerate() {
+            let here = n == self.selected;
+            let closing = self.keyboard && self.closing;
+            symbol(CLOSE + n as u16, "\u{e711}", here && closing);
+            picture(n as u16, note, here && !closing);
+        }
+        for &child in &self.buttons {
+            unsafe {
+                let _ = InvalidateRect(Some(child), None, false);
+            }
+        }
+    }
+    /// The pointer came to a control of the cards or left them.
+    pub fn point(&mut self, id: u16) {
+        let card = match id {
+            CARD..=214 => Some(id - CARD),
+            CLOSE..=224 => Some(id - CLOSE),
+            BODY..=244 => Some(id - BODY),
+            _ => None,
+        };
+        if let Some(card) = card.filter(|_| !self.keyboard) {
+            self.selected = usize::from(card);
+        }
+        self.highlight();
+    }
+    /// Windows shows a white sheet instead of a window that is closing.
+    pub fn leaves(&mut self, card: u16) {
+        self.live[usize::from(card)] = None;
+    }
+    /// The cards changed. They stay until the pointer moves.
+    pub fn rest(&mut self) {
+        let mut mouse = POINT::default();
+        self.still = unsafe { GetCursorPos(&mut mouse) }.is_ok().then_some(mouse);
+    }
+    pub fn expired(&mut self, win: &Window) -> bool {
+        if self.keyboard {
+            return unsafe { GetForegroundWindow() } != win.handle;
+        }
+        let Some(mut region) = rect(self.handle) else {
+            return true;
+        };
+        let Some(anchor) = rect(win.child(self.from)) else {
+            return true;
+        };
+        let mut mouse = POINT::default();
+        region.bottom = anchor.top;
+        if unsafe {
+            let known = GetCursorPos(&mut mouse).is_ok();
+            if self.still != Some(mouse) {
+                self.still = None;
+            }
+            known
+                && (self.still.is_some()
+                    || PtInRect(&anchor, mouse).as_bool()
+                    || PtInRect(&region, mouse).as_bool())
+        } {
+            self.away = None;
+            false
+        } else {
+            self.away.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(220)
+        }
+    }
+}
+impl Drop for Popup {
+    fn drop(&mut self) {
+        // The next cards appear in the same frame.
+        crate::surface::halo::cover(self.handle, true);
+        self.live.clear();
+        unsafe {
+            let _ = DestroyWindow(self.handle);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires Windows Desktop Window Manager"]
+    fn live_two_card_preview() -> Result<()> {
+        // A tool window like the bar itself is deliberately filtered out.
+        let mut win = Window::isolated(Surface::Files)?;
+        win.button(FILES, "Test")?;
+        win.place(FILES, 100, 0, 44, 48);
+        unsafe {
+            let _ = ShowWindow(win.handle, SW_SHOWNOACTIVATE);
+            let _ = UpdateWindow(win.handle);
+        }
+        // A second top-level HWND avoids duplicating the first source and
+        // does not share the app's thread-local control registry.
+        let second = unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                w!("STATIC"),
+                w!("Test B"),
+                WS_OVERLAPPEDWINDOW,
+                40,
+                40,
+                360,
+                240,
+                None,
+                None,
+                None,
+                None,
+            )?
+        };
+        unsafe {
+            let _ = ShowWindow(second, SW_SHOWNOACTIVATE);
+            let _ = UpdateWindow(second);
+        }
+        let first = Target::capture(win.handle).unwrap();
+        let other = Target::capture(second).unwrap();
+        assert_ne!(first, other);
+        let task = |target, title: &str| Task {
+            target,
+            app: AppKey::Files,
+            title: title.into(),
+            active: false,
+        };
+        let mut group = Group {
+            app: AppKey::Files,
+            windows: vec![task(first, "Test A"), task(other, "Test B")],
+        };
+        let popup = Popup::new(&win, FILES, &group, None, 0, true)?;
+        assert_eq!(popup.live.len(), 2);
+        unsafe {
+            let _ = RedrawWindow(
+                Some(popup.handle),
+                None,
+                None,
+                RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN,
+            );
+        }
+        assert_eq!(popup.tasks, [first, other]);
+        assert!(popup.matches(&group));
+        group.windows.swap(0, 1);
+        assert!(!popup.matches(&group));
+        drop(popup);
+        assert!(first.window().is_some());
+        assert!(other.window().is_some());
+        unsafe { DestroyWindow(second)? };
+        assert!(other.window().is_none());
+        assert!(first.window().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn thumbnail_keeps_the_source_aspect_ratio() {
+        let bounds = RECT {
+            left: 11,
+            top: 44,
+            right: 269,
+            bottom: 200,
+        };
+        let wide = fit(SIZE { cx: 1920, cy: 1080 }, bounds).unwrap();
+        assert_eq!((wide.right - wide.left, wide.bottom - wide.top), (258, 145));
+        let tall = fit(SIZE { cx: 1080, cy: 1920 }, bounds).unwrap();
+        assert_eq!((tall.right - tall.left, tall.bottom - tall.top), (88, 156));
+        assert!(fit(SIZE::default(), bounds).is_none());
+    }
+}

@@ -1,0 +1,77 @@
+//! Taskbar preferences are independent from the Start menu's tile dimensions.
+pub mod audio;
+pub mod calendar;
+pub mod layout;
+pub mod tray;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grouping {
+    #[default]
+    Always,
+    WhenFull,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Middle {
+    #[default]
+    None,
+    NewWindow,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub height: u8,
+    pub icon: u8,
+    pub grouping: Grouping,
+    pub middle: Middle,
+    pub desktops: bool,
+    pub edge: bool,
+    pub auto_hide: bool,
+    /// Load of the processor and of the graphics card, off until chosen.
+    pub cpu: bool,
+    pub gpu: bool,
+    /// The keys of the Windows shell open new_win.
+    pub keys: bool,
+    /// Folders that other programs open lead to Files.
+    pub folders: bool,
+    /// Win + S opens the search of Start. It needs `keys`.
+    pub search: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            height: 48,
+            icon: 24,
+            grouping: Grouping::Always,
+            middle: Middle::None,
+            desktops: true,
+            edge: true,
+            auto_hide: false,
+            cpu: false,
+            gpu: false,
+            keys: Self::KEYS,
+            folders: true,
+            search: true,
+        }
+    }
+}
+
+impl Options {
+    /// A test build leaves the keys of the user alone until it is asked.
+    pub const KEYS: bool = !cfg!(feature = "test-profile");
+    pub const HEIGHTS: [u8; 4] = [40, 48, 56, 64];
+    pub const ICONS: [u8; 4] = [20, 24, 28, 32];
+
+    pub fn valid(self) -> bool {
+        Self::HEIGHTS.contains(&self.height)
+            && Self::ICONS.contains(&self.icon)
+            && self.height >= self.icon + 16
+    }
+
+    pub fn pitch(self) -> i32 {
+        (i32::from(self.icon) + 20).max(44)
+    }
+}

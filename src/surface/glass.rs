@@ -1,0 +1,514 @@
+//! Glass that new_win makes itself, for a Windows with its transparency effects
+//! off. The blurred picture of the desktop lies under the translucent colours
+//! of a window, painted together with them, so there is no empty first frame.
+//! It shows the picture, not the windows between it and this one.
+use new_win::native::{
+    shell,
+    wallpaper::{self, CELL, Scene, Sources},
+};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex, MutexGuard, Once, OnceLock},
+    time::Duration,
+};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::{RDW_ALLCHILDREN, RDW_INVALIDATE, RedrawWindow},
+        Storage::FileSystem::*,
+        System::Threading::*,
+        UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+    },
+    core::HSTRING,
+};
+
+pub type Color = [u8; 3];
+
+/// For a window that draws itself and its buttons as one picture. Told to paint
+/// itself, it would show the new glass button by button.
+pub const CHANGED: u32 = WM_APP + 53;
+
+pub fn over(bottom: Color, top: Color, a: u8) -> Color {
+    let a = u32::from(a);
+    std::array::from_fn(|i| {
+        ((u32::from(bottom[i]) * (255 - a) + u32::from(top[i]) * a + 127) / 255) as u8
+    })
+}
+
+fn linear(v: f64) -> f64 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn luminance(color: Color) -> f64 {
+    let [r, g, b] = color.map(|c| linear(f64::from(c) / 255.));
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+pub fn contrast(text: Color, background: Color) -> f64 {
+    (luminance(text) + 0.05) / (luminance(background) + 0.05)
+}
+
+/// What a surface needs from its glass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    /// Standard deviation in logical pixels, half of the blur in the design.
+    pub blur: u8,
+    /// The part of the light that the shadow below the surface lets through.
+    pub shade: u8,
+    /// The lightest colour above the glass, and how opaque it is.
+    pub stop: Color,
+    pub alpha: u8,
+    /// The faintest words that must stay readable.
+    pub text: Color,
+}
+
+impl Material {
+    /// The lightest grey that may shine through.
+    fn limit(&self) -> f32 {
+        let fits = |&v: &u8| contrast(self.text, over([v; 3], self.stop, self.alpha)) >= 4.6;
+        (0..=255).rev().find(fits).unwrap_or(0).into()
+    }
+}
+
+/// Channels of a cell in 1/256 of a step, so that a slow change has no bands.
+type Cell = [u16; 3];
+
+struct Layer {
+    area: RECT,
+    width: usize,
+    height: usize,
+    cells: Vec<Cell>,
+}
+
+/// Three averages in a row are close to the bell curve of the design. Each pass
+/// also turns the picture on its side, so an even number of them turns it back.
+fn average(from: &[[f32; 3]], width: usize, radius: f32) -> Vec<[f32; 3]> {
+    let height = from.len() / width;
+    let whole = radius as usize;
+    let part = radius - whole as f32;
+    let total = 2.0 * radius + 1.0;
+    let mut out = vec![[0.0; 3]; from.len()];
+    for (y, row) in from.chunks_exact(width).enumerate() {
+        // The last cell of the display goes on beyond its edge.
+        let at = |x: isize| row[x.clamp(0, width as isize - 1) as usize];
+        let reach = whole as isize;
+        let mut sum = [0.0f32; 3];
+        for x in -reach..=reach {
+            let cell = at(x);
+            (0..3).for_each(|i| sum[i] += cell[i]);
+        }
+        for x in 0..width {
+            let n = x as isize;
+            let (before, after) = (at(n - reach - 1), at(n + reach + 1));
+            out[x * height + y] =
+                std::array::from_fn(|i| (sum[i] + part * (before[i] + after[i])) / total);
+            let gone = at(n - reach);
+            (0..3).for_each(|i| sum[i] += after[i] - gone[i]);
+        }
+    }
+    out
+}
+
+impl Layer {
+    fn new(scene: &Scene, material: &Material, dpi: u32) -> Self {
+        let blur = f32::from(material.blur) * dpi as f32 / 96.0 / CELL as f32;
+        let radius = ((4.0 * blur * blur + 1.0).sqrt() - 1.0) / 2.0;
+        let shade = f32::from(material.shade) / 255.0;
+        let cells = scene.pixels.iter().map(|pixel| {
+            let [_, r, g, b] = pixel.to_be_bytes();
+            [r, g, b].map(|v| f32::from(v) * shade)
+        });
+        let mut cells: Vec<_> = cells.collect();
+        for _ in 0..3 {
+            cells = average(&cells, scene.width, radius);
+            cells = average(&cells, scene.height, radius);
+        }
+        let limit = material.limit();
+        let knee = 0.6 * limit;
+        let room = (limit - knee).max(1.0);
+        let light: [f32; 256] = std::array::from_fn(|i| linear(i as f64 / 255.) as f32);
+        let quiet = |mut cell: [f32; 3]| -> Cell {
+            if cell.iter().any(|&v| v > knee) {
+                let [r, g, b] = cell.map(|v| light[v.round() as usize & 255]);
+                let sum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let grey = if sum <= 0.003_130_8 {
+                    sum * 12.92
+                } else {
+                    1.055 * sum.powf(1.0 / 2.4) - 0.055
+                } * 255.0;
+                if grey > knee {
+                    // Light parts come closer to the limit and never pass it.
+                    let above = (grey - knee) / room;
+                    let kept = (knee + room * above / (1.0 + above)) / grey;
+                    cell = cell.map(|v| v * kept);
+                }
+            }
+            cell.map(|v| (v * 256.0) as u16)
+        };
+        Self {
+            area: scene.area,
+            width: scene.width,
+            height: scene.height,
+            cells: cells.into_iter().map(quiet).collect(),
+        }
+    }
+
+    /// Puts the picture under premultiplied colours. The row begins at the point
+    /// of the screen and stays inside the display or beyond one edge of it.
+    fn under(&self, row: &mut [u32], x: i32, y: i32, mixed: &mut Vec<[u32; 3]>) {
+        let side = |v: i32, from: i32, to: i32| (v.clamp(from, to - 1) - from) as usize;
+        let line = side(y, self.area.top, self.area.bottom);
+        // One cell more on each side, or a button would differ from its ground.
+        let first = side(x, self.area.left, self.area.right) / CELL;
+        let last = side(x + row.len() as i32 - 1, self.area.left, self.area.right) / CELL;
+        let (first, last) = (first.saturating_sub(1), (last + 1).min(self.width - 1));
+        let rows = near(line / CELL, self.height).map(|n| &self.cells[n * self.width..]);
+        let down = WEIGHTS[line % CELL];
+        mixed.clear();
+        mixed.extend((first..=last).map(|n| {
+            std::array::from_fn(|i| {
+                (0..3)
+                    .map(|k| u32::from(rows[k][n][i]) * down[k])
+                    .sum::<u32>()
+                    >> 9
+            })
+        }));
+        let dots = &DOTS[(y & 7) as usize];
+        for (n, pixel) in row.iter_mut().enumerate() {
+            let x = x + n as i32;
+            let place = side(x, self.area.left, self.area.right);
+            let [a, b, c] = near(place / CELL - first, mixed.len());
+            let across = WEIGHTS[place % CELL];
+            let dot = dots[(x & 7) as usize];
+            let [alpha, r, g, b_] = pixel.to_be_bytes().map(u32::from);
+            let rest = 255 - alpha;
+            let own = [r, g, b_];
+            let [r, g, b] = std::array::from_fn(|i| {
+                let light =
+                    (mixed[a][i] * across[0] + mixed[b][i] * across[1] + mixed[c][i] * across[2])
+                        >> 9;
+                (own[i] + ((light * rest / 255 + dot) >> 8)).min(255)
+            });
+            *pixel = 0xff000000 | r << 16 | g << 8 | b;
+        }
+    }
+}
+
+fn near(n: usize, count: usize) -> [usize; 3] {
+    [n.saturating_sub(1), n, (n + 1).min(count - 1)]
+}
+
+/// How much of the three nearest cells a pixel takes, in 1/512. The curve has
+/// no corners, so the cells cannot be seen.
+const WEIGHTS: [[u32; 3]; CELL] = {
+    let mut all = [[0; 3]; CELL];
+    let mut n = 0;
+    while n < CELL {
+        let (a, c) = ((15 - 2 * n as u32).pow(2), (2 * n as u32 + 1).pow(2));
+        all[n] = [a, 512 - a - c, c];
+        n += 1;
+    }
+    all
+};
+
+/// Spreads the rounding over 8 × 8 pixels. A dark picture has bands without it.
+const DOTS: [[u32; 8]; 8] = {
+    let mut all = [[0; 8]; 8];
+    let mut n = 0;
+    while n < 64 {
+        let (x, y) = (n % 8, n / 8);
+        let (mut value, mut bit) = (0, 0);
+        while bit < 3 {
+            let (a, b) = ((x >> bit) & 1, ((x ^ y) >> bit) & 1);
+            value = value << 2 | b << 1 | a;
+            bit += 1;
+        }
+        all[y][x] = value as u32 * 4 + 2;
+        n += 1;
+    }
+    all
+};
+
+/// The glass of one surface on all displays, and what replaces it until the
+/// picture of the desktop is known.
+#[derive(Clone)]
+pub struct Pane(Rc<[Layer]>, Color);
+
+impl Pane {
+    /// Puts the glass under a row of premultiplied colours, which becomes
+    /// opaque. The row begins at the point of the screen.
+    pub fn under(&self, row: &mut [u32], (mut x, y): (i32, i32)) {
+        thread_local! {static MIXED: RefCell<Vec<[u32; 3]>> = const { RefCell::new(Vec::new()) };}
+        MIXED.with_borrow_mut(|mixed| {
+            let mut rest = row;
+            while !rest.is_empty() {
+                let away = |v: i32, from: i32, to: i32| (from - v).max(v - to + 1).max(0);
+                let layer = self.0.iter().min_by_key(|layer| {
+                    let r = layer.area;
+                    away(x, r.left, r.right) + away(y, r.top, r.bottom)
+                });
+                let Some(layer) = layer else {
+                    let [r, g, b] = self.1;
+                    for pixel in rest {
+                        let [a, own @ ..] = pixel.to_be_bytes();
+                        let mut below = [r, g, b].into_iter();
+                        let [r, g, b] = own.map(|v| {
+                            let light = u32::from(below.next().unwrap_or(0));
+                            v + (light * u32::from(255 - a) / 255) as u8
+                        });
+                        *pixel = u32::from_be_bytes([255, r, g, b]);
+                    }
+                    return;
+                };
+                let ends = self.0.iter().flat_map(|l| [l.area.left, l.area.right]);
+                let end = ends.filter(|&end| end > x).min().unwrap_or(i32::MAX);
+                let count = rest.len().min(end.saturating_sub(x) as usize);
+                let (part, after) = rest.split_at_mut(count);
+                layer.under(part, x, y, mixed);
+                x += count as i32;
+                rest = after;
+            }
+        });
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// Grows with every new picture.
+    turn: u64,
+    key: Option<u64>,
+    scenes: Arc<[Scene]>,
+    /// With the message that a window wants instead of being painted.
+    windows: Vec<(usize, Option<u32>)>,
+}
+
+fn state() -> MutexGuard<'static, State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    let state = STATE.get_or_init(Mutex::default);
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn pane(material: Material, dpi: u32) -> Pane {
+    type Made = (u64, Material, u32, Pane);
+    thread_local! {static MADE: RefCell<Vec<Made>> = const { RefCell::new(Vec::new()) };}
+    let (turn, scenes) = {
+        let state = state();
+        (state.turn, state.scenes.clone())
+    };
+    MADE.with_borrow_mut(|made| {
+        made.retain(|m| m.0 == turn);
+        if let Some(found) = made.iter().find(|m| (m.1, m.2) == (material, dpi)) {
+            return found.3.clone();
+        }
+        let layers = scenes.iter().map(|s| Layer::new(s, &material, dpi));
+        let pane = Pane(layers.collect(), material.stop);
+        if made.len() == 4 {
+            made.remove(0);
+        }
+        made.push((turn, material, dpi, pane.clone()));
+        pane
+    })
+}
+
+fn show(key: u64, scenes: Vec<Scene>) {
+    let mut state = state();
+    state.turn += 1;
+    state.key = Some(key);
+    state.scenes = scenes.into();
+    // A window that is gone is not asked again.
+    state.windows.retain(|&(window, message)| {
+        let window = Some(HWND(window as *mut _));
+        let all = RDW_INVALIDATE | RDW_ALLCHILDREN;
+        match message {
+            Some(message) => unsafe { PostMessageW(window, message, WPARAM(0), LPARAM(0)) }.is_ok(),
+            None => unsafe { RedrawWindow(window, None, None, all) }.as_bool(),
+        }
+    });
+}
+
+/// Takes the picture that another new_win has made, or makes it.
+fn check() {
+    let Ok(sources) = Sources::read() else { return };
+    let key = sources.key();
+    if state().key == Some(key) {
+        return;
+    }
+    let folder = shell::data_dir().ok();
+    let saved = folder.as_deref().and_then(|f| wallpaper::load(f).ok());
+    let scenes = match saved {
+        Some((made, scenes)) if made == key => scenes,
+        _ => {
+            let scenes = sources.render();
+            if let Some(folder) = &folder {
+                // Without the file the next window only opens later with it.
+                let _ = wallpaper::save(folder, key, &scenes);
+            }
+            scenes
+        }
+    };
+    show(key, scenes);
+}
+
+/// Set when Windows says that something about the desktop has changed.
+fn signal() -> Option<HANDLE> {
+    static SIGNAL: OnceLock<Option<usize>> = OnceLock::new();
+    let made = SIGNAL.get_or_init(|| {
+        let event = unsafe { CreateEventW(None, false, false, None) };
+        event.ok().map(|e| e.0 as usize)
+    });
+    made.map(|e| HANDLE(e as *mut _))
+}
+
+/// The window has to look at the desktop again.
+pub fn changed() {
+    if let Some(signal) = signal() {
+        let _ = unsafe { SetEvent(signal) };
+    }
+}
+
+/// Keeps the glass of the window up to date. The last known picture is there at
+/// once, a newer one follows from a thread that otherwise sleeps. A window with
+/// many controls takes a message, or each of them would change at another time.
+pub fn follow(window: HWND, message: Option<u32>) {
+    if cfg!(test) {
+        return;
+    }
+    state().windows.push((window.0 as usize, message));
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        if let Ok((key, scenes)) = shell::data_dir()
+            .map_err(std::io::Error::from)
+            .and_then(|folder| wallpaper::load(&folder))
+        {
+            show(key, scenes);
+        }
+        let _ = std::thread::Builder::new()
+            .name("new_win.glass".into())
+            .spawn(watch);
+    });
+}
+
+fn watch() {
+    unsafe {
+        let folder = wallpaper::copies().unwrap_or_default();
+        let kinds = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME;
+        let folder = HSTRING::from(folder.as_path());
+        let copies = FindFirstChangeNotificationW(&folder, false, kinds).ok();
+        let waits: Vec<_> = signal().into_iter().chain(copies).collect();
+        loop {
+            check();
+            if waits.is_empty() || WaitForMultipleObjects(&waits, false, INFINITE) == WAIT_FAILED {
+                return;
+            }
+            // Windows writes several files and then tells about them.
+            std::thread::sleep(Duration::from_millis(300));
+            if let Some(copies) = copies {
+                let _ = FindNextChangeNotification(copies);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+const PLAIN: Material = Material {
+    blur: 24,
+    shade: 255,
+    stop: [19, 19, 19],
+    alpha: 191,
+    text: [223, 223, 223],
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DISPLAY: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 640,
+        bottom: 320,
+    };
+
+    fn scene(area: RECT, color: impl Fn(usize, usize) -> u32) -> Scene {
+        let cells = |a: i32, b: i32| ((b - a) as usize).div_ceil(CELL);
+        let (width, height) = (cells(area.left, area.right), cells(area.top, area.bottom));
+        let pixels = (0..width * height).map(|n| color(n % width, n / width));
+        Scene {
+            area,
+            width,
+            height,
+            pixels: pixels.collect(),
+        }
+    }
+
+    fn pane(scenes: &[Scene]) -> Pane {
+        let layers = scenes.iter().map(|s| Layer::new(s, &PLAIN, 96));
+        Pane(layers.collect(), PLAIN.stop)
+    }
+
+    #[test]
+    fn a_button_repeats_exactly_the_glass_that_it_covers() {
+        let waves = scene(DISPLAY, |x, y| (x * 3 % 256) as u32 | ((y * 5) as u32) << 8);
+        let pane = pane(&[waves]);
+        for y in [0, 7, 150, 319] {
+            let mut row = [0x40101010; 640];
+            pane.under(&mut row, (0, y));
+            for (from, to) in [(0, 1), (3, 47), (100, 101), (593, 640)] {
+                let mut part = vec![0x40101010; to - from];
+                pane.under(&mut part, (from as i32, y));
+                assert_eq!(part, row[from..to]);
+            }
+            assert!(row.iter().all(|p| p >> 24 == 255));
+        }
+    }
+
+    #[test]
+    fn a_white_desktop_never_hides_the_faintest_words() {
+        let white = pane(&[scene(DISPLAY, |_, _| 0xffffff)]);
+        let mut stop = PLAIN
+            .stop
+            .map(u32::from)
+            .map(|v| v * u32::from(PLAIN.alpha) / 255);
+        stop.reverse();
+        let own = u32::from(PLAIN.alpha) << 24 | stop[2] << 16 | stop[1] << 8 | stop[0];
+        let mut row = [own; 64];
+        white.under(&mut row, (200, 100));
+        for pixel in row {
+            let [_, r, g, b] = pixel.to_be_bytes();
+            assert!(contrast(PLAIN.text, [r, g, b]) >= 4.5, "{pixel:x}");
+        }
+        // Darker places keep their order below the limit.
+        let light = |v: u32| {
+            let grey = pane(&[scene(DISPLAY, |_, _| v * 0x010101)]);
+            let mut row = [0; 64];
+            grey.under(&mut row, (200, 100));
+            row.iter().map(|p| p & 255).sum::<u32>()
+        };
+        assert!(light(20) < light(120) && light(120) < light(250));
+        assert_eq!(light(20), 20 * 64);
+    }
+
+    #[test]
+    fn two_displays_meet_without_a_gap_and_no_picture_still_has_a_colour() {
+        let right = RECT {
+            left: 640,
+            right: 1280,
+            ..DISPLAY
+        };
+        let both = [
+            scene(DISPLAY, |_, _| 0x200000),
+            scene(right, |_, _| 0x002000),
+        ];
+        let mut row = [0; 100];
+        pane(&both).under(&mut row, (600, 400));
+        assert_eq!((row[39], row[40]), (0xff200000, 0xff002000));
+        let mut row = [0x80100000, 0xff123456];
+        Pane(Rc::new([]), [0x20; 3]).under(&mut row, (-5, 0));
+        assert_eq!(row, [0xff1f0f0f, 0xff123456]);
+    }
+}

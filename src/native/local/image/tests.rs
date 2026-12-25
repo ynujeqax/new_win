@@ -1,0 +1,343 @@
+use super::*;
+
+#[path = "../../../../tests/fixtures/images.rs"]
+mod images;
+use crate::start::paths::Query;
+use images::PNG;
+
+#[test]
+fn explicit_pictures_use_the_verified_file_and_release_it_even_after_cancellation() -> io::Result<()>
+{
+    let root = std::env::temp_dir().join(format!("nw-image-preview-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let path = root.join("Фото.PnG");
+    fs::write(&path, PNG)?;
+    let listing = Listing::read(&root, || false)?;
+    let row = Listed::new(&root, &listing, 0).unwrap();
+    let link = Query::parse(path.to_str().unwrap())
+        .unwrap()
+        .unwrap()
+        .resolve()
+        .unwrap();
+    let a = row.picture(|| false)?;
+    let b = picture_item(&link, || false)?;
+    assert_eq!(a.bytes, PNG.len() as u64);
+    assert!(a.transparency && b.transparency);
+    assert_eq!(a.bitmap.pixels, [24, 20, 147, 255]);
+    assert_eq!(a.bitmap.pixels, b.bitmap.pixels);
+    assert_eq!(
+        thumbnail(&root, &listing, 0, 512, || false)?.pixels,
+        [0, 0, 128, 128]
+    );
+    for n in 1..=6 {
+        let calls = std::cell::Cell::new(0);
+        let rejected = row.picture(|| {
+            calls.set(calls.get() + 1);
+            calls.get() == n
+        });
+        assert_eq!(rejected.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+    fs::rename(&path, root.join("old.png"))?;
+    fs::write(&path, PNG)?;
+    assert!(row.picture(|| false).is_err());
+    assert!(picture_item(&link, || false).is_err());
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn preview_keeps_full_oriented_pixels_and_limits_reads_before_decoding() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("nw-image-limit-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let path = root.join("Фото.jPEG");
+    let picture = || -> io::Result<Picture> {
+        let listing = Listing::read(&root, || false)?;
+        Listed::new(&root, &listing, 0).unwrap().picture(|| false)
+    };
+    fs::write(&path, images::jpeg(Some(6)))?;
+    let img = picture()?;
+    assert_eq!(img.bitmap.source, (16, 24));
+    assert_eq!((img.bitmap.width, img.bitmap.height), img.bitmap.source);
+    assert!(!img.transparency);
+    fs::write(&path, PNG)?;
+    assert_eq!(picture().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    fs::File::create(&path)?.set_len(MAX_BYTES + 1)?;
+    assert_eq!(picture().unwrap_err().kind(), io::ErrorKind::Unsupported);
+    fs::write(&path, [])?;
+    assert_eq!(picture().unwrap_err().kind(), io::ErrorKind::Unsupported);
+    assert!(can_preview(&path));
+    assert!(!can_preview(&path.with_extension("png.exe")));
+    fs::remove_dir_all(root)
+}
+
+fn blue_bmp() -> Vec<u8> {
+    let mut b = vec![0; 54];
+    b[..2].copy_from_slice(b"BM");
+    b[2] = 78;
+    b[10] = 54;
+    b[14] = 40;
+    b[18] = 4;
+    b[22] = 2;
+    b[26] = 1;
+    b[28] = 24;
+    for _ in 0..8 {
+        b.extend([255, 0, 0]);
+    }
+    b
+}
+
+#[test]
+fn built_in_decoders_keep_aspect_alpha_and_channel_order() -> io::Result<()> {
+    let p = decode(PNG, "png", 512)?;
+    assert_eq!((p.width, p.height), (1, 1));
+    assert_eq!(p.pixels, [0, 0, 128, 128]);
+    let jpeg = images::jpeg(None);
+    for ext in ["jpg", "jpeg", "jfif", "jpe"] {
+        let b = decode(&jpeg, ext, 16)?;
+        assert_eq!((b.width, b.height), (16, 11));
+        assert_eq!(&b.pixels[..4], [144, 144, 144, 255]);
+    }
+    let b = decode(&blue_bmp(), "bmp", 2)?;
+    assert_eq!(b.source, (4, 2));
+    assert_eq!((b.width, b.height), (2, 1));
+    assert_eq!(b.pixels, [255, 0, 0, 255, 255, 0, 0, 255]);
+    Ok(())
+}
+
+#[test]
+fn gif_and_icons_show_their_first_picture() -> io::Result<()> {
+    let gif =
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    // An icon stores its picture as an ordinary PNG after a 22-byte header.
+    let mut icon = b"\0\0\x01\0\x01\0\x01\x01\0\0\x01\0\x20\0".to_vec();
+    icon.extend((PNG.len() as u32).to_le_bytes());
+    icon.extend(22u32.to_le_bytes());
+    icon.extend(PNG);
+    for (data, ext) in [(&gif[..], "gif"), (&icon[..], "ico")] {
+        assert!(can_preview(Path::new(&format!("photo.{ext}"))));
+        let image = decode(data, ext, 20)?;
+        assert_eq!((image.source, image.pixels.len()), ((1, 1), 4), "{ext}");
+        assert!(decode(PNG, ext, 20).is_err());
+        assert_eq!(Encoding::read(data, ext), Encoding::default());
+    }
+    Ok(())
+}
+
+#[test]
+fn filter_only_image_suffixes_do_not_enable_decoding_or_metadata() {
+    let jpeg = images::jpeg(None);
+    for ext in ["webp", "heic", "heif", "avif", "svg", "jxl"] {
+        assert!(!can_preview(Path::new(&format!("photo.{ext}"))), "{ext}");
+        assert_eq!(
+            decode(&jpeg, ext, 20).unwrap_err().kind(),
+            io::ErrorKind::Unsupported,
+            "{ext}"
+        );
+        assert_eq!(Encoding::read(&jpeg, ext), Encoding::default(), "{ext}");
+    }
+}
+
+#[test]
+fn jpeg_orientation_keeps_correct_dimensions_and_block_order() -> io::Result<()> {
+    let expected = [
+        [1, 2, 3, 4, 5, 6],
+        [3, 2, 1, 6, 5, 4],
+        [6, 5, 4, 3, 2, 1],
+        [4, 5, 6, 1, 2, 3],
+        [1, 4, 2, 5, 3, 6],
+        [4, 1, 5, 2, 6, 3],
+        [6, 3, 5, 2, 4, 1],
+        [3, 6, 2, 5, 1, 4],
+    ];
+    for tag in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, u16::MAX] {
+        let jpeg = images::jpeg(Some(tag));
+        let (b, turned) = upright(&jpeg, "jpg", 512)?;
+        assert_eq!(turned, if (2..=8).contains(&tag) { tag } else { 0 });
+        let swapped = (5..=8).contains(&tag);
+        assert_eq!(b.source, if swapped { (16, 24) } else { (24, 16) });
+        assert_eq!((b.width, b.height), b.source);
+        let cols = b.width as usize / 8;
+        let order = std::array::from_fn::<_, 6, _>(|i| {
+            let at = (8 * (i / cols) + 4) * b.width as usize + 8 * (i % cols) + 4;
+            (b.pixels[at * 4] - 128) / 16
+        });
+        let i = if (1..=8).contains(&tag) { tag - 1 } else { 0 };
+        assert_eq!(order, expected[i as usize], "tag {tag}");
+        let small = decode(&jpeg, "jpg", 12)?;
+        assert_eq!(small.source, b.source);
+        assert_eq!((small.width, small.height), (b.width / 2, b.height / 2));
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_images_or_dimensions_do_not_get_a_large_output_buffer() {
+    assert_eq!(fit(1, MAX_SIDE, 32).unwrap(), (1, 32));
+    assert_eq!(fit(1280, 719, 314).unwrap(), (314, 176));
+    for (w, h) in [
+        (0, 20),
+        (1, 0),
+        (MAX_SIDE + 1, 1),
+        (u32::MAX, u32::MAX),
+        (8192, 8192),
+    ] {
+        assert!(fit(w, h, 512).is_err());
+    }
+    for ext in ["jpg", "jpeg", "jfif", "jpe"] {
+        assert_eq!(
+            decode(PNG, ext, 20).unwrap_err().kind(),
+            io::ErrorKind::InvalidData,
+            "{ext}"
+        );
+    }
+    assert_eq!(
+        decode(&images::jpeg(None), "png", 20).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(decode(&blue_bmp(), "png", 20).is_err());
+    assert!(decode(PNG, "txt", 20).is_err());
+    assert!(decode(&PNG[..21], "png", 20).is_err());
+    assert!(decode(b"BMshort", "bmp", 20).is_err());
+    assert!(decode(&[255, 216, 255, 0], "jpg", 20).is_err());
+}
+
+#[test]
+fn local_thumbnail_read_rejects_stale_directory_metadata_rename_and_cancellation() -> io::Result<()>
+{
+    let root = std::env::temp_dir().join(format!("new_win-thumbnail-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let sub = root.join("Картки");
+    fs::create_dir(&sub)?;
+    let path = sub.join("Вода.PNG");
+    fs::write(&path, PNG)?;
+    let listing = Listing::read(&sub, || false)?;
+    assert!(supported(&listing.entries[0]));
+    assert_eq!(
+        thumbnail(&sub, &listing, 0, 314, || false)?.pixels,
+        [0, 0, 128, 128]
+    );
+    assert_eq!(fs::read(&path)?, PNG);
+    assert_eq!(
+        thumbnail(&sub, &listing, 0, 314, || true)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert!(thumbnail(&sub, &listing, 0, 0, || false).is_err());
+    assert!(thumbnail(&sub, &listing, 0, 513, || false).is_err());
+    assert!(thumbnail(&sub, &listing, 1, 314, || false).is_err());
+    // Change the name between opening the handle and returning the bytes.
+    let called = std::cell::Cell::new(0);
+    let result = thumbnail(&sub, &listing, 0, 314, || {
+        called.set(called.get() + 1);
+        if called.get() == 3 {
+            fs::rename(&path, root.join("moved.png")).unwrap();
+            fs::write(&path, PNG).unwrap();
+        }
+        false
+    });
+    assert!(called.get() >= 3 && result.is_err());
+    let listing = Listing::read(&sub, || false)?;
+    let modified = listing.entries[0].modified.unwrap();
+    fs::rename(&path, root.join("other.png"))?;
+    fs::write(&path, PNG)?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(modified)?;
+    assert_eq!(fs::metadata(&path)?.modified()?, modified);
+    assert_eq!(
+        thumbnail(&sub, &listing, 0, 314, || false)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    let listing = Listing::read(&sub, || false)?;
+    fs::write(&path, [PNG, b"changed"].concat())?;
+    assert!(thumbnail(&sub, &listing, 0, 314, || false).is_ok());
+    fs::write(&path, PNG)?;
+    let listing = Listing::read(&sub, || false)?;
+    fs::rename(&sub, root.join("old"))?;
+    fs::create_dir(&sub)?;
+    fs::rename(root.join("old").join("Вода.PNG"), &path)?;
+    assert!(thumbnail(&sub, &listing, 0, 314, || false).is_err());
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn source_encoding_keeps_units_and_omits_defaults() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("nw-image-info-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let tagged = images::tagged_png();
+    let mut bmp = blue_bmp();
+    bmp[38..42].copy_from_slice(&3780i32.to_le_bytes());
+    bmp[42..46].copy_from_slice(&3780i32.to_le_bytes());
+    let mut jpg = vec![0xff, 0xd8];
+    jpg.extend(b"\xff\xe0\0\x10JFIF\0\x01\x02\x01\0H\0H\0\0");
+    jpg.extend(&images::jpeg(Some(6))[2..]);
+    for (name, bytes, size, depth, ppi, srgb) in [
+        ("a.png", PNG, (1, 1), Depth::Channel(8), None, false),
+        ("b.PnG", &tagged, (1, 1), Depth::Channel(8), Some(300), true),
+        ("c.bMp", &bmp, (4, 2), Depth::Pixel(24), Some(96), false),
+        ("d.JpG", &jpg, (16, 24), Depth::Channel(8), Some(72), false),
+        ("e.jPeG", &jpg, (16, 24), Depth::Channel(8), Some(72), false),
+        ("f.JfIf", &jpg, (16, 24), Depth::Channel(8), Some(72), false),
+        ("g.jPe", &jpg, (16, 24), Depth::Channel(8), Some(72), false),
+    ] {
+        let path = root.join(name);
+        fs::write(&path, bytes)?;
+        assert!(can_preview(&path), "{name}");
+        let listing = Listing::read(&root, || false)?;
+        let tile = thumbnail_with_info(&root, &listing, 0, 2, || false)?;
+        assert_eq!(tile.bitmap.source, size);
+        assert!(tile.bitmap.width <= 2 && tile.bitmap.height <= 2);
+        assert_eq!(
+            tile.encoding,
+            Encoding {
+                depth: Some(depth),
+                ppi,
+                srgb,
+                // Both PNG samples have a fourth channel.
+                alpha: bytes.starts_with(b"\x89PNG"),
+                turned: if bytes.starts_with(b"\xff\xd8") { 6 } else { 0 },
+            }
+        );
+        fs::remove_file(path)?;
+        let ext = listing.entries[0].extension();
+        for end in 0..bytes.len() {
+            let _ = Encoding::read(&bytes[..end], ext);
+        }
+    }
+    fs::remove_dir(root)
+}
+
+#[test]
+fn absent_or_ambiguous_image_headers_do_not_invent_density_or_profile() {
+    let mut png = images::tagged_png();
+    png[25] = 3;
+    png[62] = 0; // unknown unit
+    let info = Encoding::read(&png, "png");
+    assert_eq!(info.depth, Some(Depth::Index(8)));
+    assert!(!info.alpha);
+    let chunk = png[37..41].to_vec();
+    png[37..41].copy_from_slice(b"tRNS");
+    assert!(Encoding::read(&png, "png").alpha);
+    png[37..41].copy_from_slice(&chunk);
+    assert_eq!(info.ppi, None);
+    png[62] = 1;
+    png[61] = 1; // unequal axes
+    assert_eq!(Encoding::read(&png, "png").ppi, None);
+    png[50..54].copy_from_slice(b"iCCP");
+    assert!(!Encoding::read(&png, "png").srgb);
+    png[33..37].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(!Encoding::read(&png, "png").srgb);
+    assert_eq!(
+        Encoding::read(b"\xff\xd8\xff\xe1\0\x01\xff\xc0\0\x03\x08", "jpg"),
+        Encoding::default()
+    );
+    let mut jpg = vec![0xff, 0xd8];
+    for _ in 0..129 {
+        jpg.extend([0xff, 0xe1, 0, 2]);
+    }
+    jpg.extend(&images::jpeg(None)[2..]);
+    assert_eq!(Encoding::read(&jpg, "jpg"), Encoding::default());
+}

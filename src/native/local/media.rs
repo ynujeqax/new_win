@@ -1,0 +1,370 @@
+//! Sound and video of a verified local file, played by Windows. The player
+//! gets a stream over our own handle. It is closed together with the preview.
+use super::*;
+use crate::start::paths::Item;
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use windows::{
+    Foundation::{TimeSpan, TypedEventHandler},
+    Media::{
+        Core::MediaSource,
+        Playback::{MediaPlaybackItem, MediaPlaybackState, MediaPlayer},
+    },
+    Win32::System::Com::CoIncrementMTAUsage,
+    core::HSTRING,
+};
+mod frame;
+mod tags;
+mod wave;
+pub use tags::Tags;
+pub use wave::{BARS, wave};
+
+/// Enough for a slow drive. A file that says nothing for longer is refused.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Audio,
+    Video,
+}
+
+fn format(path: &Path) -> Option<(Kind, &'static str)> {
+    use Kind::{Audio, Video};
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "mp3" => (Audio, "audio/mpeg"),
+        "m4a" => (Audio, "audio/mp4"),
+        "aac" => (Audio, "audio/aac"),
+        "flac" => (Audio, "audio/flac"),
+        "wav" => (Audio, "audio/wav"),
+        "wma" => (Audio, "audio/x-ms-wma"),
+        "ogg" | "oga" | "opus" => (Audio, "audio/ogg"),
+        "mp4" | "m4v" => (Video, "video/mp4"),
+        "mov" => (Video, "video/quicktime"),
+        "avi" => (Video, "video/avi"),
+        "wmv" => (Video, "video/x-ms-wmv"),
+        "mkv" => (Video, "video/x-matroska"),
+        "webm" => (Video, "video/webm"),
+        "3gp" => (Video, "video/3gpp"),
+        _ => return None,
+    })
+}
+
+pub fn kind(path: &Path) -> Option<Kind> {
+    format(path).map(|f| f.0)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sound {
+    pub codec: String,
+    pub rate: u32,
+    pub bits: u32,
+    pub channels: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moving {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub rate: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details {
+    /// Nothing for a stream without a known end.
+    pub duration: Option<Duration>,
+    pub sound: Option<Sound>,
+    pub video: Option<Moving>,
+    /// There is a picture that Windows cannot decode.
+    pub unseen: bool,
+    /// Only read from sounds.
+    pub tags: Tags,
+}
+
+#[derive(Default)]
+struct Shared {
+    opened: AtomicBool,
+    failed: AtomicBool,
+    ended: AtomicBool,
+    /// A notice is on its way, so another one would say nothing new.
+    told: AtomicBool,
+    closed: AtomicBool,
+    frame: Mutex<frame::Frame>,
+}
+
+pub struct Media {
+    player: MediaPlayer,
+    source: MediaSource,
+    shared: Arc<Shared>,
+    pub details: Details,
+}
+
+impl Drop for Media {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::Relaxed);
+        let (player, source) = (self.player.clone(), self.source.clone());
+        // Closing waits for the threads of the player. The window does not.
+        std::thread::spawn(move || {
+            let _ = player.Close();
+            let _ = source.Close();
+        });
+    }
+}
+
+/// The player lives in the multithreaded apartment, also after the worker
+/// that opened it is gone.
+fn apartment() -> io::Result<()> {
+    static KEPT: OnceLock<bool> = OnceLock::new();
+    if *KEPT.get_or_init(|| unsafe { CoIncrementMTAUsage() }.is_ok()) {
+        Ok(())
+    } else {
+        Err(io::Error::other("COM is unavailable"))
+    }
+}
+
+fn refused() -> io::Error {
+    io::ErrorKind::Unsupported.into()
+}
+
+/// Opens the file and stays paused at its start. `notify` is called from
+/// other threads when a picture, the end or a failure has to be shown.
+pub fn open(
+    item: &Item,
+    cancelled: impl Fn() -> bool,
+    notify: impl Fn() + Send + Sync + 'static,
+) -> io::Result<Media> {
+    let (kind, mime) = format(item.path()).ok_or_else(refused)?;
+    read_item(item, |file| {
+        apartment()?;
+        let source = MediaSource::CreateFromStream(&stream::open(file)?, &HSTRING::from(mime))?;
+        let play = MediaPlaybackItem::Create(&source)?;
+        let mut media = Media {
+            player: MediaPlayer::new()?,
+            source,
+            shared: Arc::default(),
+            details: Details::default(),
+        };
+        let player = &media.player;
+        player.SetAutoPlay(false)?;
+        // Neither the media keys nor the volume overlay belong to a preview.
+        player.CommandManager()?.SetIsEnabled(false)?;
+        let notify = Arc::new(notify);
+        let tell = |shared: &Arc<Shared>| {
+            let (shared, notify) = (shared.clone(), notify.clone());
+            move || {
+                if !shared.closed.load(Ordering::Relaxed)
+                    && !shared.told.swap(true, Ordering::AcqRel)
+                {
+                    notify();
+                }
+            }
+        };
+        let shared = media.shared.clone();
+        player.MediaOpened(&TypedEventHandler::new(move |_, _| {
+            shared.opened.store(true, Ordering::Release);
+            Ok(())
+        }))?;
+        let (shared, say) = (media.shared.clone(), tell(&media.shared));
+        player.MediaFailed(&TypedEventHandler::new(move |_, _| {
+            shared.failed.store(true, Ordering::Release);
+            say();
+            Ok(())
+        }))?;
+        let (shared, say) = (media.shared.clone(), tell(&media.shared));
+        player.MediaEnded(&TypedEventHandler::new(move |_, _| {
+            shared.ended.store(true, Ordering::Release);
+            say();
+            Ok(())
+        }))?;
+        let say = tell(&media.shared);
+        player
+            .PlaybackSession()?
+            .PlaybackStateChanged(&TypedEventHandler::new(move |_, _| {
+                say();
+                Ok(())
+            }))?;
+        if kind == Kind::Video {
+            player.SetIsVideoFrameServerEnabled(true)?;
+            let (shared, say) = (media.shared.clone(), tell(&media.shared));
+            player.VideoFrameAvailable(&TypedEventHandler::new(
+                move |player: windows::core::Ref<MediaPlayer>, _| {
+                    if !shared.closed.load(Ordering::Relaxed)
+                        && let Ok(mut frame) = shared.frame.lock()
+                    {
+                        frame.receive(player.ok()?)?;
+                        drop(frame);
+                        say();
+                    }
+                    Ok(())
+                },
+            ))?;
+        }
+        player.SetSource(&play)?;
+        let start = Instant::now();
+        while !media.shared.opened.load(Ordering::Acquire) {
+            image::check_cancelled(&cancelled)?;
+            if media.shared.failed.load(Ordering::Acquire) || start.elapsed() > PATIENCE {
+                return Err(refused());
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        media.details = media.read_details(&play)?;
+        let details = &media.details;
+        if kind == Kind::Audio && details.sound.is_none()
+            || kind == Kind::Video && details.video.is_none() && details.sound.is_none()
+        {
+            return Err(refused());
+        }
+        if kind == Kind::Audio {
+            // A file without them is as good as any other.
+            media.details.tags = tags::read(file, mime).unwrap_or_default();
+        }
+        Ok(media)
+    })
+}
+
+/// "MP3" and "AAC" as Windows names them, without its long identifiers.
+fn codec(subtype: &HSTRING) -> String {
+    let name = subtype.to_string_lossy().to_ascii_uppercase();
+    match name.as_str() {
+        "H264" | "AVC1" => "H.264".into(),
+        "HVC1" | "HEV1" => "HEVC".into(),
+        "FLOAT" => "PCM".into(),
+        _ if name.starts_with('{') => String::new(),
+        _ => name,
+    }
+}
+
+impl Media {
+    fn read_details(&self, play: &MediaPlaybackItem) -> io::Result<Details> {
+        let session = self.player.PlaybackSession()?;
+        let duration = span(session.NaturalDuration()?);
+        let sound = play.AudioTracks()?.GetAt(0).and_then(|track| {
+            let p = track.GetEncodingProperties()?;
+            Ok(Sound {
+                codec: codec(&p.Subtype()?),
+                rate: p.SampleRate()?,
+                bits: p.BitsPerSample()?,
+                channels: p.ChannelCount()?,
+            })
+        });
+        let (width, height) = (session.NaturalVideoWidth()?, session.NaturalVideoHeight()?);
+        let pictures = play.VideoTracks()?;
+        let video = pictures.GetAt(0).and_then(|track| {
+            let p = track.GetEncodingProperties()?;
+            let rate = p.FrameRate()?;
+            let (up, down) = (rate.Numerator()?, rate.Denominator()?);
+            Ok(Moving {
+                codec: codec(&p.Subtype()?),
+                width,
+                height,
+                rate: (up > 0 && down > 0).then(|| f64::from(up) / f64::from(down)),
+            })
+        });
+        let video = video.ok().filter(|v| v.width > 0 && v.height > 0);
+        Ok(Details {
+            // An endless stream reports the largest number there is.
+            duration: Some(duration).filter(|d| !d.is_zero() && d.as_secs() < 1_000_000),
+            sound: sound.ok(),
+            unseen: video.is_none() && pictures.Size()? > 0,
+            video,
+            tags: Tags::default(),
+        })
+    }
+
+    /// Call before looking at the state after a notice.
+    pub fn listen(&self) {
+        self.shared.told.store(false, Ordering::Release);
+    }
+
+    pub fn failed(&self) -> bool {
+        self.shared.failed.load(Ordering::Acquire)
+    }
+
+    pub fn playing(&self) -> bool {
+        let state = self
+            .player
+            .PlaybackSession()
+            .and_then(|s| s.PlaybackState());
+        // Buffering goes on by itself.
+        matches!(
+            state,
+            Ok(MediaPlaybackState::Playing
+                | MediaPlaybackState::Buffering
+                | MediaPlaybackState::Opening)
+        )
+    }
+
+    pub fn position(&self) -> Duration {
+        let at = self.player.PlaybackSession().and_then(|s| s.Position());
+        let at = at.map_or(Duration::ZERO, span);
+        self.details.duration.map_or(at, |end| at.min(end))
+    }
+
+    /// At the end it starts over.
+    pub fn play(&self) -> io::Result<()> {
+        let ended = self.shared.ended.swap(false, Ordering::AcqRel);
+        if let Some(end) = self.details.duration {
+            if self.position() + Duration::from_millis(50) >= end {
+                self.seek(Duration::ZERO)?;
+            }
+        } else if ended {
+            // Windows does not move in a file of unknown length.
+            self.player.SetSource(&self.player.Source()?)?;
+        }
+        Ok(self.player.Play()?)
+    }
+
+    pub fn pause(&self) -> io::Result<()> {
+        Ok(self.player.Pause()?)
+    }
+
+    pub fn seek(&self, to: Duration) -> io::Result<()> {
+        let to = self.details.duration.map_or(to, |end| to.min(end));
+        let ticks = i64::try_from(to.as_nanos() / 100).unwrap_or(i64::MAX);
+        let session = self.player.PlaybackSession()?;
+        Ok(session.SetPosition(TimeSpan { Duration: ticks })?)
+    }
+
+    pub fn mute(&self, on: bool) -> io::Result<()> {
+        Ok(self.player.SetIsMuted(on)?)
+    }
+
+    pub fn muted(&self) -> bool {
+        self.player.IsMuted().unwrap_or(false)
+    }
+
+    pub fn volume(&self) -> f64 {
+        self.player.Volume().unwrap_or(1.)
+    }
+
+    pub fn set_volume(&self, share: f64) -> io::Result<()> {
+        Ok(self.player.SetVolume(share.clamp(0., 1.))?)
+    }
+
+    /// The size of the picture on screen. Every next picture has it. Its
+    /// corners are rounded over `ground`.
+    pub fn fit(&self, width: u32, height: u32, corner: u32, ground: u32) {
+        if let Ok(mut frame) = self.shared.frame.lock()
+            && frame.fit(width, height, corner, ground)
+        {
+            // A paused player sends no pictures by itself.
+            let _ = frame.receive(&self.player);
+        }
+    }
+
+    pub fn with_frame<T>(&self, show: impl FnOnce(&image::Bitmap) -> T) -> Option<T> {
+        self.shared.frame.lock().ok()?.bitmap().map(show)
+    }
+}
+
+fn span(time: TimeSpan) -> Duration {
+    let ticks = u64::try_from(time.Duration).unwrap_or(0);
+    Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100)
+}
+
+#[cfg(test)]
+mod tests;

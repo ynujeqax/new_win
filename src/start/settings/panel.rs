@@ -1,0 +1,182 @@
+use super::*;
+use crate::taskbar::{Grouping, Middle, Options};
+
+pub(super) fn encode(bar: Options) -> String {
+    let group = match bar.grouping {
+        Grouping::Always => "always",
+        Grouping::WhenFull => "auto",
+        Grouping::Never => "never",
+    };
+    let middle = match bar.middle {
+        Middle::None => "none",
+        Middle::NewWindow => "new",
+        Middle::Close => "close",
+    };
+    // Written only when changed, so that an earlier version still reads the file.
+    let now = [bar.cpu, bar.gpu, bar.keys, bar.folders, bar.search];
+    let usual = [false, false, Options::KEYS, true, true];
+    let changed = (0..now.len()).rfind(|&n| now[n] != usual[n]);
+    // The first two always stand together.
+    let count = changed.map_or(0, |n| n.max(1) + 1);
+    let more: String = now[..count]
+        .iter()
+        .map(|&on| format!("\t{}", u8::from(on)))
+        .collect();
+    format!(
+        "B\t{}\t{}\t{group}\t{middle}\t{}\t{}\t{}{more}\n",
+        bar.height,
+        bar.icon,
+        u8::from(bar.desktops),
+        u8::from(bar.edge),
+        u8::from(bar.auto_hide)
+    )
+}
+
+pub(super) fn decode(line: &str) -> io::Result<Options> {
+    let invalid = ErrorKind::InvalidData;
+    let mut parts = line.split('\t');
+    if parts.next() != Some("B") {
+        return Err(invalid.into());
+    }
+    let height = parts.next().and_then(|v| v.parse().ok()).ok_or(invalid)?;
+    let icon = parts.next().and_then(|v| v.parse().ok()).ok_or(invalid)?;
+    let grouping = match parts.next() {
+        Some("always") => Grouping::Always,
+        Some("auto") => Grouping::WhenFull,
+        Some("never") => Grouping::Never,
+        _ => return Err(invalid.into()),
+    };
+    let middle = match parts.next() {
+        Some("none") => Middle::None,
+        Some("new") => Middle::NewWindow,
+        Some("close") => Middle::Close,
+        _ => return Err(invalid.into()),
+    };
+    let desktops = flag(parts.next())?;
+    let edge = flag(parts.next())?;
+    let auto_hide = flag(parts.next())?;
+    let (cpu, gpu) = match parts.next() {
+        None => (false, false),
+        cpu => (flag(cpu)?, flag(parts.next())?),
+    };
+    let keys = match parts.next() {
+        None => Options::KEYS,
+        keys => flag(keys)?,
+    };
+    let folders = match parts.next() {
+        None => true,
+        folders => flag(folders)?,
+    };
+    let search = match parts.next() {
+        None => true,
+        search => flag(search)?,
+    };
+    if parts.next().is_some() {
+        return Err(invalid.into());
+    }
+    Ok(Options {
+        height,
+        icon,
+        grouping,
+        middle,
+        desktops,
+        edge,
+        auto_hide,
+        cpu,
+        gpu,
+        keys,
+        folders,
+        search,
+    })
+}
+
+impl Store {
+    /// Changes outside the panel may already have been saved in another component.
+    /// Read and merge under the same writer lock as the final replacement.
+    pub fn save_taskbar(&self, expected: Options, next: Options) -> io::Result<Snapshot> {
+        let lock = acquire(&self.0, "start.lock")?;
+        let snapshot = self.load()?;
+        if snapshot.settings.taskbar != expected {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let settings = Settings {
+            taskbar: next,
+            ..snapshot.settings.clone()
+        };
+        self.write_locked(&lock, &snapshot, &settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn options_reject_unavailable_sizes_commands_and_non_boolean_flags() {
+        let base = "new_win.start\t4\ten\t0\nV\t32\t1\t1\t0\t64\n";
+        for row in [
+            "B\t40\t28\talways\tnone\t1\t1\t0",
+            "B\t48\t255\talways\tnone\t1\t1\t0",
+            "B\t255\t24\talways\tnone\t1\t1\t0",
+            "B\t48\t24\tunknown\tnone\t1\t1\t0",
+            "B\t48\t24\tnever\trun\t1\t1\t0",
+            "B\t48\t24\talways\tnone\t2\t1\t0",
+            "B\t48\t24\talways\tnone\t1\t1\t0\textra",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t2",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t2",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t2",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0",
+        ] {
+            assert_eq!(
+                super::super::decode(format!("{base}{row}\n").as_bytes())
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidData
+            );
+        }
+        let now = Options::KEYS;
+        let changed = format!("0\t0\t0\t{}\n", u8::from(!now));
+        let explorer = format!("0\t0\t0\t{}\t0\n", u8::from(now));
+        let windows = format!("0\t0\t0\t{}\t1\t0\n", u8::from(now));
+        for (cpu, gpu, keys, folders, search, end) in [
+            (false, false, now, true, true, "0\n"),
+            (true, false, now, true, true, "0\t1\t0\n"),
+            (false, false, !now, true, true, changed.as_str()),
+            (false, false, now, false, true, explorer.as_str()),
+            (false, false, now, true, false, windows.as_str()),
+        ] {
+            let opt = Options {
+                cpu,
+                gpu,
+                keys,
+                folders,
+                search,
+                ..Default::default()
+            };
+            let text = encode(opt);
+            assert!(text.ends_with(&format!("\t1\t1\t{end}")));
+            assert_eq!(decode(text.trim_end()).unwrap(), opt);
+        }
+        for height in Options::HEIGHTS {
+            for icon in Options::ICONS {
+                for grouping in [Grouping::Always, Grouping::WhenFull, Grouping::Never] {
+                    for middle in [Middle::None, Middle::NewWindow, Middle::Close] {
+                        let opt = Options {
+                            height,
+                            icon,
+                            grouping,
+                            middle,
+                            auto_hide: true,
+                            edge: false,
+                            ..Default::default()
+                        };
+                        let text = encode(opt);
+                        assert_eq!(decode(text.trim_end()).unwrap(), opt);
+                        let result = super::super::decode(format!("{base}{text}").as_bytes());
+                        assert_eq!(result.is_ok(), height >= icon + 16);
+                    }
+                }
+            }
+        }
+    }
+}
