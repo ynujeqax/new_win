@@ -22,7 +22,7 @@
 <p align="center">
 <a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Останній випуск" src="https://img.shields.io/github/v/release/ynujeqax/new_win?style=flat-square&label=%D0%B2%D0%B8%D0%BF%D1%83%D1%81%D0%BA&labelColor=1f1f1f&color=7c68e8"></a>
 <a href="LICENSE"><img alt="Ліцензія MIT" src="https://img.shields.io/badge/%D0%BB%D1%96%D1%86%D0%B5%D0%BD%D0%B7%D1%96%D1%8F-MIT-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
-<a href="https://github.com/ynujeqax/new_win/stargazers"><img alt="Зірки" src="https://img.shields.io/github/stars/ynujeqax/new_win?style=flat-square&label=%D0%B7%D1%96%D1%80%D0%BA%D0%B8&labelColor=1f1f1f&color=7c68e8"></a>
+<a href="https://github.com/ynujeqax/new_win"><img alt="Зірки" src="https://img.shields.io/github/stars/ynujeqax/new_win?style=flat-square&label=%D0%B7%D1%96%D1%80%D0%BA%D0%B8&labelColor=1f1f1f&color=7c68e8"></a>
 </p>
 
 <p align="center">Файли не підписані, тому Windows попереджає про невідомого видавця. <a href="#встановлення">Що з цим робити</a></p>

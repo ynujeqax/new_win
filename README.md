@@ -22,7 +22,7 @@
 <p align="center">
 <a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ynujeqax/new_win?style=flat-square&label=release&labelColor=1f1f1f&color=7c68e8"></a>
 <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
-<a href="https://github.com/ynujeqax/new_win/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/ynujeqax/new_win?style=flat-square&label=stars&labelColor=1f1f1f&color=7c68e8"></a>
+<a href="https://github.com/ynujeqax/new_win"><img alt="Stars" src="https://img.shields.io/github/stars/ynujeqax/new_win?style=flat-square&label=stars&labelColor=1f1f1f&color=7c68e8"></a>
 </p>
 
 <p align="center">The files are not signed, so Windows warns about an unknown publisher. <a href="#install">What to do about it</a></p>
