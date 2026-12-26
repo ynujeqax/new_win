@@ -371,3 +371,61 @@ fn check() {
         let _ = unsafe { PostMessageW(Some(window), live.message, WPARAM(1), LPARAM(0)) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    fn scene(color: impl Fn(usize, usize) -> u32) -> Scene {
+        let (width, height) = (240, 135);
+        Scene {
+            area: rect(0, 0, 1920, 1080),
+            width,
+            height,
+            pixels: (0..width * height)
+                .map(|n| color(n % width, n / width))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn only_a_change_that_is_seen_through_the_glass_counts() {
+        // The window with the reach of its glass, and its page without it.
+        let (outer, page) = (rect(220, 120, 1580, 1000), rect(600, 330, 1330, 800));
+        let near = |r: &RECT| beside(r, &outer, &page);
+        let grey = || [scene(|_, _| 0x808080)];
+        let spot = |left: usize, top: usize, side: usize, color: u32| {
+            let inside = move |x, y| x / side == left / side && y / side == top / side;
+            [scene(
+                move |x, y| if inside(x, y) { color } else { 0x808080 },
+            )]
+        };
+        assert!(!differs(&grey(), &grey(), |_| true));
+        // A video below the page, and one far away from the window.
+        for (left, top) in [(120, 72), (8, 8)] {
+            let video = spot(left, top, 8, 0x2040ff);
+            assert!(!differs(&grey(), &video, near), "{left} {top}");
+            // On its way the window comes there.
+            assert!(differs(&grey(), &video, |_| true), "{left} {top}");
+        }
+        // Below the side of the window, but a caret there is too small.
+        assert!(differs(&grey(), &spot(40, 64, 8, 0x2040ff), near));
+        assert!(!differs(&grey(), &spot(40, 64, 1, 0xa0a0a0), near));
+        assert!(!differs(&grey(), &[scene(|_, _| 0x848484)], near));
+        assert!(differs(&grey(), &[scene(|_, _| 0x888888)], near));
+        // Only the desktop is below now, or another display is there.
+        assert!(differs(&grey(), &[], near) && !differs(&[], &[], near));
+        let mut other = grey();
+        other[0].area.right = 2560;
+        assert!(differs(&grey(), &other, near));
+    }
+}

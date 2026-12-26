@@ -642,6 +642,48 @@ mod tests {
     }
 
     #[test]
+    fn a_small_picture_of_a_display_shows_the_same_as_a_full_one() {
+        let area = rect(640, 320, 640 + 322, 320 + 130);
+        let desktop = [wall(rect(0, 0, 2000, 1000))];
+        // One of them begins and ends inside of a cell.
+        let low = plain(rect(640 + 43, 100, 640 + 203, 900), RED);
+        let high = plain(rect(640 + 120, 320 + 64, 1100, 900), GREEN);
+        let own = plain(area, BLUE);
+        let far = |a: u32, b: u32| {
+            let (a, b) = (a.to_be_bytes(), b.to_be_bytes());
+            (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap()
+        };
+        look(own.0, area, &desktop).unwrap();
+        let near = behind(own.0, area, &desktop).unwrap();
+        let small = far_behind(own.0, area, &desktop).unwrap();
+        assert_eq!((small.width, small.height), (near.width, near.height));
+        assert_eq!(small.area, area);
+        for (n, (&a, &b)) in small.pixels.iter().zip(&near.pixels).enumerate() {
+            // An edge can be two pixels of the screen away.
+            let edge = matches!(n % near.width, 5 | 25);
+            assert!(
+                far(a, b) <= if edge { 48 } else { 2 },
+                "{n}: {a:06x} {b:06x}"
+            );
+        }
+        // Only another place, order or number of windows changes the number.
+        let order_now = || order(own.0, area);
+        let before = order_now();
+        assert_eq!(order_now(), before);
+        let (up, still) = (HWND_TOP, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        unsafe { SetWindowPos(low.0, Some(high.0), 0, 0, 0, 0, still) }.unwrap();
+        assert_eq!(order_now(), before);
+        unsafe { SetWindowPos(high.0, Some(low.0), 0, 0, 0, 0, still) }.unwrap();
+        assert_ne!(order_now(), before);
+        assert!(!covered(own.0, area) && covered(low.0, area));
+        unsafe { SetWindowPos(low.0, Some(up), 0, 0, 0, 0, still) }.unwrap();
+        assert!(!covered(own.0, area));
+        drop((low, high));
+        assert_eq!(order_now(), order(own.0, rect(0, 0, 1, 1)));
+        assert_eq!(far_behind(own.0, area, &desktop), None);
+    }
+
+    #[test]
     fn what_nobody_sees_and_what_only_lies_over_programs_is_left_out() {
         let area = rect(300, 200, 300 + 80, 200 + 40);
         let below = plain(area, RED);
