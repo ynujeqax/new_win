@@ -24,12 +24,13 @@ const LOADS: u16 = CLOSE + 10;
 const KEYS: u16 = CLOSE + 11;
 const STARTUP: u16 = CLOSE + 12;
 const FOLDERS: u16 = CLOSE + 13;
-const WINDOWS: u16 = CLOSE + 14;
+pub(super) const WINDOWS: u16 = CLOSE + 14;
 const SEARCH: u16 = CLOSE + 15;
 const EXIT: u16 = CLOSE + 16;
 const COPIES: u16 = CLOSE + 17;
 const SHOTS: u16 = CLOSE + 18;
 const SWITCHER: u16 = CLOSE + 19;
+const DISPLAYS: u16 = CLOSE + 20;
 /// The values of a choice follow it, at most eight of each.
 const VALUES: u16 = CLOSE + 100;
 const WIDTH: i32 = 386;
@@ -289,7 +290,11 @@ impl View {
             choice(win, id, y(row), o, v);
         }
         let name = title(win, WINDOWS);
-        let rule = win.tr("Main display only", "Лише на основному моніторі");
+        let rule = if o.displays {
+            win.tr("On the display of the window", "На моніторі вікна")
+        } else {
+            win.tr("Main display only", "Лише на основному моніторі")
+        };
         let mut windows = Item::label([12, y(4), 362, 36], Style::Choice, name)
             .button(WINDOWS, format!("{name} · {rule}"));
         windows.detail = rule.into();
@@ -389,27 +394,34 @@ impl View {
     }
 
     /// Where the buttons of windows are, and the displays that are connected.
-    fn windows_page(win: &Window, all: &[displays::Display], v: &mut Vec<Item>) -> i32 {
-        for (y, text) in [
-            (
-                57,
-                win.tr(
-                    "The main display has the buttons of all windows.",
-                    "Кнопки всіх вікон є лише на основному моніторі.",
-                ),
-            ),
-            (
-                79,
-                win.tr(
-                    "Other displays show the tray and the clock.",
-                    "На інших моніторах є трей і годинник.",
-                ),
-            ),
-        ] {
-            v.push(Item::label([20, y, 346, 20], Style::Notice, text));
-        }
+    fn windows_page(win: &Window, on: bool, all: &[displays::Display], v: &mut Vec<Item>) -> i32 {
+        let name = win.tr(
+            "Each display shows its own windows",
+            "Кожен монітор показує свої вікна",
+        );
+        let state = if on {
+            win.tr("On", "Увімкнено")
+        } else {
+            win.tr("Off", "Вимкнено")
+        };
+        v.push(
+            Item::label([12, 53, 362, 36], Style::Switch(on), name)
+                .button(DISPLAYS, format!("{name} · {state}")),
+        );
+        let text = if on {
+            win.tr(
+                "Start and pinned programs stay on the main one.",
+                "«Пуск» і закріплені програми лишаються на основному.",
+            )
+        } else {
+            win.tr(
+                "The main display has the buttons of all windows.",
+                "Кнопки всіх вікон є лише на основному моніторі.",
+            )
+        };
+        v.push(Item::label([20, 91, 346, 20], Style::Notice, text));
         v.push(Item::label(
-            [20, 115, 346, 18],
+            [20, 125, 346, 18],
             Style::Hint(false),
             win.tr("Connected displays", "Під’єднані монітори"),
         ));
@@ -422,12 +434,12 @@ impl View {
                 format!("{} {others}", win.tr("Display", "Монітор"))
             };
             let r = display.bounds;
-            let rect = [12, 139 + ROW * n as i32, 362, 36];
+            let rect = [12, 149 + ROW * n as i32, 362, 36];
             let mut item = Item::label(rect, Style::Listed("\u{e7f4}"), name);
             item.detail = format!("{} × {}", r.right - r.left, r.bottom - r.top);
             v.push(item);
         }
-        139 + ROW * all.len() as i32 + 12
+        149 + ROW * all.len() as i32 + 12
     }
 
     pub fn render(&mut self, win: &Window, focus: u16, keyboard: bool) -> Result<()> {
@@ -451,7 +463,7 @@ impl View {
         );
         let height = match self.page {
             0 => self.first_page(win, &mut v),
-            _ => Self::windows_page(win, &displays::list()?, &mut v),
+            _ => Self::windows_page(win, self.options.displays, &displays::list()?, &mut v),
         };
         self.order = v.iter().map(|item| item.id).filter(|&id| id != 0).collect();
         let focus = self.chosen(win, focus).unwrap_or(focus);
@@ -536,6 +548,7 @@ impl View {
             COPIES => next.copies = !next.copies,
             SHOTS => next.shots = !next.shots,
             SWITCHER => next.switcher = !next.switcher,
+            DISPLAYS => next.displays = !next.displays,
             FOLDERS if self.taken => return Ok(Action::Taken),
             FOLDERS => next.folders = !next.folders,
             _ => return Ok(Action::Stay),
@@ -775,6 +788,11 @@ mod tests {
         assert_eq!(view.click(&win, button(GROUPING, 3), false)?, Action::Stay);
         view.click(&win, WINDOWS, true)?;
         assert_eq!((view.page, view.panel.focused()), (WINDOWS, BACK));
+        let each = Options {
+            displays: true,
+            ..now
+        };
+        assert_eq!(view.click(&win, DISPLAYS, true)?, Action::Save(each));
         assert_eq!(view.key(&win, VK_ESCAPE, false)?, Action::Stay);
         assert_eq!((view.page, view.panel.focused()), (0, WINDOWS));
         let area = |primary, right| displays::Display {
@@ -789,7 +807,7 @@ mod tests {
         };
         let mut items = Vec::new();
         let all = [area(false, 1920), area(true, 2560), area(false, 1280)];
-        View::windows_page(&win, &all, &mut items);
+        View::windows_page(&win, false, &all, &mut items);
         let shown: Vec<_> = items[3..]
             .iter()
             .map(|i| (i.label.as_str(), i.detail.as_str()))

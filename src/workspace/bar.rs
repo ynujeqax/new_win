@@ -129,9 +129,10 @@ fn run(mut win: Window, stop: Option<Receiver<()>>, writers: Writers) -> Result<
             bar.open_pins(folder);
         }
         win.watch_windows();
-        bar.incoming.listen(&win);
         bar.mirrors.sync(&bar.writers);
     }
+    bar.incoming.listen(&win);
+    bar.follow_displays(&win);
     bar.follow_keys(&win);
     bar.follow_folders(&win);
     bar.follow_copies(&win);
@@ -312,11 +313,11 @@ impl Bar {
             win.button(CPU, "")?;
             win.button(GPU, "")?;
             win.button(START, "")?;
-            for id in FIRST..LAST {
-                win.button(id, "")?;
-            }
-            win.button(MORE, "")?;
         }
+        for id in FIRST..LAST {
+            win.button(id, "")?;
+        }
+        win.button(MORE, "")?;
         for n in 0..MAX_ICONS as u16 {
             win.button(ICONS + n, "")?;
         }
@@ -353,7 +354,10 @@ impl Bar {
                 .spawn(follow);
         }
         Ok(Self {
-            inventory: Default::default(),
+            inventory: match win.primary() {
+                true => Default::default(),
+                false => Buttons::second(),
+            },
             buttons: Vec::new(),
             layout: Default::default(),
             words: Words::default(),
@@ -440,7 +444,7 @@ impl Bar {
         self.name_viewers();
         self.poll_loads(win);
         self.poll_transfers(win);
-        if !win.primary()
+        if !self.has_programs(win)
             || self.loading
             || self.held.is_some()
             || self.middle.is_some()
@@ -470,7 +474,7 @@ impl Bar {
                         self.windows_left(win, tasks);
                     }
                     if let Ok(tasks) = result
-                        && self.inventory.update(tasks)
+                        && self.inventory.update(monitors::here(win, tasks))
                     {
                         self.layout(win);
                         if let Some(p) = &self.popup
@@ -590,13 +594,8 @@ impl Bar {
         let icons = self.programs.pinned;
         self.words = self.words(win);
         let words = self.words;
-        let (layout, groups) = if win.primary() {
-            self.inventory
-                .arrange(width, options, icons, self.layout.grouped, words)
-        } else {
-            let layout = Layout::fit(width, false, options, &[], icons, false, words);
-            (layout, Vec::new())
-        };
+        let was_grouped = self.layout.grouped;
+        let (layout, groups) = (self.inventory).arrange(width, options, icons, was_grouped, words);
         for prior in &self.layout.slots {
             if !layout.slots.iter().any(|s| s.role == prior.role) {
                 win.hide(status::id(prior.role))
@@ -624,7 +623,7 @@ impl Bar {
                 item.side = i32::from(options.icon);
                 item.insert = landing == Some((n, false));
                 item.after = landing == Some((n, true));
-                item.waiting = count == 0 && self.starting(&group.app);
+                item.waiting = self.starting(&group.app).filter(|_| count == 0);
                 item.landing = self.incoming.from() == Some(id);
                 item.alert = !self.calls.is_empty()
                     && group.windows.iter().any(|task| {
@@ -1231,6 +1230,7 @@ impl Screen for Bar {
             }
             Event::Timer(tray::WATCH) => self.watch_menu(win),
             Event::Timer(pins::CLOSING) => self.watch_closing(win),
+            Event::Timer(pins::STARTING) => self.show_starting(win),
             Event::Timer(incoming::WATCH) => self.watch_incoming(win, Instant::now()),
 
             Event::Timer(preview::LEAVE) => {
@@ -1299,6 +1299,7 @@ impl Screen for Bar {
             }
             Event::Preferences => {
                 visibility::Visibility::sync_timer(win);
+                self.follow_displays(win);
                 self.follow_keys(win);
                 self.follow_folders(win);
                 self.follow_copies(win);
@@ -1394,6 +1395,13 @@ impl Screen for Bar {
         }
         if id >= flyout::FIRST_ID {
             return;
+        }
+        if let Some(popup) = &mut self.popup {
+            let at = flyout::Panel::point();
+            let there = monitors::displays::other(win.bounds.get(), at);
+            if let Some(target) = popup.carry(id, msg, there) {
+                return self.send_window(win, target, at);
+            }
         }
         match msg {
             WM_LBUTTONDOWN if id < preview::CARD => {

@@ -54,6 +54,8 @@ pub struct Options {
     pub shots: bool,
     /// Alt + Tab shows the windows of new_win.
     pub switcher: bool,
+    /// The bar of each display has the buttons of the windows on it.
+    pub displays: bool,
 }
 
 impl Default for Options {
@@ -74,6 +76,7 @@ impl Default for Options {
             copies: true,
             shots: true,
             switcher: true,
+            displays: false,
         }
     }
 }

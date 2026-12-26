@@ -119,6 +119,8 @@ fn panels() -> Result<()> {
 
     bar.settings_panel(&win)?;
     show(&bar, "settings");
+    bar.click(&win, options::WINDOWS)?;
+    show(&bar, "displays");
     bar.hide_panel(&win);
 
     let titles = [

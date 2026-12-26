@@ -301,7 +301,7 @@ impl Bar {
 
     fn system_menu(&mut self, win: &Window, id: u16) -> Result<()> {
         let mut menu = Menu::default();
-        if id == REST && win.primary() {
+        if id == REST && self.has_programs(win) {
             menu.action(MORE, win.tr("Apps and windows", "Програми й вікна"));
             menu.separator();
         }

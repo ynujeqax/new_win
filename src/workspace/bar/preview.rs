@@ -192,6 +192,8 @@ pub struct Popup {
     taps: Vec<(u16, &'static str)>,
     /// The card under the middle button while it is down.
     pressed: Option<(u16, Target)>,
+    /// The window of the card that the left button holds.
+    carried: Option<Target>,
     away: Option<Instant>,
     /// The pointer has not moved since the cards changed under it.
     still: Option<POINT>,
@@ -242,7 +244,7 @@ impl Popup {
         keyboard: bool,
         player: Option<&Playing>,
     ) -> Result<Self> {
-        let area = tasks::work_area(false)?;
+        let area = win.bounds.get();
         let p = |x| win.px(x);
         let space = (area.right - area.left - p(38)).max(1);
         let max = (space / p(266)).clamp(1, LIMIT as i32) as usize;
@@ -294,6 +296,7 @@ impl Popup {
                 player: player.cloned(),
                 taps: Vec::new(),
                 pressed: None,
+                carried: None,
                 keyboard,
                 away: None,
                 still: None,
@@ -543,6 +546,22 @@ impl Popup {
         let same = self.pressed.take() == card;
         card.filter(|_| same).map(|(n, _)| n)
     }
+    /// A card can be dragged to another display. The answer is its window when
+    /// the button is released there.
+    pub fn carry(&mut self, id: u16, msg: u32, there: bool) -> Option<Target> {
+        match msg {
+            WM_LBUTTONDOWN if !(CLOSE..=224).contains(&id) => {
+                self.carried = self.card(id).map(|(_, target)| target);
+            }
+            WM_MOUSEMOVE if self.carried.is_some() => unsafe {
+                let shape = if there { IDC_SIZEALL } else { IDC_ARROW };
+                let _ = LoadCursorW(None, shape).map(|shape| SetCursor(Some(shape)));
+            },
+            WM_LBUTTONUP => return self.carried.take().filter(|_| there),
+            _ => {}
+        }
+        None
+    }
     /// The pointer came to a control of the cards or left them.
     pub fn point(&mut self, id: u16) {
         let card = self.card(id);
@@ -568,6 +587,13 @@ impl Popup {
         let Some(mut region) = rect(self.handle) else {
             return true;
         };
+        // The pressed card keeps the mouse until it is released.
+        if self.carried.is_some() {
+            if unsafe { IsChild(self.handle, GetCapture()) }.as_bool() {
+                return false;
+            }
+            self.carried = None;
+        }
         let Some(anchor) = rect(win.child(self.from)) else {
             return true;
         };

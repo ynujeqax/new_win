@@ -63,6 +63,15 @@ pub fn value(hwnd: HWND, name: &str, to: f32) -> f32 {
     })
 }
 
+/// Where a light stands that goes from one end to the other and back, from 0
+/// to 1. It stays in the middle when nothing may move.
+pub fn along(since: Duration) -> f32 {
+    if !clock::moves() {
+        return 0.5;
+    }
+    (1.0 - (since.as_secs_f32() * std::f32::consts::TAU / 1.6).cos()) / 2.0
+}
+
 unsafe extern "system" fn proc(
     hwnd: HWND,
     msg: u32,

@@ -37,6 +37,8 @@ pub(super) struct View {
     title: String,
     hung: Option<Hung>,
     pinned: bool,
+    /// Only the bar with Start has pins.
+    pins: bool,
     movable: bool,
     art: Option<flyout::Art>,
     places: Vec<paths::Item>,
@@ -162,7 +164,7 @@ impl View {
         if self.pinned {
             let text = win.tr("Unpin from taskbar", "Відкріпити від панелі");
             rows.push((PIN, "\u{e77a}", text.into()));
-        } else if !matches!(self.group.app, AppKey::Window(_)) {
+        } else if self.pins && !matches!(self.group.app, AppKey::Window(_)) {
             let text = win.tr("Pin to taskbar", "Закріпити на панелі");
             rows.push((PIN, "\u{e718}", text.into()));
         }
@@ -289,6 +291,7 @@ impl Bar {
             title,
             hung: group.windows.iter().find_map(Hung::of),
             pinned: pin.is_some(),
+            pins: win.primary(),
             // The mouse simply drags the button.
             movable: keyboard && self.layout.visible > 1,
             art: self.art(&group),

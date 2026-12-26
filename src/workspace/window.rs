@@ -1034,6 +1034,28 @@ impl Window {
         Self::with_preferences(surface, Preferences::from(&Default::default()))
     }
 
+    /// The bar of another display, which is only as large as this.
+    #[cfg(test)]
+    pub fn second(taskbar: new_win::taskbar::Options, right: i32) -> Result<Self> {
+        let bottom = 1080;
+        let whole = RECT {
+            right,
+            bottom,
+            ..Default::default()
+        };
+        let display = displays::Display {
+            name: "second".into(),
+            primary: false,
+            bounds: whole,
+            work: whole,
+        };
+        let settings = Preferences {
+            taskbar,
+            ..Preferences::from(&Default::default())
+        };
+        Self::create_on(Surface::Bar, settings, Some(display))
+    }
+
     fn with_preferences(surface: Surface, settings: Preferences) -> Result<Self> {
         Self::create_on(surface, settings, None)
     }

@@ -17,6 +17,8 @@ pub struct Buttons {
     pins: Vec<Pin>,
     /// Files works without a window and keeps its button.
     busy: bool,
+    /// Another display has neither Start nor pins, only what is open there.
+    second: bool,
 }
 
 impl Default for Buttons {
@@ -26,6 +28,7 @@ impl Default for Buttons {
             stable: Vec::new(),
             pins: Vec::new(),
             busy: false,
+            second: false,
         };
         buttons.restore(Pins::default(), &[]);
         buttons
@@ -38,6 +41,15 @@ fn stays(pins: &[Pin], busy: bool, app: &AppKey) -> bool {
 }
 
 impl Buttons {
+    pub fn second() -> Self {
+        Self {
+            groups: Vec::new(),
+            pins: Vec::new(),
+            second: true,
+            ..Self::default()
+        }
+    }
+
     pub fn update(&mut self, tasks: Vec<Task>) -> bool {
         let mut live: HashSet<_> = tasks.iter().map(|t| t.target).collect();
         self.stable.retain(|t| live.remove(t));
@@ -188,7 +200,8 @@ impl Buttons {
     ) -> (Layout, Vec<Group>) {
         let groups = self.groups.clone();
         let counts: Vec<_> = groups.iter().map(|g| g.windows.len()).collect();
-        let layout = Layout::fit(w, true, options, &counts, icons, was_grouped, words);
+        let first = !self.second;
+        let layout = Layout::fit(w, first, options, &counts, icons, was_grouped, words);
         if layout.grouped {
             return (layout, groups);
         }

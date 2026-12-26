@@ -5,6 +5,7 @@ use crate::workspace::closing::{Closing, Step};
 use new_win::native::tasks::pins::{Pin, Pins, Store};
 
 pub(super) const CLOSING: usize = 13;
+pub(super) const STARTING: usize = 23;
 /// A program that shows no window for so long probably has none.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -71,7 +72,7 @@ impl Bar {
 
     /// The state of a button without windows, for its accessible name.
     pub(super) fn closed_state(&self, win: &Window, app: &AppKey) -> &'static str {
-        match (self.starting(app), win.uk()) {
+        match (self.starting(app).is_some(), win.uk()) {
             (true, false) => ", starting",
             (true, true) => ", запускається",
             (false, false) => ", pinned",
@@ -79,13 +80,27 @@ impl Bar {
         }
     }
 
-    pub(super) fn starting(&self, app: &AppKey) -> bool {
-        self.pins.waiting.as_ref().is_some_and(|(a, _)| a == app)
+    /// Since when.
+    pub(super) fn starting(&self, app: &AppKey) -> Option<Instant> {
+        let (waiting, since) = self.pins.waiting.as_ref()?;
+        (waiting == app).then_some(*since)
+    }
+
+    /// The light below a program that starts goes on.
+    pub(super) fn show_starting(&self, win: &Window) {
+        let button = self.pins.waiting.as_ref().and_then(|(app, _)| {
+            let place = self.buttons.iter().position(|g| g.app == *app)?;
+            Some(FIRST + place as u16)
+        });
+        match button {
+            Some(id) => win.repaint(id),
+            None => win.stop_timer(STARTING),
+        }
     }
 
     /// Start a closed program once. Its button waits for the first window.
     pub(super) fn open_closed(&mut self, win: &Window, app: AppKey) {
-        if self.starting(&app) {
+        if self.starting(&app).is_some() {
             return;
         }
         match &app {
@@ -104,13 +119,16 @@ impl Bar {
         }
         self.pins.waiting = Some((app, Instant::now()));
         self.layout(win);
+        if win.animations() {
+            win.timer(STARTING, 30);
+        }
     }
 
     pub(super) fn started(&mut self, win: &Window, app: AppKey, result: Result<()>) {
         let Err(error) = result else {
             return;
         };
-        if self.starting(&app) {
+        if self.starting(&app).is_some() {
             self.pins.waiting = None;
             self.layout(win);
         }
@@ -190,7 +208,8 @@ impl Bar {
 
     /// One write at a time. A change made meanwhile is written after it.
     pub(super) fn save_pins(&mut self, win: &Window) {
-        if self.pins.saving {
+        // Only the main display has pins.
+        if self.pins.saving || !win.primary() {
             return;
         }
         let next = (self.inventory.pins(), self.inventory.order());
@@ -682,13 +701,13 @@ mod tests {
         wait(&mut bar);
         bar.started(&win, app.clone(), Ok(()));
         bar.settle_start(&win);
-        assert!(bar.starting(&app));
+        assert!(bar.starting(&app).is_some());
         // Already on its way, so a second click starts nothing.
         bar.open_closed(&win, app.clone());
         for code in [ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_ACCESS_DENIED] {
             wait(&mut bar);
             bar.started(&win, app.clone(), Err(code.to_hresult().into()));
-            assert!(!bar.starting(&app));
+            assert!(bar.starting(&app).is_none());
         }
         assert!(bar.inventory.pin(&app).is_some());
         wait(&mut bar);
@@ -701,7 +720,7 @@ mod tests {
         bar.inventory.update(vec![task]);
         bar.layout(&win);
         bar.settle_start(&win);
-        assert!(!bar.starting(&app));
+        assert!(bar.starting(&app).is_none());
         Ok(())
     }
 }

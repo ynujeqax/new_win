@@ -114,7 +114,8 @@ enum Density {
 
 impl Layout {
     /// The app counts are already in stable display order. A zero is a closed
-    /// pin. There is no bell while Windows cannot notify.
+    /// pin. There is no bell while Windows cannot notify. Only the primary
+    /// display has Start and the loads.
     pub fn fit(
         w: i32,
         primary: bool,
@@ -124,7 +125,6 @@ impl Layout {
         was_grouped: bool,
         words: Words,
     ) -> Self {
-        let counts = if primary { counts } else { &[] };
         let groups = counts.len() as i32;
         let closed = counts.iter().filter(|&&n| n == 0).count() as i32;
         let open = counts.iter().sum::<usize>() as i32;
@@ -231,7 +231,7 @@ impl Layout {
         for (n, &role) in (0..).zip(&loads) {
             result.add(role, first(desk) + (load + GAP) * n, load);
         }
-        if primary {
+        if primary || total > 0 {
             let text_width = if !grouped && open > 0 {
                 ((space - closed * pitch) / open).min(184)
             } else {
@@ -260,7 +260,7 @@ impl Layout {
             let width = start + apps;
             let end = right(density) - 12 - shown;
             let x = ((w - width) / 2).clamp(left(desk), end - width);
-            result.add(Role::Start, x, 44);
+            result.add(Role::Start, x, if primary { 44 } else { 0 });
             let mut cursor = x + start;
             let mut slot = 0;
             for &count in counts {
@@ -402,6 +402,10 @@ mod tests {
         let long = Layout::fit(2560, true, opt, &[1; 10], 2, false, long);
         assert_eq!(long.find(Audio).unwrap().left, 2384);
         assert_eq!(long.find(Clock).unwrap().width, 80);
+        // Another display has the same programs without Start before them.
+        let second = Layout::fit(2560, false, opt, &[1; 3], 0, false, WORDS);
+        assert_eq!(second.find(App(0)).unwrap().left, (2560 - 3 * 44) / 2);
+        assert_eq!((second.visible, second.find(Start)), (3, None));
         let spread = Layout::fit(2560, true, never, &[2, 1, 2], 0, false, WORDS);
         assert_eq!(spread.find(Start).unwrap().left, 789);
         for i in 0..5 {
@@ -485,14 +489,11 @@ mod tests {
                                 );
                                 end = slot.left + slot.width;
                                 if !primary {
-                                    assert!(!matches!(
-                                        slot.role,
-                                        Start | App(_) | More | Cpu | Gpu
-                                    ));
+                                    assert!(!matches!(slot.role, Start | Cpu | Gpu));
                                 }
                             }
                             assert_eq!(layout.find(Start).is_some(), primary);
-                            if primary && !counts.is_empty() {
+                            if !counts.is_empty() {
                                 let total = if layout.grouped {
                                     counts.len()
                                 } else {

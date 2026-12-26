@@ -47,8 +47,8 @@ pub struct Item {
     pub after: bool,
     /// The network does not reach the internet, or a program flashes.
     pub alert: bool,
-    /// The program is starting and has no window yet.
-    pub waiting: bool,
+    /// Since when the program is starting. It has no window yet.
+    pub waiting: Option<Instant>,
     /// The panel of this program is open.
     pub open: bool,
     /// Dragged files are over this program.
@@ -81,7 +81,7 @@ impl Item {
             insert: false,
             after: false,
             alert: false,
-            waiting: false,
+            waiting: None,
             open: false,
             landing: false,
             progress: None,
@@ -761,8 +761,13 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
                         };
                         crate::ink::dot(dc, area, 3.0 * dpi as f32 / 96.0, tone(0xb7b7b7ff));
                     }
-                } else if item.waiting {
-                    block(cx - px(14), y, px(28), px(3), px(2), tone(0xb7b7b7ff));
+                } else if let Some(since) = item.waiting {
+                    let (rail, light) = (px(28), px(10));
+                    let part = crate::workspace::controls::way::along(since.elapsed());
+                    let at = ((rail - light) as f32 * part).round() as i32;
+                    let left = cx - rail / 2;
+                    block(left, y, rail, px(3), px(2), tone(0xffffff2b));
+                    block(left + at, y, light, px(3), px(2), tone(0xdfdfdfff));
                 }
             }
             Role::Clock if !item.detail.is_empty() => {

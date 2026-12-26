@@ -27,8 +27,19 @@ pub(super) fn encode(bar: Options) -> String {
         bar.copies,
         bar.shots,
         bar.switcher,
+        bar.displays,
     ];
-    let usual = [false, false, Options::KEYS, true, true, true, true, true];
+    let usual = [
+        false,
+        false,
+        Options::KEYS,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+    ];
     let changed = (0..now.len()).rfind(|&n| now[n] != usual[n]);
     // The first two always stand together.
     let count = changed.map_or(0, |n| n.max(1) + 1);
@@ -101,6 +112,10 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
         None => true,
         switcher => flag(switcher)?,
     };
+    let displays = match parts.next() {
+        None => false,
+        displays => flag(displays)?,
+    };
     if parts.next().is_some() {
         return Err(invalid.into());
     }
@@ -120,6 +135,7 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
         copies,
         shots,
         switcher,
+        displays,
     })
 }
 
@@ -162,7 +178,8 @@ mod tests {
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t2",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t2",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t2",
-            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t0",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t2",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t0\t0",
         ] {
             assert_eq!(
                 super::super::decode(format!("{base}{row}\n").as_bytes())
@@ -209,6 +226,12 @@ mod tests {
         };
         assert!(encode(switcher).ends_with("\t1\t1\t1\t1\t0\n"));
         assert_eq!(decode(encode(switcher).trim_end()).unwrap(), switcher);
+        let displays = Options {
+            displays: true,
+            ..Default::default()
+        };
+        assert!(encode(displays).ends_with("\t1\t1\t1\t1\t1\t1\n"));
+        assert_eq!(decode(encode(displays).trim_end()).unwrap(), displays);
         for (hide, end) in [(Hide::Always, "\t1\n"), (Hide::Covered, "\t2\n")] {
             let opt = Options {
                 hide,
