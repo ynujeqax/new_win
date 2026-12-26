@@ -251,6 +251,11 @@ impl Tweak {
             let value = |name: &&str| number_of(HKEY_CURRENT_USER, &key, name);
             return Ok(n.names.iter().map(value).collect());
         }
+        self.asked()
+    }
+
+    /// Only for the lines without numbers of their own.
+    fn asked(self) -> io::Result<Values> {
         Ok(match self {
             Acceleration => mouse()?.map(|n| Some(n as u32)).into(),
             StickyKeys => {
@@ -512,7 +517,7 @@ mod tests {
     #[test]
     fn windows_answers_about_what_only_its_functions_know() -> io::Result<()> {
         for tweak in [Acceleration, StickyKeys, Animation, Extensions, Hidden] {
-            let values = tweak.values(ROOT)?;
+            let values = tweak.asked()?;
             assert!(!values.is_empty() && values.iter().all(Option::is_some));
         }
         Ok(())
