@@ -4,7 +4,7 @@
 
 ## 2.2.0
 
-Compared with 2.1.1. Several of these ideas come from [smooth](https://github.com/fursonek/smooth), a taskbar for Windows. The code is written anew.
+Everything is compared with 2.1.0. The installer updates an installed new_win and keeps your settings. Several of these ideas come from [smooth](https://github.com/fursonek/smooth), a taskbar for Windows. The code is written anew.
 
 ### New on the taskbar
 
@@ -32,11 +32,19 @@ The first three have a switch in *Taskbar settings*. When the taskbar of new_win
 | **A timer** that counts down on the taskbar | `timer 10`, `timer 1:30` |
 | **Remove a program** | Its menu, *Uninstall…* |
 
-The fourth button of the mouse goes back, as in a browser.
 
 ### Updates from the program itself
 
 *Task Manager*, *Settings*, *Check for updates*. Only this button asks GitHub, nothing does so by itself. The installer is compared with the SHA-256 that GitHub names. If the new version does not start, the one before it comes back.
+
+### Better in the whole program
+
+| Where | How it was in 2.1.0 | How it is now |
+|---|---|---|
+| Side buttons of the mouse | Did nothing | Back and forward in Files, the quick look and Task Manager, and back in Start and the panels, as in a browser |
+| Small charts of *Performance* | A box with the values covered the whole chart under the mouse | The values stand on the wide chart, a small one keeps its curve free |
+| Glass of Files and Task Manager | Showed the wallpaper also above another program, with stripes in dark places | Shows what is really below, without stripes |
+| Opening a window on a busy computer | Could wait for the picture of what is below | Opens at once, the picture comes under it afterwards |
 
 ### What happens to the things you copy
 
@@ -52,7 +60,7 @@ The list stays in memory and is gone after a restart. Only pinned texts, links, 
 
 26 December 2026. Everything is compared with 2.0.0. The installer updates an installed new_win and keeps your settings.
 
-[Files](#files) &nbsp; [Quick look](#quick-look) &nbsp; [Task Manager](#task-manager) &nbsp; [Taskbar and Start](#taskbar-and-start) &nbsp; [Motion](#motion) &nbsp; [Fixed](#fixed) &nbsp; [Less work for the computer](#less-work-for-the-computer) &nbsp; [Not tested yet](#not-tested-yet)
+[Files](#files) &nbsp; [Quick look](#quick-look) &nbsp; [Task Manager](#task-manager) &nbsp; [Taskbar and Start](#taskbar-and-start) &nbsp; [Motion](#motion) &nbsp; [Fixed](#fixed) &nbsp; [Less work for the computer](#less-work-for-the-computer) &nbsp; [Not tested yet](#not-tested-yet-1)
 
 ### Files
 

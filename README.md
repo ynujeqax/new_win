@@ -47,7 +47,7 @@ Files has all its commands in one window, looks inside documents and archives, a
 <img alt="Which process started another one. Processes as a tree" src="docs/media/en/new-tree.webp" width="408">
 </p>
 
-<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.1.0</b></a></p>
+<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.2.0</b></a></p>
 
 ## Start
 
@@ -63,6 +63,7 @@ Press the Windows key and type. Apps, files, settings and sums share one field, 
 - Pinned apps, folders and groups on as many pages as you need.
 - Of several apps that match, the one you open more often stands first. The count stays on this computer, and there is none when app launch tracking is off in the privacy settings of Windows.
 - File search only in the folders you allow. The list of names is kept in memory only.
+- Open windows are found by a word of their title, `github.com` opens the site, and `timer 10` counts down on the taskbar.
 - A web search starts only when you press its button, in Google, Bing or DuckDuckGo.
 
 ## Files
@@ -150,7 +151,7 @@ Fourteen pages, and each answers one question: what is running, what starts with
 
 ## Taskbar
 
-Open windows, pinned apps, tray icons, language, network, sound and the calendar. It takes the place of the Windows taskbar while it runs.
+Open windows, pinned apps, tray icons, language, network, sound and the calendar. It takes the place of the Windows taskbar while it runs. With it come the list of what you copied, large pictures of windows on <kbd>Alt</kbd> <kbd>Tab</kbd> and a card for a new screenshot. Each of the three can be left to Windows in the settings.
 
 <p align="center"><img alt="The calendar, the sound panel and quick settings above the taskbar" src="docs/media/en/panels.webp" width="100%"></p>
 
@@ -164,6 +165,8 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 | <kbd>Win</kbd> <kbd>E</kbd> | Files |
 | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd> | Task Manager |
 | <kbd>Win</kbd> <kbd>A</kbd> | Quick settings |
+| <kbd>Win</kbd> <kbd>V</kbd> | What was copied: texts, links, colours, files and pictures |
+| <kbd>Alt</kbd> <kbd>Tab</kbd> | Large live pictures of all windows, with a search |
 | <kbd>Win</kbd> <kbd>1</kbd> to <kbd>9</kbd> | An app of the bar by its place |
 | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>1</kbd> to <kbd>9</kbd> | One more window of this app |
 | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Its last window, then the next one with each press |
@@ -235,21 +238,21 @@ Get-FileHash .\new_win-setup-x64.exe
 
 ## What it cannot do yet
 
-- Start and the buttons of windows are on the main monitor only. Other monitors get a bar with the tray and the clock, which has not been tested with a real second monitor.
+- Start is on the main monitor only. Other monitors get a bar with the tray and the clock, and with their own windows when you choose so. None of it has been tested with a real second monitor.
 - Notifications still open in the panel of Windows.
 - The list of virtual desktops works only on Windows build 26100 (24H2). Elsewhere the button offers the commands of Windows.
 - There is one dark look, and high contrast when Windows asks for it. There is no light theme.
 - *Show in folder* of some programs still opens Explorer.
 - HEIC, AVIF and JPEG XL pictures are listed without a preview. So is an SVG drawing with text, masks, patterns or filters in it: no picture is better than a wrong one.
 - A real phone, OneDrive folders and display scales between 125 and 175 % have not been tested by hand.
-- Some things that are new in 2.1.0 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
+- Some things that are new in 2.2.0 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
 - The interface has two languages: English, which it starts with, and Ukrainian. The gear in Start changes it later.
 
 Found something else? [Tell me about it](https://github.com/ynujeqax/new_win/issues/new).
 
 ## Privacy
 
-The program has no code that sends anything: no account, no telemetry, no check for updates. Your settings, pinned apps and the records of Task Manager stay in `%LOCALAPPDATA%\new_win`. The search history is off until you turn it on.
+No account, no telemetry, and nothing is sent by itself. The program goes to the internet only when you press a button for it: *Check for updates* asks GitHub for the newest version, a web search or an address opens in your browser. The list of what you copied stays in memory, only what you pin is kept, encrypted. Your settings, pinned apps and the records of Task Manager stay in `%LOCALAPPDATA%\new_win`. The search history is off until you turn it on.
 
 ## Build it yourself
 
