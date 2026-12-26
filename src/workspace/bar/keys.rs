@@ -48,11 +48,16 @@ impl Bar {
         }
         native::take_search(win.bar_options().search);
         native::take_switcher(win.bar_options().switcher);
+        native::take_print(win.bar_options().shots);
         if !win.bar_options().keys {
             self.keys = None;
         } else if self.keys.is_none() {
             let send = self.jobs.sender();
             self.keys = Hook::start(win.handle, move |command| {
+                // An open menu stays, so that it can be on the picture.
+                if command == Command::Area {
+                    return native::choose_area();
+                }
                 // An open menu holds the bar. It closes first, and the keys of
                 // the Start menu only close it.
                 let volume = matches!(command, Command::Volume(_) | Command::Mute);
@@ -140,7 +145,7 @@ impl Bar {
             _ => allow_front(),
         }
         match command {
-            Command::Volume(_) | Command::Mute => {}
+            Command::Volume(_) | Command::Mute | Command::Area => {}
             Command::Start => {
                 self.remember_front(win);
                 self.hide_panel(win);

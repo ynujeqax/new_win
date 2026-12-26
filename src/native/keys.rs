@@ -46,6 +46,8 @@ pub enum Command {
     /// Steps up or down.
     Volume(i16),
     Mute,
+    /// Somebody chooses a part of the screen for a picture.
+    Area,
     /// Alt + Tab, forward or back, and every other key until Alt is let go.
     Switch(bool),
     Switching(VIRTUAL_KEY, bool),
@@ -107,6 +109,13 @@ pub fn take_switcher(on: bool) {
     SWITCHER.store(on, Ordering::Relaxed);
 }
 
+/// Print Screen alone belongs to Windows while new_win shows no new pictures.
+static PRINT: AtomicBool = AtomicBool::new(false);
+
+pub fn take_print(on: bool) {
+    PRINT.store(on, Ordering::Relaxed);
+}
+
 fn modifier(key: VIRTUAL_KEY) -> bool {
     const KEYS: [VIRTUAL_KEY; 12] = [
         VK_SHIFT,
@@ -147,6 +156,9 @@ fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
     match (win, ctrl, shift, alt) {
         (false, true, false, false) if key == VK_ESCAPE => Some(Command::Start),
         (false, true, true, false) if key == VK_ESCAPE => Some(Command::Processes),
+        (false, false, false, false) if key == VK_SNAPSHOT && PRINT.load(Ordering::Relaxed) => {
+            Some(Command::Area)
+        }
         (true, false, false, false) => match key {
             VK_E => Some(Command::Files),
             VK_S if SEARCH.load(Ordering::Relaxed) => Some(Command::Search),
@@ -344,6 +356,23 @@ pub fn paste() {
         own(ctrl, false),
     ]);
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+}
+
+/// Win + Shift + S, with which Windows lets somebody choose a part of the screen.
+fn area() -> [INPUT; 6] {
+    let (win, shift, s) = (VK_LWIN, VK_LSHIFT, VK_S);
+    [
+        own(win, true),
+        own(shift, true),
+        own(s, true),
+        own(s, false),
+        own(shift, false),
+        own(win, false),
+    ]
+}
+
+pub fn choose_area() {
+    unsafe { SendInput(&area(), size_of::<INPUT>() as i32) };
 }
 
 /// Whether the bar can carry out a command now. While it hangs or waits for an
@@ -652,6 +681,36 @@ mod tests {
         assert_eq!(mute(&mut keys), None);
         // Somebody pressed it before new_win came.
         assert_eq!(keys.key(VK_VOLUME_DOWN, false, NONE), Answer::default());
+    }
+
+    #[test]
+    fn print_screen_alone_chooses_a_part_of_the_screen() {
+        let mut keys = Keys::default();
+        let pass = Answer::default();
+        assert_eq!(keys.key(VK_SNAPSHOT, true, NONE), pass, "it is off");
+        take_print(true);
+        assert_eq!(keys.key(VK_SNAPSHOT, true, NONE), take(Some(Command::Area)));
+        assert_eq!(keys.key(VK_SNAPSHOT, true, NONE), take(None), "a repeat");
+        assert_eq!(keys.key(VK_SNAPSHOT, false, NONE), take(None));
+        // The window in front, a file at once and the rest belong to Windows.
+        let (ctrl, shift, alt) = (true, true, true);
+        for held in [
+            WIN,
+            Held { ctrl, ..NONE },
+            Held { shift, ..NONE },
+            Held { alt, ..NONE },
+        ] {
+            assert_eq!(Keys::default().key(VK_SNAPSHOT, true, held), pass);
+        }
+        take_print(false);
+        // No key stays down, and the hook knows all of them as its own.
+        let sent = area().map(|input| unsafe { input.Anonymous.ki });
+        assert!(sent.iter().all(|key| key.dwExtraInfo == OWN));
+        let (down, up) = sent.split_at(3);
+        for (down, up) in down.iter().zip(up.iter().rev()) {
+            assert_eq!(down.wVk, up.wVk);
+            assert_eq!((down.dwFlags.0, up.dwFlags), (0, KEYEVENTF_KEYUP));
+        }
     }
 
     #[test]

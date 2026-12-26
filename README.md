@@ -167,6 +167,7 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 | <kbd>Win</kbd> <kbd>A</kbd> | Quick settings |
 | <kbd>Win</kbd> <kbd>V</kbd> | What was copied: texts, links, colours, files and pictures |
 | <kbd>Alt</kbd> <kbd>Tab</kbd> | Large live pictures of all windows, with a search |
+| <kbd>Print Screen</kbd> | Choosing a part of the screen. The picture waits on a card above the taskbar |
 | <kbd>Win</kbd> <kbd>1</kbd> to <kbd>9</kbd> | An app of the bar by its place |
 | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>1</kbd> to <kbd>9</kbd> | One more window of this app |
 | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Its last window, then the next one with each press |

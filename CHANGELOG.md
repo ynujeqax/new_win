@@ -12,7 +12,7 @@ Everything is compared with 2.1.0. The installer updates an installed new_win an
 |---|---|
 | **The list of what was copied:** texts, links, colours, files and pictures, with a search. <kbd>Enter</kbd> pastes into the window you came from, a pin keeps an entry | <kbd>Win</kbd> <kbd>V</kbd> |
 | **Large live pictures of all windows.** Type a part of a title, press a digit or close a window with <kbd>Delete</kbd> | <kbd>Alt</kbd> <kbd>Tab</kbd> |
-| **A new screenshot waits above the taskbar** for a moment. Open it, save it, delete it or drag it into a chat | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
+| **A new screenshot waits above the taskbar** for a moment. Open it, save it, delete it or drag it into a chat | <kbd>Print Screen</kbd> or <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>S</kbd>, then choose a part of the screen |
 | **The volume in the style of new_win** instead of the sign of Windows | The volume keys, or the wheel over the speaker |
 | **Pause, previous and next** above the button of a player | Point at the button |
 | **Signs for a microphone or a camera in use,** with the name of the program | Point at the sign |
