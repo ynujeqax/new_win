@@ -643,11 +643,11 @@ mod tests {
 
     #[test]
     fn a_small_picture_of_a_display_shows_the_same_as_a_full_one() {
-        let area = rect(640, 320, 640 + 322, 320 + 130);
-        let desktop = [wall(rect(0, 0, 2000, 1000))];
+        let area = rect(1240, 320, 1240 + 322, 320 + 130);
+        let desktop = [wall(rect(0, 0, 2600, 1000))];
         // One of them begins and ends inside of a cell.
-        let low = plain(rect(640 + 43, 100, 640 + 203, 900), RED);
-        let high = plain(rect(640 + 120, 320 + 64, 1100, 900), GREEN);
+        let low = plain(rect(1240 + 43, 100, 1240 + 203, 900), RED);
+        let high = plain(rect(1240 + 120, 320 + 64, 1700, 900), GREEN);
         let own = plain(area, BLUE);
         let far = |a: u32, b: u32| {
             let (a, b) = (a.to_be_bytes(), b.to_be_bytes());
