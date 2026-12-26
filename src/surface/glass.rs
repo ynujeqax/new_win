@@ -10,8 +10,8 @@ use new_win::native::{
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::{Arc, Mutex, MutexGuard, Once, OnceLock},
-    time::SystemTime,
+    sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc},
+    time::{Duration, SystemTime},
 };
 use windows::{
     Win32::{
@@ -295,6 +295,8 @@ struct State {
     scenes: Arc<[Scene]>,
     /// What lies below single windows, with the numbers of these pictures.
     beneath: Vec<(usize, u64, Arc<[Scene]>)>,
+    /// The last picture that a window has asked for, by `arrive`.
+    asked: Vec<(usize, u64)>,
     /// With the message that a window wants instead of being painted.
     windows: Vec<(usize, Option<u32>)>,
 }
@@ -374,7 +376,6 @@ pub fn shown(window: HWND) -> Option<Arc<[Scene]>> {
 
 impl State {
     fn put(&mut self, window: usize, scenes: Arc<[Scene]>) {
-        let there = |window| unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool();
         self.beneath.retain(|b| b.0 != window && there(b.0));
         if !scenes.is_empty() {
             self.last += 1;
@@ -383,17 +384,68 @@ impl State {
     }
 }
 
+/// A picture of what is below takes 10 ms, but up to a second while the computer
+/// is busy. No window comes later than this because of it.
+const PATIENCE: Duration = Duration::from_millis(40);
+
 /// Looks at what is in the area now, before a window comes to the screen there.
-/// Tells whether that is a program.
+/// A late picture comes under the window when it is ready. Tells whether that
+/// is a program, also when nobody knows it yet.
 pub fn arrive(window: HWND, area: RECT) -> bool {
     // Other tests open windows at the same time.
     if cfg!(test) {
         return false;
     }
-    let scene = beneath::behind(HWND::default(), area, &desktop());
-    let program = scene.is_some();
-    look(window, scene);
-    program
+    let picture = move || beneath::behind(HWND::default(), area, &desktop());
+    arrive_with(window, picture).unwrap_or(true)
+}
+
+/// Whether the picture shows a program, None when it is late.
+fn arrive_with(
+    window: HWND,
+    picture: impl FnOnce() -> Option<Scene> + Send + 'static,
+) -> Option<bool> {
+    let key = window.0 as usize;
+    let turn = {
+        let mut state = state();
+        state.last += 1;
+        let turn = state.last;
+        state.asked.retain(|a| a.0 != key && there(a.0));
+        state.asked.push((key, turn));
+        turn
+    };
+    // Nothing is sent to somebody who does not wait any more.
+    let (send, seen) = mpsc::sync_channel(0);
+    let work = move || {
+        let scene = picture();
+        // The window has come again meanwhile and has asked for another one.
+        if !state().asked.contains(&(key, turn)) {
+            return;
+        }
+        let program = scene.is_some();
+        let changed = look(HWND(key as *mut _), scene);
+        if send.send(program).is_err() && changed {
+            let found = state().windows.iter().find(|w| w.0 == key).copied();
+            found.map(tell);
+        }
+    };
+    let thread = std::thread::Builder::new().name("new_win.below".into());
+    thread.spawn(work).ok()?;
+    seen.recv_timeout(PATIENCE).ok()
+}
+
+/// Shows a window its new glass. False when the window is gone.
+fn tell((window, message): (usize, Option<u32>)) -> bool {
+    let window = Some(HWND(window as *mut _));
+    let all = RDW_INVALIDATE | RDW_ALLCHILDREN;
+    match message {
+        Some(message) => unsafe { PostMessageW(window, message, WPARAM(0), LPARAM(0)) }.is_ok(),
+        None => unsafe { RedrawWindow(window, None, None, all) }.as_bool(),
+    }
+}
+
+fn there(window: usize) -> bool {
+    unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool()
 }
 
 /// The picture of the desktop, for what no window covers.
@@ -408,14 +460,7 @@ fn show(key: u64, scenes: Vec<Scene>) {
     state.key = Some(key);
     state.scenes = scenes.into();
     // A window that is gone is not asked again.
-    state.windows.retain(|&(window, message)| {
-        let window = Some(HWND(window as *mut _));
-        let all = RDW_INVALIDATE | RDW_ALLCHILDREN;
-        match message {
-            Some(message) => unsafe { PostMessageW(window, message, WPARAM(0), LPARAM(0)) }.is_ok(),
-            None => unsafe { RedrawWindow(window, None, None, all) }.as_bool(),
-        }
-    });
+    state.windows.retain(|&window| tell(window));
     drop(state);
     // The desktop beside a program is in the picture of what is below.
     super::live::stir();
@@ -592,6 +637,54 @@ mod tests {
         assert_eq!(color(window), 0xff003000);
         assert!(look(window, None));
         assert_eq!(color(window), desktop);
+        unsafe { DestroyWindow(window) }
+    }
+
+    #[test]
+    fn a_window_does_not_wait_for_a_late_picture_and_shows_it_afterwards()
+    -> windows::core::Result<()> {
+        let kind = windows::core::w!("STATIC");
+        let (style, extra) = (WS_POPUP, WINDOW_EX_STYLE::default());
+        let window = unsafe {
+            CreateWindowExW(extra, kind, None, style, 0, 0, 9, 9, None, None, None, None)?
+        };
+        let red = || Some(scene(DISPLAY, |_, _| 0xff0000));
+        let first = |window| shown(window).map(|all| all[0].pixels[0]);
+        // Quick ones are there before the window, also when nothing is below.
+        assert_eq!(arrive_with(window, red), Some(true));
+        assert_eq!(first(window), Some(0xff0000));
+        assert_eq!(arrive_with(window, || None), Some(false));
+        assert_eq!(first(window), None);
+        // The first one is so late that the second is already there.
+        state().windows.push((window.0 as usize, Some(CHANGED)));
+        let late = |wait: u64, color: u32| {
+            let (done, seen) = mpsc::channel::<()>();
+            let picture = move || {
+                let _done = done;
+                std::thread::sleep(Duration::from_millis(wait));
+                Some(scene(DISPLAY, |_, _| color))
+            };
+            let start = std::time::Instant::now();
+            assert_eq!(arrive_with(window, picture), None);
+            assert!(start.elapsed() < Duration::from_millis(wait));
+            seen
+        };
+        let (old, new) = (late(1500, 0x00ff00), late(700, 0x0000ff));
+        let mut msg = MSG::default();
+        let told = |msg: &mut MSG| unsafe {
+            let of = Some(window);
+            PeekMessageW(msg, of, CHANGED, CHANGED, PM_REMOVE).as_bool()
+        };
+        assert!(!told(&mut msg) && first(window).is_none());
+        assert!(new.recv().is_err());
+        unsafe {
+            assert!(GetMessageW(&mut msg, Some(window), CHANGED, CHANGED).as_bool());
+        }
+        assert_eq!(first(window), Some(0x0000ff));
+        assert!(old.recv().is_err());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!told(&mut msg));
+        assert_eq!(first(window), Some(0x0000ff));
         unsafe { DestroyWindow(window) }
     }
 

@@ -25,6 +25,8 @@ const SETTLED: Duration = Duration::from_millis(80);
 /// While a program is below the window, its picture may change at any time.
 const SOON: Duration = Duration::from_secs(1);
 const LATE: Duration = Duration::from_secs(4);
+/// The pause is at least so many times longer than taking the picture.
+const REST: u32 = 10;
 /// The first page of a window waits so long for what is below it, not longer.
 const FIRST: Duration = Duration::from_millis(60);
 /// Twice the blur of the glass. What is further away changes nothing.
@@ -46,7 +48,7 @@ struct Live {
     pause: Duration,
     /// The pictures that the window has not shown yet.
     next: Option<Vec<Scene>>,
-    /// Counts the pictures that were not taken by the thread.
+    /// Counts the returns from the taskbar.
     turn: u64,
     /// The thread has looked at least once.
     ready: bool,
@@ -156,16 +158,19 @@ pub fn take(window: HWND) {
     }
 }
 
-/// Looks at once, before the window comes back to the screen.
+/// Before the window comes back to the screen. It waits no longer than for the
+/// first page, and a late picture follows.
 pub fn arrive(window: HWND) {
-    if !live().on {
-        return;
+    {
+        let mut live = live();
+        if !live.on {
+            return;
+        }
+        live.turn += 1;
+        live.ready = false;
+        look_now(&mut live);
     }
-    let scenes = look(HWND::default(), |_| true, &[]);
-    let mut live = live();
-    live.turn += 1;
-    live.next = None;
-    glass::put(window, scenes);
+    first(window);
 }
 
 /// Pictures of the displays, none when only the desktop is below the window.
@@ -342,6 +347,7 @@ fn check() {
     let last = glass::shown(window);
     let last = last.as_deref().unwrap_or_default();
     let near = |r: &RECT| unsafe { IntersectRect(&mut RECT::default(), r, &outer) }.as_bool();
+    let began = Instant::now();
     let scenes = look(after, |display| all || near(display), last);
     let [left, top, right, bottom] = margins;
     let page = RECT {
@@ -351,11 +357,17 @@ fn check() {
         bottom: place.bottom - bottom - reach,
     };
     let new = first || differs(last, &scenes, |r| all || beside(r, &outer, &page));
+    let took = began.elapsed();
+    let came = first && self::sight(window, margins).0 != Sight::Away;
     let mut live = live();
+    // Somebody waits for a newer picture.
+    if live.turn != turn {
+        return look_now(&mut live);
+    }
     live.ready = true;
     READY.notify_all();
-    // The window came to the screen meanwhile.
-    if live.turn != turn || first && unsafe { IsWindowVisible(window) }.as_bool() {
+    // The window came to the screen meanwhile and can be in the picture.
+    if came {
         return look_now(&mut live);
     }
     live.order = order;
@@ -363,6 +375,8 @@ fn check() {
         true => SOON,
         false => (live.pause * 2).min(LATE),
     };
+    // A busy computer gets fewer pictures.
+    live.pause = live.pause.max(took * REST);
     if !scenes.is_empty() && sight == Sight::Seen && live.again.is_none() {
         live.again = Some(Instant::now() + live.pause);
     }

@@ -11,12 +11,15 @@ const SETTLED: u32 = 80;
 /// While a program is below the bar, its picture may change at any time.
 const SOON: Duration = Duration::from_secs(1);
 const LATE: Duration = Duration::from_secs(4);
+/// The pause is at least so many times longer than taking the picture.
+const REST: u32 = 10;
 
 thread_local! {static BAR: Cell<HWND> = Cell::default();}
 
 #[derive(Default)]
 pub(super) struct Below {
-    looking: bool,
+    /// Since when.
+    looking: Option<Instant>,
     /// When to look again at a program that is there.
     next: Option<(Instant, Duration)>,
 }
@@ -61,14 +64,17 @@ impl Bar {
 
     /// While the bar is on the screen.
     pub(super) fn look(&mut self, win: &Window) {
-        if !paint::own() || self.below.looking || self.hidden() || self.visibility.covered() {
+        if !paint::own()
+            || self.below.looking.is_some()
+            || self.hidden()
+            || self.visibility.covered()
+        {
             return;
         }
         let Some(area) = place(win) else { return };
         let (bar, desktop) = (win.handle.0 as usize, glass::desktop());
-        self.below.looking = self
-            .jobs
-            .submit(move || Reply::Below(beneath::behind(HWND(bar as *mut _), area, &desktop)));
+        let look = move || Reply::Below(beneath::behind(HWND(bar as *mut _), area, &desktop));
+        self.below.looking = self.jobs.submit(look).then(Instant::now);
     }
 
     pub(super) fn look_later(&mut self, win: &Window) {
@@ -78,7 +84,7 @@ impl Bar {
     }
 
     pub(super) fn looked(&mut self, win: &Window, scene: Option<Scene>) {
-        self.below.looking = false;
+        let began = self.below.looking.take();
         // The bar can be away by now. It looks again before it comes back.
         if self.hidden() {
             return;
@@ -89,6 +95,8 @@ impl Bar {
             Some((_, pause)) if !changed => (pause * 2).min(LATE),
             _ => SOON,
         };
+        // A busy computer gets fewer pictures.
+        let pause = pause.max(began.map_or(Duration::ZERO, |at| at.elapsed() * REST));
         self.below.next = there.then(|| (Instant::now() + pause, pause));
         if changed {
             let all = RDW_INVALIDATE | RDW_ALLCHILDREN;
