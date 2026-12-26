@@ -45,6 +45,9 @@ The first three have a switch in *Taskbar settings*. When the taskbar of new_win
 | Small charts of *Performance* | A box with the values covered the whole chart under the mouse | The values stand on the wide chart, a small one keeps its curve free |
 | Glass of Files and Task Manager | Showed the wallpaper also above another program, with stripes in dark places | Shows what is really below, without stripes |
 | Opening a window on a busy computer | Could wait for the picture of what is below | Opens at once, the picture comes under it afterwards |
+| What lights up under the mouse | Touched the chosen value beside it, or was much wider than the button | Keeps its distance everywhere and is as wide as the button |
+| Settings of Start, *Preview* | The buttons at the bottom jumped by a few pixels | They stay where they are |
+| Preview of a window above the taskbar | A thick frame in the accent color under the mouse | A thin grey line, the accent color is for the keyboard |
 
 ### What happens to the things you copy
 
