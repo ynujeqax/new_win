@@ -144,7 +144,8 @@ fn the_buttons_stay_inside_their_rows_in_both_languages() -> Result<()> {
             for slot in 0..f.queue.slots.len() as u16 {
                 let [x, y, w, h] = win.placed(QUEUE_ITEM + slot).unwrap();
                 let mut end = x;
-                let mut row = [QUEUE_STOP + slot, QUEUE_MAIN + slot];
+                let mut row = vec![QUEUE_STOP + slot, QUEUE_MAIN + slot];
+                row.extend(win.placed(QUEUE_CHECK + slot).map(|_| QUEUE_CHECK + slot));
                 row.sort_by_key(|&id| win.placed(id).unwrap()[0]);
                 for id in row {
                     let [left, top, wide, high] = win.placed(id).unwrap();
@@ -339,7 +340,7 @@ fn a_cancelled_move_keeps_the_rest_where_it_was() -> Result<()> {
     until(&mut f, &win, |f| f.queue.jobs[0].asking());
     // An older change is not taken back while this one is not over.
     f.change_files(&win, operations::UNDO);
-    assert!(f.pane().message.starts_with("Undo is available"));
+    assert!(f.pane().message.starts_with("Available when"));
     press(&win, &mut f, QUEUE_STOP);
     until(&mut f, &win, |f| f.queue.active() == 0);
     assert!(
@@ -594,5 +595,144 @@ fn an_interrupted_copy_waits_for_a_decision() -> Result<()> {
     }
     assert_eq!((kept(), room.text("to/c.txt")), (0, "new".into()));
     assert_eq!(room.text("to/b.txt"), "old");
+    Ok(())
+}
+
+#[test]
+fn chosen_files_go_to_the_pane_that_f6_opens() -> Result<()> {
+    let room = Room::new("across");
+    let _swept = Swept::new(&room.0);
+    room.write("from/a.txt", "a");
+    room.write("from/b.txt", "b");
+    let (win, mut f) = window(900)?;
+    f.end_preview(&win);
+    let open = |f: &mut Files, folder: &str| {
+        let folder = room.0.join(folder);
+        f.read(&win, folder.clone(), Move::Open);
+        until(f, &win, |f| {
+            f.pane().ready() && f.pane().location.path == folder
+        });
+    };
+    let press = |f: &mut Files, key| {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let list = f.list();
+        f.key_with_modifiers(&win, key, list, ctrl);
+    };
+    let choose = |f: &mut Files| {
+        let list = f.list();
+        win.rows(list, f.pane().view.clone(), Some(0), true);
+        f.select(&win, list);
+    };
+    open(&mut f, "from");
+    f.change(&win, SPLIT);
+    // Both panes show the same folder, so there is nowhere to go.
+    choose(&mut f);
+    press(&mut f, VK_F5);
+    assert!(f.queue.jobs.is_empty());
+    f.activate_pane(&win, 1);
+    open(&mut f, "to");
+    f.activate_pane(&win, 0);
+    choose(&mut f);
+    press(&mut f, VK_F5);
+    until(&mut f, &win, |f| f.queue.active() == 0);
+    assert_eq!(room.text("to/a.txt"), "a");
+    assert!(room.0.join("from/a.txt").exists());
+    fs::remove_file(room.0.join("to/a.txt")).unwrap();
+    press(&mut f, VK_F6);
+    until(&mut f, &win, |f| f.queue.active() == 0);
+    assert_eq!(room.text("to/a.txt"), "a");
+    assert!(!room.0.join("from/a.txt").exists() && room.0.join("from/b.txt").exists());
+    assert_eq!(f.tab().active, 0);
+
+    // What the other folder has in the same state is not chosen.
+    let [from, to] = ["from", "to"].map(|folder| room.0.join(folder));
+    fs::copy(from.join("b.txt"), to.join("b.txt")).unwrap();
+    room.write("from/c.txt", "new");
+    room.write("to/c.txt", "older one");
+    let different = |f: &mut Files| {
+        for (pane, folder) in [(1, "to"), (0, "from")] {
+            f.activate_pane(&win, pane);
+            open(f, folder);
+        }
+        f.action(&win, operations::DIFFERENT);
+        let pane = f.pane();
+        let rows = pane.selection.rows.iter();
+        rows.map(|&row| pane.view.value(row, 0)).collect::<Vec<_>>()
+    };
+    assert_eq!(different(&mut f), ["c.txt"]);
+    fs::copy(from.join("c.txt"), to.join("c.txt")).unwrap();
+    assert!(different(&mut f).is_empty() && f.pane().message.ends_with(" 2."));
+    // Nobody looked into these folders, so nobody may think they are the same.
+    for folder in [&from, &to] {
+        fs::create_dir(folder.join("set")).unwrap();
+    }
+    room.write("from/set/only here.txt", "new");
+    assert!(different(&mut f).is_empty());
+    let said = "differs from pane 2. Folders with the same name were not compared inside.";
+    assert!(f.pane().message.ends_with(said), "{}", f.pane().message);
+    room.write("from/c.txt", "newest of all");
+    assert_eq!(different(&mut f), ["c.txt"]);
+    assert!(f.pane().message.starts_with("Folders with"));
+    // The files of subfolders would lose their places on the way.
+    f.search_store = Some(new_win::start::scope::Store(room.0.join("none")));
+    f.toggle_search(&win);
+    until(&mut f, &win, |f| {
+        f.pane().ready() && f.pane().depth.active()
+    });
+    let before = f.pane().selection.rows.clone();
+    f.action(&win, operations::DIFFERENT);
+    assert_eq!(f.pane().selection.rows, before);
+    Ok(())
+}
+
+#[test]
+fn a_finished_copy_can_be_compared_with_its_original() -> Result<()> {
+    let room = Room::new("check");
+    let _swept = Swept::new(&room.0);
+    let (win, mut f) = window(900)?;
+    let files = vec![
+        room.write("from/a.txt", "a"),
+        room.write("from/b.txt", "bb"),
+    ];
+    f.receive_files(&win, files, room.0.join("to"), false, None);
+    assert!(!win.tab_stop(QUEUE_CHECK));
+    until(&mut f, &win, |f| f.queue.active() == 0);
+    assert_eq!(win.value(QUEUE_CHECK), "Compare with the original");
+    press(&win, &mut f, QUEUE_CHECK);
+    assert_eq!((f.queue.jobs.len(), f.queue.active()), (1, 1));
+    until(&mut f, &win, |f| f.queue.active() == 0);
+    let said = win.value(QUEUE_ITEM);
+    let start = "Compared: 2 items. all copies match their originals   ·   3 B";
+    assert!(said.starts_with(start), "{said}");
+
+    room.write("to/a.txt", "x");
+    press(&win, &mut f, QUEUE_CHECK);
+    until(&mut f, &win, |f| f.queue.active() == 0);
+    let said = win.value(QUEUE_ITEM);
+    assert!(said.contains("a.txt: differs from the original"), "{said}");
+    assert_eq!(win.value(QUEUE_PART + 1), "Not everything worked");
+    // Nothing repairs a copy by itself, and the comparison can be repeated.
+    assert!(win.placed(QUEUE_MAIN).is_none() && win.tab_stop(QUEUE_CHECK));
+
+    // A part of a copy is not "all copies", and what is missing stays in sight.
+    let there = room.write("from/d.txt", "d");
+    let away = room.write("from/e.txt", "e");
+    let held = fs::File::options().read(true).share_mode(0).open(&away);
+    f.receive_files(&win, vec![there, away], room.0.join("to"), false, None);
+    until(&mut f, &win, |f| f.queue.active() == 0);
+    drop(held);
+    let partly = f.queue.jobs.pop().unwrap();
+    assert_eq!((partly.status.files, partly.status.count), (1, 2));
+    assert!(!partly.can_check());
+
+    // The original of a moved file is not there any more.
+    let file = room.write("from/c.txt", "c");
+    f.receive_files(&win, vec![file], room.0.join("to"), true, None);
+    until(&mut f, &win, |f| f.queue.active() == 0);
+    assert!(win.value(QUEUE_ITEM + 1).starts_with("Moved: c.txt"));
+    assert!(win.placed(QUEUE_CHECK + 1).is_none());
     Ok(())
 }

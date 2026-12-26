@@ -334,17 +334,18 @@ impl Files {
         }
     }
 
-    /// Another window may have changed the lists.
-    pub(super) fn check_links(&mut self) {
+    /// Another window may have changed the lists. False when they have to be
+    /// looked at once more.
+    pub(super) fn check_links(&mut self) -> bool {
         if self.saved.reading || self.saved.busy() {
-            return;
+            return false;
         }
         let Some(store) = self.link_store() else {
-            return;
+            return false;
         };
         let stamp = store.stamp();
         if stamp == self.saved.seen {
-            return;
+            return true;
         }
         let standard = self.standard();
         self.saved.reading = self
@@ -353,6 +354,7 @@ impl Files {
         if self.saved.reading {
             self.saved.seen = stamp;
         }
+        self.saved.reading
     }
 
     pub(super) fn links_ready(&mut self, win: &Window, result: Outcome) {
@@ -360,6 +362,7 @@ impl Files {
         if self.saved.busy() {
             // The answer for the newer change tells how things are.
             self.saved.seen = None;
+            self.watch.settings.links = true;
         } else if let Ok((data, _)) = result
             && self.saved.data.as_ref() != Some(&data)
         {
@@ -400,7 +403,7 @@ impl Files {
                 self.detail(win);
             }
             Ok(None) => {}
-            Err(e) => win.error(&crate::message::reason(&e)),
+            Err(e) => win.error(&win.why(&e.into())),
         }
     }
 
@@ -474,6 +477,7 @@ impl Files {
                 }
                 // The list on disk is another one than on screen.
                 self.saved.seen = None;
+                self.watch.settings.links = true;
             }
         }
         self.saved_rows(win, selected.as_ref());

@@ -165,6 +165,8 @@ pub struct Popup {
     pub selected: usize,
     pub closing: bool,
     pub keyboard: bool,
+    /// The card under the middle button while it is down.
+    pressed: Option<(u16, Target)>,
     away: Option<Instant>,
     /// The pointer has not moved since the cards changed under it.
     still: Option<POINT>,
@@ -262,6 +264,7 @@ impl Popup {
                 offset,
                 selected: 0,
                 closing: false,
+                pressed: None,
                 keyboard,
                 away: None,
                 still: None,
@@ -403,15 +406,31 @@ impl Popup {
             }
         }
     }
+    /// The card that a control belongs to, and its window.
+    pub fn card(&self, id: u16) -> Option<(u16, Target)> {
+        let n = match id {
+            CARD..=214 => id - CARD,
+            CLOSE..=224 => id - CLOSE,
+            BODY..=244 => id - BODY,
+            _ => return None,
+        };
+        Some((n, *self.tasks.get(usize::from(n))?))
+    }
+    /// The card that was pressed and released with the middle button.
+    pub fn middle(&mut self, id: u16, down: bool) -> Option<u16> {
+        let card = self.card(id);
+        if down {
+            self.pressed = card;
+            return None;
+        }
+        let same = self.pressed.take() == card;
+        card.filter(|_| same).map(|(n, _)| n)
+    }
     /// The pointer came to a control of the cards or left them.
     pub fn point(&mut self, id: u16) {
-        let card = match id {
-            CARD..=214 => Some(id - CARD),
-            CLOSE..=224 => Some(id - CLOSE),
-            BODY..=244 => Some(id - BODY),
-            _ => None,
-        };
-        if let Some(card) = card.filter(|_| !self.keyboard) {
+        let card = self.card(id);
+        self.pressed = self.pressed.filter(|_| self.pressed == card);
+        if let Some((card, _)) = card.filter(|_| !self.keyboard) {
             self.selected = usize::from(card);
         }
         self.highlight();

@@ -366,6 +366,20 @@ pub(super) fn begins(list: HWND) {
     }
 }
 
+/// After a key the list has moved its pixels without a word. A whole row can
+/// have got to the lower edge, and the one left empty there can be whole now.
+pub(super) fn torn(list: HWND, before: usize) {
+    if gallery::grid(list).is_some() {
+        return;
+    }
+    let page = send(list, LVM_GETCOUNTPERPAGE, 0, 0).max(0) as usize;
+    for first in [before, first_row(list)] {
+        if let Some(r) = row_bounds(list, first + page) {
+            let _ = unsafe { InvalidateRect(Some(list), Some(&r), false) };
+        }
+    }
+}
+
 /// The mouse stays, so another row is under it. Windows would tell that a few
 /// frames later.
 fn stay_under_mouse(list: HWND) {
@@ -377,14 +391,16 @@ fn stay_under_mouse(list: HWND) {
     }
 }
 
-pub(super) fn ends(list: HWND) {
+pub(super) fn ends(list: HWND, aside: bool) {
     if STILL.take() {
-        unsafe {
-            DefWindowProcW(list, WM_SETREDRAW, WPARAM(1), LPARAM(0));
-            let _ = InvalidateRect(Some(list), None, false);
+        unsafe { DefWindowProcW(list, WM_SETREDRAW, WPARAM(1), LPARAM(0)) };
+        if !drift::covered() {
+            let _ = unsafe { InvalidateRect(Some(list), None, false) };
         }
         // It moved with the columns and took its old picture along.
-        repaint_header(list);
+        if aside {
+            repaint_header(list);
+        }
     }
     // A list that draws nothing counts as hidden and has no row there.
     stay_under_mouse(list);
@@ -427,7 +443,12 @@ fn page(hwnd: HWND, list: HWND, y: i32) -> bool {
     // The codes are the same for the lower bar.
     let code = if down { SB_PAGEDOWN } else { SB_PAGEUP };
     let message = if lower(hwnd) { WM_HSCROLL } else { WM_VSCROLL };
-    send(list, message, code.0 as usize, 0);
+    let go = || LRESULT(send(list, message, code.0 as usize, 0));
+    if lower(hwnd) || reader::is(list) {
+        go();
+    } else {
+        drift::wheel(list, go);
+    }
     let _ = unsafe { UpdateWindow(list) };
     true
 }
@@ -609,7 +630,7 @@ mod tests {
 
     #[test]
     fn a_screen_reader_gets_the_name_of_the_bar_in_both_languages() {
-        let mut win = window::Window::isolated(Surface::Files).unwrap();
+        let win = window::Window::isolated(Surface::Files).unwrap();
         win.list(7, &[("Name", "Назва")], &[]).unwrap();
         let spoken = |bar| {
             let bar = unsafe { GetDlgItem(Some(win.child(7)), bar) }.unwrap();
@@ -626,7 +647,7 @@ mod tests {
     #[test]
     fn a_list_scrolled_after_a_click_does_not_go_back_to_the_row() {
         let work = || {
-            let mut win = window::Window::isolated(Surface::Manager).unwrap();
+            let win = window::Window::isolated(Surface::Manager).unwrap();
             win.list(7, &[("Name", "Назва")], &[]).unwrap();
             win.place(7, 0, 0, 400, 300);
             win.widths(7, &[300]);
@@ -666,6 +687,12 @@ mod tests {
             click(cut);
             wait();
             assert!(row_bounds(list, cut).unwrap().bottom <= size(list).1);
+            // Unless the wheel left it there.
+            click(cut - 1);
+            send(list, WM_MOUSEWHEEL, (120i32 << 16) as usize, 0);
+            let top = first_row(list);
+            wait();
+            assert_eq!(first_row(list), top);
         };
         // Windows brings back only a list that can be seen.
         std::thread::spawn(move || crate::message::tests::unseen(work))
@@ -674,8 +701,98 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_a_key_moves_to_the_lower_edge_is_left_empty() {
+        let work = || {
+            let win = window::Window::isolated(Surface::Manager).unwrap();
+            win.list(7, &[("Name", "Назва")], &[]).unwrap();
+            win.place(7, 0, 0, 400, 300);
+            win.widths(7, &[300]);
+            let rows: Vec<_> = (0..200).map(|n| vec![n.to_string()]).collect();
+            win.rows(7, std::rc::Rc::new(rows), Some(0), true);
+            win.unhide();
+            let list = win.child(7);
+            send(list, LVM_ENSUREVISIBLE, 100, 0);
+            for row in [60, 59, 58, 0] {
+                let _ = unsafe { UpdateWindow(list) };
+                send(list, LVM_ENSUREVISIBLE, row, 0);
+                assert_eq!(first_row(list), row);
+                let last = row + send(list, LVM_GETCOUNTPERPAGE, 0, 0) as usize;
+                let cut = row_bounds(list, last).unwrap();
+                assert!(cut.top < size(list).1 && cut.bottom > size(list).1);
+                // It is drawn again, although its pixels were there.
+                let mut waits = RECT::default();
+                let _ = unsafe { GetUpdateRect(list, Some(&mut waits), false) };
+                assert_eq!(waits.bottom, size(list).1, "{row}");
+            }
+        };
+        std::thread::spawn(move || crate::message::tests::unseen(work))
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn the_row_left_empty_at_the_lower_edge_is_drawn_when_a_key_makes_it_whole() {
+        let work = || {
+            let win = window::Window::isolated(Surface::Manager).unwrap();
+            win.list(7, &[("Name", "Назва")], &[]).unwrap();
+            win.place(7, 0, 0, 400, 300);
+            win.widths(7, &[300]);
+            let rows: Vec<_> = (0..200).map(|n| vec![n.to_string()]).collect();
+            win.rows(7, std::rc::Rc::new(rows), Some(0), true);
+            win.unhide();
+            let list = win.child(7);
+            for by in [1, 3, 5] {
+                let _ = unsafe { UpdateWindow(list) };
+                let first = first_row(list);
+                let cut = first + send(list, LVM_GETCOUNTPERPAGE, 0, 0) as usize;
+                send(list, LVM_ENSUREVISIBLE, cut + by - 1, 0);
+                assert_eq!(first_row(list), first + by);
+                let whole = row_bounds(list, cut).unwrap();
+                let mut waits = RECT::default();
+                let _ = unsafe { GetUpdateRect(list, Some(&mut waits), false) };
+                assert!(waits.top <= whole.top, "{by}: {} {}", waits.top, whole.top);
+            }
+        };
+        std::thread::spawn(move || crate::message::tests::unseen(work))
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn the_header_is_drawn_again_when_a_table_gets_or_loses_its_row() {
+        let work = || {
+            let win = window::Window::isolated(Surface::Manager).unwrap();
+            win.list(7, &[("Name", "Назва")], &[]).unwrap();
+            win.place(7, 0, 0, 400, 300);
+            win.widths(7, &[300]);
+            win.unhide();
+            let head = header(win.child(7));
+            let show = |row| {
+                let rows: Vec<_> = (0..9).map(|n| vec![n.to_string()]).collect();
+                win.rows(7, std::rc::Rc::new(rows), row, false);
+            };
+            show(None);
+            for (row, waits) in [
+                (None, false),
+                (Some(0), true),
+                (Some(1), false),
+                (None, true),
+            ] {
+                let _ = unsafe { UpdateWindow(win.child(7)) };
+                let _ = unsafe { UpdateWindow(head) };
+                show(row);
+                let drawn = unsafe { GetUpdateRect(head, None, false) }.as_bool();
+                assert_eq!(drawn, waits, "{row:?}");
+            }
+        };
+        std::thread::spawn(move || crate::message::tests::unseen(work))
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn the_bar_begins_where_the_rows_end() -> windows::core::Result<()> {
-        let mut win = window::Window::isolated(Surface::Manager)?;
+        let win = window::Window::isolated(Surface::Manager)?;
         win.list(7, &[("Name", "Назва")], &[])?;
         win.place(7, 0, 0, 400, 300);
         let list = win.child(7);
@@ -703,7 +820,7 @@ mod tests {
 
     #[test]
     fn a_key_moves_the_bar_together_with_the_rows() -> windows::core::Result<()> {
-        let mut win = window::Window::isolated(Surface::Manager)?;
+        let win = window::Window::isolated(Surface::Manager)?;
         win.list(7, &[("Name", "Назва")], &[])?;
         win.place(7, 0, 0, 400, 300);
         let rows: Vec<_> = (0..200).map(|n| vec![n.to_string()]).collect();

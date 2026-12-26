@@ -3,12 +3,14 @@
 use super::*;
 use crate::popup::Picture;
 use crate::workspace::{controls::Rows, window::Menu};
+use new_win::files::bookmarks::{Collection, Link};
 use new_win::native::shell::{
     commands::{Command, Place},
     templates::Template,
 };
 use std::{rc::Rc, sync::Arc};
 use windows::Win32::Foundation::POINT;
+pub(super) mod all;
 mod hit;
 mod pages;
 mod paths;
@@ -132,11 +134,23 @@ impl Files {
         }
         // A page has no folder. Only the window and its tabs are left.
         let mut menu = Menu::default();
+        self.window_commands(win, &mut menu);
+        self.all_command(win, &mut menu);
+        match menu.show(win, from)? {
+            0 => {}
+            commands::CUSTOMIZE => self.customize(win),
+            all::ALL => self.all_commands(win)?,
+            id => self.action(win, id),
+        }
+        Ok(())
+    }
+
+    fn window_commands(&self, win: &Window, menu: &mut Menu) {
         if self.pane().view.multiple() && self.preview.is_none() {
             menu.option(GALLERY, self.view_label(win), false, self.pane().ready())
                 .mark("\u{f0e2}");
         }
-        self.layout_commands(win, &mut menu);
+        self.layout_commands(win, menu);
         menu.action(ADD_TAB, win.tr("New tab\tCtrl+T", "Нова вкладка\tCtrl+T"))
             .mark("\u{e710}");
         menu.action(
@@ -144,13 +158,7 @@ impl Files {
             win.tr("Close tab\tCtrl+W", "Закрити вкладку\tCtrl+W"),
         )
         .mark("\u{e711}");
-        self.customize_command(win, &mut menu);
-        match menu.show(win, from)? {
-            0 => {}
-            commands::CUSTOMIZE => self.customize(win),
-            id => self.action(win, id),
-        }
-        Ok(())
+        self.customize_command(win, menu);
     }
 
     fn shown(&self) -> Shown {
@@ -221,9 +229,29 @@ impl Files {
         .mark("\u{e71c}");
         menu.action(REFRESH, win.tr("Refresh\tF5", "Оновити\tF5"))
             .mark("\u{e72c}");
+        let across = self.across().filter(|_| !pane.depth.active());
+        if let Some((number, _)) = across {
+            let name = win.tr(
+                "Select what differs from pane",
+                "Вибрати відмінне від панелі",
+            );
+            menu.option(
+                operations::DIFFERENT,
+                &format!("{name} {number}"),
+                false,
+                pane.view.multiple(),
+            )
+            .mark("\u{e762}");
+        }
+        if pane.same.is_some() {
+            let name = win.tr("Select extra copies", "Вибрати зайві копії");
+            menu.option(operations::EXTRA, name, false, pane.view.len() > 0)
+                .mark("\u{e762}");
+        }
         menu.separator();
         self.save_commands(win, &mut menu, true);
         self.customize_command(win, &mut menu);
+        self.all_command(win, &mut menu);
         menu
     }
 
@@ -361,6 +389,7 @@ impl Files {
                 }
             }
             commands::CUSTOMIZE => self.customize(win),
+            all::ALL => self.all_commands(win)?,
             SORT_ROWS..LABEL_ROWS => self.sort_chosen(win, command - SORT_ROWS),
             TYPE_ROWS..TYPE_ROWS_END => self.type_chosen(win, command - TYPE_ROWS),
             LABEL_ROWS..LIST_VIEW => {
@@ -436,21 +465,28 @@ impl Files {
         let Some(at) = point.or_else(|| win.row_anchor(id, row)) else {
             return Ok(());
         };
+        let shown = self.shown();
+        let Some((menu, place)) = self.menu_for(win, &target) else {
+            return Ok(());
+        };
+        let command = menu.at(win, at)?;
+        self.read_commands();
+        self.chosen(win, command, target, shown, place, Some(at))
+    }
+
+    /// The menu about it, and what it is for other programs.
+    fn menu_for(&self, win: &Window, target: &Target) -> Option<(Menu, Place)> {
         let place = match &target.subject {
             Subject::Item(_) if self.selected_folder(win).is_some() => Place::Folder,
             Subject::Item(_) => Place::File,
             _ => Place::Current,
         };
-        let shown = self.shown();
-        let menu = match (&target.subject, row, self.pane().group_summary()) {
-            (Subject::Group(_), _, Some(summary)) => self.group_menu(win, summary),
-            (Subject::Item(_), Some(row), _) => self.item_menu(win, row, place),
-            (Subject::Background, ..) => self.folder_menu(win),
-            _ => return Ok(()),
+        let menu = match (&target.subject, target.hit.row) {
+            (Subject::Group(_), _) => self.group_menu(win, self.pane().group_summary()?),
+            (Subject::Item(_), row) => self.item_menu(win, row?, place),
+            (Subject::Background, _) => self.folder_menu(win),
         };
-        let command = menu.at(win, at)?;
-        self.read_commands();
-        self.chosen(win, command, target, shown, place, Some(at))
+        Some((menu, place))
     }
 }
 
@@ -470,6 +506,7 @@ fn about_view(id: u16) -> bool {
             | ZOOM
             | MERGE
             | commands::CUSTOMIZE
+            | all::ALL
             | SORT_ROWS..LABEL_ROWS
             | TYPE_ROWS..TYPE_ROWS_END
     )

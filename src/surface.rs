@@ -1,5 +1,6 @@
 //! Top-down DIBs for window painting and decoded local images. All pixels
 //! come from the application's own buffers, never from a display DC.
+pub mod clock;
 pub mod field;
 pub mod glass;
 pub mod halo;
@@ -140,6 +141,15 @@ pub fn backdrop(hwnd: HWND, enable: bool) -> bool {
             return false;
         }
         enable && ok
+    }
+}
+
+/// Draws on a picture in memory, or on a new one before the display gets it: it
+/// never shows a drawing that is not complete.
+pub fn unseen(dc: HDC, (w, h): (i32, i32), draw: impl Fn(HDC)) {
+    let hidden = unsafe { WindowFromDC(dc) }.is_invalid();
+    if hidden || !Surface::new(w, h).is_some_and(|mut s| s.draw(dc, (w, h), &draw, |_, _| {})) {
+        draw(dc);
     }
 }
 
@@ -410,6 +420,10 @@ impl Surface {
         self.dc
     }
 
+    pub fn size(&self) -> (i32, i32) {
+        (self.width, self.height)
+    }
+
     pub fn fits(&self, w: i32, h: i32) -> bool {
         0 < w && 0 < h && w <= self.width && h <= self.height
     }
@@ -418,6 +432,7 @@ impl Surface {
     }
 
     /// The pixels are in `section` if there is one, so that others can use them.
+    /// Windows gives only cleared memory for both.
     pub fn over(w: i32, h: i32, section: Option<HANDLE>) -> Option<Self> {
         if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 16_777_216 {
             return None;
@@ -452,7 +467,6 @@ impl Surface {
                 let _ = DeleteObject(bitmap.into());
                 return None;
             }
-            raw.cast::<u32>().write_bytes(0, (w * h) as usize);
             Some(Self {
                 dc,
                 bitmap,

@@ -1,6 +1,9 @@
 //! The index contains only the current local application catalog. Queries are never stored.
-use super::{App, settings::Language};
-use std::collections::{HashMap, HashSet};
+use super::{App, often::Often, settings::Language};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reason {
@@ -47,6 +50,10 @@ const NAMES: &[&[&str]] = &[
     &["task scheduler", "планувальник завдань"],
 ];
 
+/// A program that was opened so often is found by any word of its name as well
+/// as by the first one.
+const HABIT: u32 = 3;
+
 #[derive(Debug)]
 struct Entry {
     app: App,
@@ -62,6 +69,8 @@ pub struct Index {
     repeated: HashSet<String>,
     english: Vec<usize>,
     ukrainian: Vec<usize>,
+    /// Only the order of what was found depends on it.
+    pub often: Often,
 }
 
 // Called once in the catalog worker. Sorting and page changes never re-query Windows.
@@ -148,6 +157,7 @@ impl Index {
             repeated,
             english,
             ukrainian,
+            often: Often::default(),
         }
     }
 
@@ -231,22 +241,27 @@ impl Index {
                 };
                 let other = alias_match(&q, entry.names.iter().copied());
                 let (reason, score) = own.into_iter().chain(other).min()?;
-                Some(Match {
+                let used = self.often.count(&entry.app);
+                let score = if score == 2 && used >= HABIT {
+                    1
+                } else {
+                    score
+                };
+                let found = Match {
                     index,
                     reason,
                     score,
-                })
+                };
+                Some((found, Reverse(used)))
             })
             .collect();
-        results.sort_unstable_by_key(|m| (m.reason, m.score, m.index));
-        results
+        results.sort_unstable_by_key(|(m, used)| (m.reason, m.score, *used, m.index));
+        results.into_iter().map(|(found, _)| found).collect()
     }
 }
 
-pub(super) fn alias_match<'a>(
-    text: &str,
-    names: impl Iterator<Item = &'a str>,
-) -> Option<(Reason, u8)> {
+/// How well the text finds one of these names, if it does.
+pub fn alias_match<'a>(text: &str, names: impl Iterator<Item = &'a str>) -> Option<(Reason, u8)> {
     let q = fold(text);
     if q.is_empty() || q.len() > 128 {
         return None;
@@ -539,6 +554,45 @@ mod tests {
         assert_eq!(idx.get(results[0].index).unwrap().id, "1");
         assert_eq!(idx.get(results[1].index).unwrap().id, "2");
         assert_eq!(results[3].reason, Reason::Typo);
+    }
+
+    #[test]
+    fn what_is_opened_more_often_stands_before_its_equals() {
+        let app = |name: &str| App {
+            id: name.into(),
+            name: name.into(),
+        };
+        let names = [
+            "Code",
+            "Code Writer",
+            "Codex",
+            "Visual Studio Code",
+            "Decoder",
+        ];
+        let mut idx = Index::new(names.map(app).into());
+        let found = |idx: &Index| {
+            let found = idx.search("code").into_iter();
+            let names = found.map(|m| idx.get(m.index).unwrap().name.clone());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(found(&idx), names);
+        let mut open = |name, times| {
+            (0..times).for_each(|_| idx.often.add(&app(name)));
+            found(&idx)
+        };
+        // A few times change the order only among equals.
+        assert_eq!(open("Visual Studio Code", 2), names);
+        assert_eq!(open("Codex", 1)[..3], ["Code", "Codex", "Code Writer"]);
+        let habit = [
+            "Code",
+            "Visual Studio Code",
+            "Codex",
+            "Code Writer",
+            "Decoder",
+        ];
+        assert_eq!(open("Visual Studio Code", 1), habit);
+        // The whole name is still the best, and a part of a word the last.
+        assert_eq!(open("Decoder", 9), habit);
     }
 
     #[test]

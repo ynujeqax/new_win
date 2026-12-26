@@ -11,7 +11,7 @@ use new_win::{
     load,
     native::{
         displays, foreground,
-        performance::Monitor,
+        loads::Overview,
         tasks::{self, Surface},
     },
     tracking::{self, Background as Mode, Lease},
@@ -176,7 +176,7 @@ struct Session {
     programs: (usage::Store, usage::History),
     focus: HashMap<PathBuf, Duration>,
     tracker: Tracker,
-    monitor: Option<Monitor>,
+    monitor: Option<Overview>,
     /// The last load from the bar that was recorded.
     heard: Option<Instant>,
     ticked: Instant,
@@ -213,7 +213,7 @@ impl Session {
             programs: (programs, sums),
             focus: HashMap::new(),
             tracker: Tracker::default(),
-            monitor: adaptive.then(Monitor::open).and_then(|m| m.ok()),
+            monitor: adaptive.then(Overview::open),
             heard: None,
             ticked: now,
             sampled: now,

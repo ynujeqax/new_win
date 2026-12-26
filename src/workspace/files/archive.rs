@@ -112,7 +112,7 @@ pub(super) fn explain(win: &Window, fault: &Fault) -> String {
             "стиснуто способом, який Windows не читає",
         ),
         Fault::Damaged => win.tr("damaged", "пошкоджено"),
-        Fault::Os(code) => return crate::message::reason(&io::Error::from_raw_os_error(*code)),
+        Fault::Os(code) => return win.why(&io::Error::from_raw_os_error(*code)),
     }
     .into()
 }

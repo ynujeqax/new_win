@@ -31,6 +31,11 @@ pub enum Command {
     Processes,
     /// A program of the bar, counted from 0.
     Program(u8),
+    /// The same with Shift, with Ctrl and Shift, with Ctrl and with Alt.
+    Another(u8),
+    Elevated(u8),
+    Next(u8),
+    Menu(u8),
     /// The keyboard goes to the programs or to the status of the bar.
     Programs,
     Status,
@@ -83,6 +88,18 @@ fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
         shift,
         alt,
     } = held;
+    // Windows would count the programs of its own taskbar, which is hidden.
+    if let (VIRTUAL_KEY(n @ 0x31..=0x39), true) = (key, win) {
+        let n = (n - 0x31) as u8;
+        return match (ctrl, shift, alt) {
+            (false, false, false) => Some(Command::Program(n)),
+            (false, true, false) => Some(Command::Another(n)),
+            (true, true, false) => Some(Command::Elevated(n)),
+            (true, false, false) => Some(Command::Next(n)),
+            (false, false, true) => Some(Command::Menu(n)),
+            _ => None,
+        };
+    }
     match (win, ctrl, shift, alt) {
         (false, true, false, false) if key == VK_ESCAPE => Some(Command::Start),
         (false, true, true, false) if key == VK_ESCAPE => Some(Command::Processes),
@@ -93,7 +110,6 @@ fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
             VK_B => Some(Command::Status),
             VK_A => Some(Command::Quick),
             VK_X => Some(Command::System),
-            VIRTUAL_KEY(n @ 0x31..=0x39) => Some(Command::Program((n - 0x31) as u8)),
             _ => None,
         },
         _ => None,
@@ -136,13 +152,18 @@ impl Keys {
             return Answer::default();
         };
         self.used |= held.win;
-        if known.is_none() {
+        let fresh = known.is_none();
+        if fresh {
             self.taken.push(key);
         }
+        // Without a key between them, Alt opens the menu of a window and Ctrl
+        // or Alt with Shift changes the keyboard layout.
+        let more = fresh && held.win && (held.ctrl || held.shift || held.alt);
         Answer {
             take: true,
-            run: known.is_none().then_some(command),
-            ..Default::default()
+            mask: more,
+            front: more,
+            run: fresh.then_some(command),
         }
     }
 }
@@ -394,6 +415,43 @@ mod tests {
     }
 
     #[test]
+    fn a_number_opens_the_program_of_this_bar_whatever_is_held_with_it() {
+        let held = |ctrl, shift, alt| Held {
+            win: true,
+            ctrl,
+            shift,
+            alt,
+        };
+        for (with, wanted) in [
+            (held(false, true, false), Some(Command::Another(1))),
+            (held(true, true, false), Some(Command::Elevated(1))),
+            (held(true, false, false), Some(Command::Next(1))),
+            (held(false, false, true), Some(Command::Menu(1))),
+            (held(true, false, true), None),
+        ] {
+            assert_eq!(command(VK_2, with), wanted);
+            let mut keys = Keys::default();
+            keys.key(VK_LWIN, true, NONE);
+            let answer = keys.key(VK_2, true, with);
+            // Neither the menu of a window nor another layout comes of it, and
+            // the program may still come to the front.
+            let known = wanted.is_some();
+            let first = Answer {
+                take: known,
+                mask: known,
+                front: known,
+                run: wanted,
+            };
+            assert_eq!(answer, first);
+            assert_eq!(keys.key(VK_2, true, with).run, None, "a repeat");
+        }
+        // Not for the other commands.
+        let ctrl = Held { ctrl: true, ..NONE };
+        let answer = Keys::default().key(VK_ESCAPE, true, ctrl);
+        assert_eq!(answer, take(Some(Command::Start)));
+    }
+
+    #[test]
     fn a_started_program_may_come_to_the_front_after_a_short_press() {
         for key in [VK_E, VK_3] {
             // Either key can go up first.
@@ -429,6 +487,8 @@ mod tests {
         assert_eq!(command(VK_X, WIN), Some(Command::System));
         for held in [ctrl, both, Held { shift: true, ..WIN }] {
             assert_eq!(command(VK_E, held), None);
+        }
+        for held in [NONE, ctrl, both] {
             assert_eq!(command(VK_1, held), None);
         }
         for key in [VK_0, VK_D, VK_I, VK_R, VK_L, VK_V, VK_TAB, VK_Q, VK_N] {

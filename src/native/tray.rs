@@ -3,7 +3,11 @@
 //! window of that class stands above the one of Explorer, notes the change and
 //! passes the same message on. So Explorer knows every icon too, and nothing is
 //! lost when this process ends.
-use super::{machine, processes, tasks};
+use super::{
+    machine,
+    processes::{self, Held},
+    tasks,
+};
 use crate::taskbar::tray::{Arrangement, Store};
 use std::{
     cell::{Cell, RefCell},
@@ -566,12 +570,31 @@ thread_local! {
 /// of them would pass a message to each other for ever. While Explorer starts
 /// there is no shell window yet, so its file has to tell.
 fn is_explorer(pid: u32) -> bool {
-    let file = processes::identity(pid).and_then(|p| p.1);
+    /// The last one that was, which is asked about all the time.
+    static KNOWN: Mutex<Option<(u32, Held)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if known
+        .as_ref()
+        .is_some_and(|(p, held)| *p == pid && held.runs())
+    {
+        return true;
+    }
+    let Some(held) = Held::new(pid) else {
+        return false;
+    };
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
-    file.zip(windows).is_some_and(|(file, windows)| {
-        file.as_os_str()
-            .eq_ignore_ascii_case(windows.join("explorer.exe"))
-    })
+    let found = held
+        .image
+        .as_ref()
+        .zip(windows)
+        .is_some_and(|(file, windows)| {
+            file.as_os_str()
+                .eq_ignore_ascii_case(windows.join("explorer.exe"))
+        });
+    if found {
+        *known = Some((pid, held));
+    }
+    found
 }
 
 /// The window of Explorer, never the one of new_win.

@@ -6,6 +6,7 @@ use std::{
     io,
     path::PathBuf,
     sync::Mutex,
+    time::{Duration, Instant},
 };
 use windows::{
     Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS},
@@ -93,8 +94,43 @@ fn image(handle: HANDLE) -> Option<PathBuf> {
 }
 
 pub fn identity(pid: u32) -> Option<(u64, Option<PathBuf>)> {
-    let handle = query(pid)?;
-    Some((times(handle.0)?.0, image(handle.0)))
+    Held::new(pid).map(|process| (process.started, process.image))
+}
+
+/// The same without the file, which takes most of the time.
+pub(super) fn started(pid: u32) -> Option<u64> {
+    Some(times(query(pid)?.0)?.0)
+}
+
+/// The identity of a process that somebody asks for again and again. While it is
+/// held, Windows gives the number of the process to no other one.
+pub(super) struct Held {
+    handle: OwnedHandle,
+    pub started: u64,
+    pub image: Option<PathBuf>,
+}
+
+// A handle belongs to the whole program.
+unsafe impl Send for Held {}
+
+impl Held {
+    pub fn new(pid: u32) -> Option<Self> {
+        let handle = query(pid)?;
+        Some(Self {
+            started: times(handle.0)?.0,
+            image: image(handle.0),
+            handle,
+        })
+    }
+
+    pub fn runs(&self) -> bool {
+        unsafe { WaitForSingleObject(self.handle.0, 0) == WAIT_TIMEOUT }
+    }
+
+    /// Set when the process ends.
+    pub fn end(&self) -> HANDLE {
+        self.handle.0
+    }
 }
 
 /// Windows itself stops together with such a process.
@@ -184,9 +220,13 @@ impl InstanceWatch {
     }
 }
 
-/// Paths of the programs that run now. Windows takes longer to tell them than
-/// everything else, and a process keeps the one it was started from.
-static IMAGES: Mutex<BTreeMap<(u32, u64), PathBuf>> = Mutex::new(BTreeMap::new());
+/// Paths of the programs that run now, or when nobody could tell one. Windows
+/// takes longer to tell them than everything else, and a process keeps the one
+/// it was started from.
+static IMAGES: Mutex<BTreeMap<(u32, u64), std::result::Result<PathBuf, Instant>>> =
+    Mutex::new(BTreeMap::new());
+/// Parts of Windows have no path at all. They are asked again only so often.
+const AGAIN: Duration = Duration::from_secs(60);
 
 /// The path of a program that this user may not open. It begins with a device.
 fn device_image(pid: u32) -> Option<String> {
@@ -268,8 +308,26 @@ pub fn names() -> io::Result<HashMap<u32, String>> {
 /// the numbers of all processes in one answer, also of those that this user may
 /// not open. Only the program and its economy need a look at each of them.
 pub fn read(include: impl Fn(u32) -> bool) -> io::Result<(Vec<Process>, System)> {
+    read_with(include, true, |_| (), |_, _| ())
+}
+
+/// The same for somebody who does not need to know which ones save energy. A
+/// process is opened only once then, for its program.
+pub fn read_plain() -> io::Result<(Vec<Process>, System)> {
+    read_with(|_| true, false, |_| (), |_, _| ())
+}
+
+/// The same for somebody who wants to know more: what Windows says about each
+/// of the processes, and a handle to those that this user may open.
+pub(super) fn read_with(
+    include: impl Fn(u32) -> bool,
+    economy: bool,
+    mut listed: impl FnMut(&SYSTEM_PROCESS_INFORMATION),
+    mut opened: impl FnMut(&Process, &OwnedHandle),
+) -> io::Result<(Vec<Process>, System)> {
     let mut rows = Vec::new();
     let mut held = super::pause::Held::default();
+    let mut sessions = HashMap::new();
     let mut count = 0;
     super::pause::each(|process, threads| {
         let pid = super::pause::number(process);
@@ -279,9 +337,11 @@ pub fn read(include: impl Fn(u32) -> bool) -> io::Result<(Vec<Process>, System)>
         }
         count += 1;
         held.add(pid, threads);
+        sessions.insert(pid, process.SessionId);
         if !include(pid) {
             return;
         }
+        listed(process);
         // Two parts of the answer that have no names in the headers: the times
         // follow four other numbers, the bytes three counts.
         let part = |at: usize| {
@@ -302,7 +362,10 @@ pub fn read(include: impl Fn(u32) -> bool) -> io::Result<(Vec<Process>, System)>
             image: None,
         });
     })?;
-    let system = System::now(held.all(), count);
+    let system = System {
+        sessions,
+        ..System::now(held.all(), count)
+    };
     let mut images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
     let drives = std::cell::LazyCell::new(drives);
     for row in &mut rows {
@@ -310,22 +373,33 @@ pub fn read(include: impl Fn(u32) -> bool) -> io::Result<(Vec<Process>, System)>
             continue;
         };
         let key = (row.pid, started);
-        let known = images.get(&key).cloned();
-        let Some(handle) = query(row.pid) else {
+        let known = images.get(&key);
+        let ask = known.is_none_or(|k| k.as_ref().is_err_and(|at| at.elapsed() >= AGAIN));
+        let known = known.and_then(|k| k.as_ref().ok()).cloned();
+        let runs = row.threads > 0;
+        // Without threads it has ended or is a part of Windows.
+        let handle = (economy || ask || !runs).then(|| query(row.pid));
+        let Some(handle) = handle.flatten() else {
             row.image = known.or_else(|| {
-                let path = on_drive(&device_image(row.pid)?, &drives)?;
+                let path = ask.then(|| device_image(row.pid)).flatten()?;
+                let path = on_drive(&path, &drives)?;
                 // The number may already belong to another process.
                 let same = path.file_name()?.to_string_lossy();
                 same.eq_ignore_ascii_case(&row.name).then_some(path)
             });
-            images.extend(row.image.clone().map(|path| (key, path)));
+            if ask {
+                images.insert(key, row.image.clone().ok_or_else(Instant::now));
+            }
             continue;
         };
         match times(handle.0) {
             Some((start, _)) if start == started => {
-                row.image = known.or_else(|| image(handle.0));
+                row.image = known.or_else(|| ask.then(|| image(handle.0)).flatten());
                 row.efficient = super::process_control::read_efficiency(&handle).unwrap_or(false);
-                images.extend(row.image.clone().map(|path| (key, path)));
+                if ask {
+                    images.insert(key, row.image.clone().ok_or_else(Instant::now));
+                }
+                opened(row, &handle);
             }
             // It has ended, only somebody still holds it.
             _ => {
@@ -357,6 +431,8 @@ pub struct System {
     pub count: usize,
     /// The processes that are held and do not run.
     pub paused: HashSet<u32>,
+    /// The session that each process belongs to.
+    pub sessions: HashMap<u32, u32>,
     /// Those with a window, and whether one of their windows does not answer.
     /// Empty where nobody asked.
     pub windows: HashMap<u32, bool>,
@@ -553,6 +629,17 @@ mod tests {
         assert_eq!((before.started, before.image), (now.started, now.image));
         assert!(snapshot_where(|pid| pid == 4)?.len() == 1 && read(|_| false)?.1.count > 5);
         assert_eq!(names()?.get(&std::process::id()), Some(&now.name));
+        // Without the economy only that is missing.
+        let known: HashMap<_, _> = rows
+            .iter()
+            .map(|p| ((p.pid, p.started), &p.image))
+            .collect();
+        let plain = read_plain()?.0;
+        for row in plain.iter().filter(|p| p.started.is_some()) {
+            let before = known.get(&(row.pid, row.started));
+            assert!(before.is_none_or(|before| **before == row.image), "{row:?}");
+        }
+        assert!(own(&plain).unwrap().bytes.is_some());
         Ok(())
     }
 
@@ -584,6 +671,8 @@ mod tests {
         child.wait()?;
         // The child still holds its handle.
         assert!(one()?.is_none_or(|p| p.started.is_none() && p.working_set.is_none()));
+        let plain = read_plain()?.0.into_iter().find(|p| p.pid == pid);
+        assert!(plain.is_none_or(|p| p.started.is_none() && p.working_set.is_none()));
         Ok(())
     }
 

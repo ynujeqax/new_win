@@ -29,6 +29,21 @@ pub struct Meter {
     pub used: Option<u16>,
 }
 
+/// The letter at the end tells one volume from another, so the words before it
+/// give way.
+fn shorten(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if !fits(name)
+        && let Some((words, letter)) = name.rfind(" (").map(|at| name.split_at(at))
+    {
+        let ends = words.char_indices().rev().filter(|(at, _)| *at > 0);
+        let mut short = ends.map(|(at, _)| format!("{}…{letter}", words[..at].trim_end()));
+        if let Some(short) = short.find(|text| fits(text)) {
+            return short;
+        }
+    }
+    name.into()
+}
+
 /// The used part of a whole as a round strip. High contrast gives the colours
 /// of the place where it stands.
 pub(super) fn strip(
@@ -125,9 +140,11 @@ impl Meter {
             ink::text(dc, r, words, fonts[0], colors[0], flat);
         };
         let left = if self.warning.is_some() { warning } else { ink };
+        let wide = |text: &str| ink::measure(t.strong, text).map_or(0, |(w, _)| w);
+        let room = line(0).right - line(0).left - wide(&self.left) - px(12);
         pair(
             line(17),
-            &self.name,
+            &shorten(&self.name, |text| wide(text) <= room),
             &self.left,
             [t.strong, t.strong],
             [ink, left],
@@ -172,5 +189,22 @@ impl Meter {
             .find(fits)
             .map_or(String::new(), some);
         pair(below, &note, whole, [t.note, t.note], [quiet, quiet]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten;
+
+    #[test]
+    fn a_long_name_of_a_volume_keeps_its_letter() {
+        let short = |name: &str, room: usize| shorten(name, |s| s.chars().count() <= room);
+        assert_eq!(short("Локальний диск (C:)", 19), "Локальний диск (C:)");
+        assert_eq!(short("Локальний диск (C:)", 18), "Локальний ди… (C:)");
+        assert_eq!(short("Локальний диск (C:)", 15), "Локальний… (C:)");
+        assert_eq!(short("Photos (old) (D:)", 14), "Photos (… (D:)");
+        // Without a letter, or without any room, the end is cut as everywhere.
+        assert_eq!(short("Disk 1", 3), "Disk 1");
+        assert_eq!(short("Data (C:)", 3), "Data (C:)");
     }
 }

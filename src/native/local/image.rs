@@ -2,23 +2,28 @@
 //! cannot reopen an unverified name or discover a codec by file association.
 mod encoding;
 mod preview;
+mod vector;
 use super::*;
 use crate::{
     files::{Entry, FolderOrigin, ImageFormat, Listing},
     native::shell::Apartment,
 };
 pub use encoding::{Depth, Encoding};
-pub use preview::{Picture, can_preview, picture_item, thumbnail_item};
+pub use preview::{Film, Frame, Picture, can_preview, picture_item, thumbnail_item};
 use std::io::Read;
 use windows::{
     Win32::{
-        Graphics::Imaging::*,
+        Graphics::{
+            Gdi::{BI_BITFIELDS, BI_COMPRESSION},
+            Imaging::*,
+        },
         System::Com::{
-            CLSCTX_INPROC_SERVER, CoCreateInstance,
+            CLSCTX_INPROC_SERVER, CoCreateInstance, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
             StructuredStorage::{PROPVARIANT, PropVariantClear, PropVariantToUInt16},
         },
+        UI::Shell::SHCreateMemStream,
     },
-    core::{GUID, w},
+    core::{GUID, PCWSTR, w},
 };
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -37,6 +42,38 @@ pub struct Bitmap {
     pub pixels: Vec<u8>,
 }
 
+/// The size that a picture gets.
+#[derive(Clone, Copy)]
+pub enum Room {
+    /// Neither side is longer.
+    Within(u32),
+    /// The shorter side fills a square, unless too much would be cut off.
+    Cover(u32),
+}
+
+impl Room {
+    /// The longest side of a picture that is large enough.
+    pub fn longest(self, (w, h): (u32, u32)) -> u32 {
+        match self {
+            Self::Cover(edge) if covers((w, h), (1, 1)) => {
+                let long = u64::from(edge) * u64::from(w.max(h));
+                long.div_ceil(w.min(h).into()) as u32
+            }
+            Self::Within(edge) | Self::Cover(edge) => edge,
+        }
+    }
+}
+
+/// Whether the middle of a picture can fill a place. No more than a third of it
+/// is cut off, as from a photo of 3:2 in a square. Others are shown whole.
+pub fn covers((w, h): (u32, u32), (wide, high): (u32, u32)) -> bool {
+    let (a, b) = (
+        u64::from(w) * u64::from(high),
+        u64::from(h) * u64::from(wide),
+    );
+    0 < a.min(b) && 2 * a.max(b) <= 3 * a.min(b)
+}
+
 #[derive(Debug)]
 pub struct Thumbnail {
     pub bitmap: Bitmap,
@@ -51,6 +88,9 @@ fn decoder(extension: &str) -> Option<(GUID, &'static [&'static [u8]])> {
         ImageFormat::Gif => (CLSID_WICGifDecoder, &[b"GIF87a", b"GIF89a"]),
         ImageFormat::Tiff => (CLSID_WICTiffDecoder, &[b"II*\0", b"MM\0*"]),
         ImageFormat::Icon => (CLSID_WICIcoDecoder, &[b"\0\0\x01\0"]),
+        ImageFormat::WebP => (CLSID_WICWebpDecoder, &[b"RIFF"]),
+        // Text has no signature. `vector` reads it.
+        ImageFormat::Svg => (GUID::zeroed(), &[b""]),
     })
 }
 
@@ -71,13 +111,12 @@ pub(super) fn check_cancelled(cancelled: &impl Fn() -> bool) -> io::Result<()> {
     }
 }
 
-fn load(
+fn read(
     mut file: &File,
     length: u64,
     ext: &str,
-    edge: u32,
     cancelled: &impl Fn() -> bool,
-) -> io::Result<Thumbnail> {
+) -> io::Result<Vec<u8>> {
     if !(1..=MAX_BYTES).contains(&length) || decoder(ext).is_none() {
         return Err(io::ErrorKind::Unsupported.into());
     }
@@ -86,14 +125,33 @@ fn load(
         check_cancelled(cancelled)?;
         file.read_exact(chunk)?;
     }
+    Ok(bytes)
+}
+
+fn load(
+    file: &File,
+    length: u64,
+    ext: &str,
+    room: Room,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<Thumbnail> {
+    draw(&read(file, length, ext, cancelled)?, ext, room, cancelled)
+}
+
+fn draw(
+    bytes: &[u8],
+    ext: &str,
+    room: Room,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<Thumbnail> {
     check_cancelled(cancelled)?;
-    let (bitmap, turned) = upright(&bytes, ext, edge)?;
+    let (bitmap, turned) = upright(bytes, ext, room)?;
     check_cancelled(cancelled)?;
     Ok(Thumbnail {
         bitmap,
         encoding: Encoding {
             turned,
-            ..Encoding::read(&bytes, ext)
+            ..Encoding::read(bytes, ext)
         },
     })
 }
@@ -120,16 +178,49 @@ fn fit(w: u32, h: u32, edge: u32) -> io::Result<(u32, u32)> {
     Ok((scale(w), scale(h)))
 }
 
-fn jpeg_orientation(frame: &IWICBitmapFrameDecode) -> Option<u16> {
+fn number(about: &IWICMetadataQueryReader, name: PCWSTR) -> Option<u16> {
     unsafe {
-        let reader = frame.GetMetadataQueryReader().ok()?;
         let mut value = PROPVARIANT::default();
-        let tag = reader
-            .GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut value)
+        let number = about
+            .GetMetadataByName(name, &mut value)
             .and_then(|()| PropVariantToUInt16(&value));
         let _ = PropVariantClear(&mut value);
-        tag.ok()
+        number.ok()
     }
+}
+
+fn jpeg_orientation(frame: &IWICBitmapFrameDecode) -> Option<u16> {
+    let about = unsafe { frame.GetMetadataQueryReader() }.ok()?;
+    number(&about, w!("/app1/ifd/{ushort=274}"))
+}
+
+/// The same number in a block of Exif that Windows does not read by itself.
+fn exif_orientation(exif: &[u8]) -> Option<u16> {
+    let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
+    let little = match tiff.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let short = |at: usize| {
+        let bytes = *tiff.get(at..)?.first_chunk()?;
+        Some(if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let bytes = *tiff.get(4..)?.first_chunk()?;
+    let first = if little {
+        u32::from_le_bytes(bytes)
+    } else {
+        u32::from_be_bytes(bytes)
+    };
+    let first = (first as usize).checked_add(2)?;
+    (0..usize::from(short(first - 2)?))
+        .map(|n| first + n * 12)
+        .find(|&at| short(at) == Some(274))
+        .and_then(|at| short(at + 8))
 }
 
 fn transform(tag: u16) -> WICBitmapTransformOptions {
@@ -150,45 +241,102 @@ fn transform(tag: u16) -> WICBitmapTransformOptions {
 }
 
 fn decode(data: &[u8], extension: &str, edge: u32) -> io::Result<Bitmap> {
-    Ok(upright(data, extension, edge)?.0)
+    Ok(upright(data, extension, Room::Within(edge))?.0)
 }
 
-/// The picture as it should be seen, and how the file has it turned.
-fn upright(data: &[u8], extension: &str, edge: u32) -> io::Result<(Bitmap, u16)> {
-    let (clsid, signatures) = decoder(extension).ok_or(io::ErrorKind::Unsupported)?;
-    if !signatures.iter().any(|s| data.starts_with(s)) || data.len() as u64 > MAX_BYTES {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let _apartment = Apartment::enter()?;
-    // The input slice outlives stream, decoder, frame and all transforms.
-    // Only read operations are used. Output size and stride are bounded.
+fn broken(_: image_webp::DecodingError) -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+fn factory() -> io::Result<IWICImagingFactory> {
+    Ok(unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?)
+}
+
+/// Never looks for a codec by the contents.
+///
+/// # Safety
+/// The data must outlive the decoder and all that comes from it.
+unsafe fn open(
+    factory: &IWICImagingFactory,
+    clsid: &GUID,
+    data: &[u8],
+) -> io::Result<IWICBitmapDecoder> {
     unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = factory.CreateStream()?;
         stream.InitializeFromMemory(data)?;
-        let decoder: IWICBitmapDecoder = CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER)?;
+        let decoder: IWICBitmapDecoder = CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER)?;
         decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand)?;
-        let frame = decoder.GetFrame(0)?;
-        let (mut w, mut h) = (0, 0);
-        frame.GetSize(&mut w, &mut h)?;
-        let (mut width, mut height) = fit(w, h, edge)?;
-        let scaler = factory.CreateBitmapScaler()?;
-        scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeFant)?;
+        Ok(decoder)
+    }
+}
+
+fn premultiplied(
+    factory: &IWICImagingFactory,
+    source: &IWICBitmapSource,
+) -> io::Result<IWICFormatConverter> {
+    unsafe {
         let converter = factory.CreateFormatConverter()?;
         converter.Initialize(
-            &scaler,
+            source,
             &GUID_WICPixelFormat32bppPBGRA,
             WICBitmapDitherTypeNone,
             None,
             0.0,
             WICBitmapPaletteTypeCustom,
         )?;
-        let tag = if clsid == CLSID_WICJpegDecoder {
-            jpeg_orientation(&frame).unwrap_or(1)
+        Ok(converter)
+    }
+}
+
+/// Windows has a decoder for these only with an extension from its store. Of
+/// moving pictures this is the first one.
+fn webp(factory: &IWICImagingFactory, data: &[u8]) -> io::Result<(IWICBitmap, Option<u16>)> {
+    let mut decoder = image_webp::WebPDecoder::new(io::Cursor::new(data)).map_err(broken)?;
+    decoder.set_memory_limit(MAX_BYTES as usize);
+    let (w, h) = decoder.dimensions();
+    fit(w, h, MAX_SIDE)?;
+    let (format, each) = match decoder.has_alpha() {
+        true => (&GUID_WICPixelFormat32bppRGBA, 4),
+        false => (&GUID_WICPixelFormat24bppRGB, 3),
+    };
+    let mut pixels = buffer((w * h * each) as usize)?;
+    decoder.read_image(&mut pixels).map_err(broken)?;
+    let exif = decoder.exif_metadata().ok().flatten();
+    let picture = unsafe { factory.CreateBitmapFromMemory(w, h, format, w * each, &pixels) }?;
+    Ok((picture, exif.and_then(|exif| exif_orientation(&exif))))
+}
+
+/// The picture as it should be seen, and how the file has it turned.
+fn upright(data: &[u8], extension: &str, room: Room) -> io::Result<(Bitmap, u16)> {
+    let (clsid, signatures) = decoder(extension).ok_or(io::ErrorKind::Unsupported)?;
+    if !signatures.iter().any(|s| data.starts_with(s)) || data.len() as u64 > MAX_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let _apartment = Apartment::enter()?;
+    if clsid == GUID::zeroed() {
+        return Ok((super::guarded(|| vector::draw(data, room))?, 0));
+    }
+    // The input slice outlives stream, decoder, frame and all transforms.
+    // Only read operations are used. Output size and stride are bounded.
+    unsafe {
+        let factory = factory()?;
+        let (mut tag, mut w, mut h) = (0, 0, 0);
+        let frame: IWICBitmapSource = if clsid == CLSID_WICWebpDecoder {
+            let (picture, turned) = super::guarded(|| webp(&factory, data))?;
+            tag = turned.unwrap_or(1);
+            picture.into()
         } else {
-            1
+            let frame = open(&factory, &clsid, data)?.GetFrame(0)?;
+            if clsid == CLSID_WICJpegDecoder {
+                tag = jpeg_orientation(&frame).unwrap_or(1);
+            }
+            frame.into()
         };
+        frame.GetSize(&mut w, &mut h)?;
+        let (mut width, mut height) = fit(w, h, room.longest((w, h)))?;
+        let scaler = factory.CreateBitmapScaler()?;
+        scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeFant)?;
+        let converter = premultiplied(&factory, &scaler.into())?;
         let tag = if (2..=8).contains(&tag) { tag } else { 0 };
         let mut pixels = buffer((width * height * 4) as usize)?;
         if tag != 0 {
@@ -215,6 +363,68 @@ fn upright(data: &[u8], extension: &str, edge: u32) -> io::Result<(Bitmap, u16)>
     }
 }
 
+/// A PNG file of a picture from the clipboard, which is a BMP file without its
+/// first 14 bytes.
+pub fn png(dib: &[u8]) -> io::Result<Vec<u8>> {
+    let number = |at: usize| {
+        let bytes = dib.get(at..at + 4).ok_or(io::ErrorKind::InvalidData)?;
+        Ok::<_, io::Error>(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    };
+    let (header, bits, packed, used) = (number(0)?, number(12)? >> 16, number(16)?, number(32)?);
+    // Where the colours of the pixels are in 16 or 32 bits.
+    let masks = match (header, BI_COMPRESSION(packed)) {
+        (40, BI_BITFIELDS) => 12,
+        _ => 0,
+    };
+    let colours = match (used, bits) {
+        (0, 1..=8) => 1 << bits,
+        _ => used,
+    };
+    let before = u64::from(header) + masks + u64::from(colours) * 4;
+    if header < 40 || before > dib.len() as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut file = Vec::with_capacity(14 + dib.len());
+    file.extend(b"BM");
+    for value in [14 + dib.len() as u32, 0, 14 + before as u32] {
+        file.extend(value.to_le_bytes());
+    }
+    file.extend(dib);
+    let _apartment = Apartment::enter()?;
+    // The file outlives everything that reads it.
+    unsafe {
+        let factory = factory()?;
+        let decoder = open(&factory, &CLSID_WICBmpDecoder, &file)?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        fit(w, h, MAX_SIDE)?;
+        let out = SHCreateMemStream(None).ok_or(io::ErrorKind::OutOfMemory)?;
+        let encoder: IWICBitmapEncoder =
+            CoCreateInstance(&CLSID_WICPngEncoder, None, CLSCTX_INPROC_SERVER)?;
+        encoder.Initialize(&out, WICBitmapEncoderNoCache)?;
+        let mut page = None;
+        encoder.CreateNewFrame(&mut page, std::ptr::null_mut())?;
+        let page = page.ok_or(io::ErrorKind::Other)?;
+        page.Initialize(None)?;
+        page.WriteSource(&frame, std::ptr::null())?;
+        page.Commit()?;
+        encoder.Commit()?;
+        let mut about = STATSTG::default();
+        out.Stat(&mut about, STATFLAG_NONAME)?;
+        let mut png = buffer(about.cbSize as usize)?;
+        out.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut read = 0;
+        let len = png.len() as u32;
+        out.Read(png.as_mut_ptr().cast(), len, Some(&mut read))
+            .ok()?;
+        if read != len {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(png)
+    }
+}
+
 /// Whether the name is one of a picture that `wallpaper` can read.
 pub fn named(path: &Path) -> bool {
     let ext = path.extension().and_then(|v| v.to_str()).unwrap_or("");
@@ -227,12 +437,8 @@ pub fn wallpaper(path: &Path) -> io::Result<Bitmap> {
     let file = File::open(path)?;
     let ext = path.extension().and_then(|v| v.to_str()).unwrap_or("jpg");
     let ext = ext.to_ascii_lowercase();
-    Ok(
-        load(&file, file.metadata()?.len(), &ext, THUMBNAIL_EDGE, &|| {
-            false
-        })?
-        .bitmap,
-    )
+    let room = Room::Within(THUMBNAIL_EDGE);
+    Ok(load(&file, file.metadata()?.len(), &ext, room, &|| false)?.bitmap)
 }
 
 /// Read from the exact row shown by the gallery and recheck after decode.
@@ -270,7 +476,8 @@ pub fn thumbnail_with_info(
     let target = Listed::new(folder, listing, source).ok_or(io::ErrorKind::InvalidInput)?;
     target.read(|file| {
         let length = file.metadata()?.len();
-        load(file, length, entry.extension(), edge, &cancelled)
+        let room = Room::Cover(edge);
+        load(file, length, entry.extension(), room, &cancelled)
     })
 }
 

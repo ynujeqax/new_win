@@ -3,10 +3,11 @@ use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 use windows::{
     Win32::{
-        Foundation::{E_INVALIDARG, GlobalFree, HANDLE, HGLOBAL, HWND},
+        Foundation::{E_ACCESSDENIED, E_INVALIDARG, GlobalFree, HANDLE, HGLOBAL, HWND},
         System::{
             Com::{
                 DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
@@ -78,20 +79,43 @@ impl Drop for Block {
     }
 }
 
-fn put(owner: HWND, blocks: Vec<(u32, Block)>) -> Result<()> {
-    unsafe {
-        OpenClipboard(Some(owner))?;
-        let result = EmptyClipboard().and_then(|()| {
-            for (format, block) in blocks {
-                SetClipboardData(format, Some(HANDLE(block.0.0)))?;
-                // Successful SetClipboardData transfers ownership to Windows.
-                std::mem::forget(block);
+/// The clipboard, which nobody else can open until this is dropped.
+struct Opened;
+
+impl Opened {
+    /// Many programs look at every new thing in the clipboard and hold it for a
+    /// moment.
+    fn new(owner: HWND) -> Result<Self> {
+        let mut tries = 0;
+        loop {
+            match unsafe { OpenClipboard(Some(owner)) } {
+                Err(e) if e.code() == E_ACCESSDENIED && tries < 10 => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                done => return done.map(|()| Self),
             }
-            Ok(())
-        });
-        let _ = CloseClipboard();
-        result
+            tries += 1;
+        }
     }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+fn put(owner: HWND, blocks: Vec<(u32, Block)>) -> Result<()> {
+    let _opened = Opened::new(owner)?;
+    unsafe {
+        EmptyClipboard()?;
+        for (format, block) in blocks {
+            SetClipboardData(format, Some(HANDLE(block.0.0)))?;
+            // Successful SetClipboardData transfers ownership to Windows.
+            std::mem::forget(block);
+        }
+    }
+    Ok(())
 }
 
 fn effect_format() -> u32 {
@@ -139,11 +163,8 @@ pub fn sequence() -> u32 {
 }
 
 pub fn clear(owner: HWND) {
-    unsafe {
-        if OpenClipboard(Some(owner)).is_ok() {
-            let _ = EmptyClipboard();
-            let _ = CloseClipboard();
-        }
+    if let Ok(_opened) = Opened::new(owner) {
+        let _ = unsafe { EmptyClipboard() };
     }
 }
 
@@ -227,8 +248,8 @@ pub fn hush_drop(data: &IDataObject, quiet: bool) -> Result<()> {
 
 /// The files and whether they were cut.
 pub fn read_files(owner: HWND) -> Result<(Vec<PathBuf>, bool)> {
+    let _opened = Opened::new(owner)?;
     unsafe {
-        OpenClipboard(Some(owner))?;
         let files =
             GetClipboardData(u32::from(CF_HDROP.0)).map(|handle| dropped_files(HDROP(handle.0)));
         let cut = GetClipboardData(effect_format()).is_ok_and(|handle| {
@@ -244,8 +265,61 @@ pub fn read_files(owner: HWND) -> Result<(Vec<PathBuf>, bool)> {
             let _ = GlobalUnlock(block);
             effect & MOVE != 0
         });
-        let _ = CloseClipboard();
         Ok((files?, cut))
+    }
+}
+
+/// What a paste can make a file of when nobody has copied files.
+pub enum Loose {
+    Text(String),
+    /// A whole PNG file, with everything that is clear in the picture.
+    Png(Vec<u8>),
+    /// A BMP file without its first 14 bytes.
+    Dib(Vec<u8>),
+}
+
+fn png_format() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("PNG")) }
+}
+
+pub fn has_loose() -> bool {
+    let formats = [CF_UNICODETEXT.0.into(), png_format(), CF_DIB.0.into()];
+    let there = |&format: &u32| unsafe { IsClipboardFormatAvailable(format) }.is_ok();
+    formats.iter().any(there)
+}
+
+/// A program that offers both, such as a table, means the words.
+pub fn read_loose(owner: HWND) -> Result<Loose> {
+    let _opened = Opened::new(owner)?;
+    unsafe {
+        let text = bytes(CF_UNICODETEXT.0.into()).map(|text| Loose::Text(words(&text)));
+        text.or_else(|_| bytes(png_format()).map(Loose::Png))
+            .or_else(|_| bytes(CF_DIB.0.into()).map(Loose::Dib))
+    }
+}
+
+/// Up to the first U+0000, or all of it.
+fn words(text: &[u8]) -> String {
+    let units = text
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&unit| u16::from_le_bytes(unit));
+    let units: Vec<u16> = units.take_while(|&unit| unit != 0).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// A copy of what the open clipboard has in this format.
+unsafe fn bytes(format: u32) -> Result<Vec<u8>> {
+    unsafe {
+        let block = HGLOBAL(GetClipboardData(format)?.0);
+        let source = GlobalLock(block).cast::<u8>();
+        if source.is_null() {
+            return Err(Error::from_thread());
+        }
+        let copy = std::slice::from_raw_parts(source, GlobalSize(block)).to_vec();
+        let _ = GlobalUnlock(block);
+        Ok(copy)
     }
 }
 
@@ -259,9 +333,9 @@ fn decode_prefix(units: &[u16]) -> Result<String> {
 }
 
 pub fn read_for_paste(owner: HWND) -> Result<String> {
+    let _opened = Opened::new(owner)?;
     unsafe {
-        OpenClipboard(Some(owner))?;
-        let data = GetClipboardData(u32::from(CF_UNICODETEXT.0)).and_then(|handle| {
+        GetClipboardData(u32::from(CF_UNICODETEXT.0)).and_then(|handle| {
             let block = HGLOBAL(handle.0);
             let count = (GlobalSize(block) / 2).min(1025);
             let src = GlobalLock(block).cast::<u16>();
@@ -272,9 +346,7 @@ pub fn read_for_paste(owner: HWND) -> Result<String> {
             let decoded = decode_prefix(std::slice::from_raw_parts(src, count));
             let _ = GlobalUnlock(block);
             decoded
-        });
-        let _ = CloseClipboard();
-        data
+        })
     }
 }
 
@@ -287,6 +359,17 @@ mod tests {
         assert!(decode_prefix(&[65]).is_err());
         assert!(decode_prefix(&[0xd800, 0]).is_err());
         assert_eq!(decode_prefix(&[0x0410, 0, 0x0411]).unwrap(), "А");
+    }
+
+    #[test]
+    fn words_end_at_the_first_zero() {
+        let text: Vec<u8> = "Київ\r\n\0rest"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(words(&text), "Київ\r\n");
+        assert_eq!(words(&text[..7]), "Киї");
+        assert_eq!(words(&[]), "");
     }
 
     #[test]

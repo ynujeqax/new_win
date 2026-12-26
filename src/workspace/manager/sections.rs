@@ -20,7 +20,7 @@ use crate::{
             spec::Spec,
         },
         launch,
-        process_model::{Row, percent},
+        process_model::{Place, Row, by_letters, percent},
         window::Menu,
     },
 };
@@ -41,6 +41,8 @@ pub(super) mod launch;
 pub(super) mod network;
 mod reasons;
 mod service;
+pub(super) mod several;
+mod tree;
 mod users;
 pub(super) mod volumes;
 pub(super) use hardware::Devices;
@@ -61,18 +63,23 @@ use new_win::native::{
 #[cfg(test)]
 use tests::{dependents_of, set_enabled, start, stop};
 
-const COUNT: u16 = 12;
+const COUNT: u16 = 13;
+pub(super) const FORESEE: usize = 5;
 pub(super) const NAV: u16 = 26;
 pub(super) const ACTION: u16 = NAV + COUNT;
 pub(super) const LIST: u16 = ACTION + 4;
 pub(super) const TABLES_END: u16 = LIST + COUNT - 1;
-pub(super) const LAST: u16 = settings::LAST;
+pub(super) const LAST: u16 = tweaks::LAST;
 const ACTIONS: std::ops::Range<u16> = ACTION..LIST;
 /// A column of the services, whose groups come first.
 const STATUS: usize = 3;
 pub(super) const PROGRAMS_CUE: Caption = (
     "Search by name, publisher, or PID   ·   Ctrl F",
     "Пошук за назвою, видавцем або PID   ·   Ctrl F",
+);
+pub(super) const PROCESSES_CUE: Caption = (
+    "Search by name, publisher, command, PID, or port   ·   Ctrl F",
+    "Пошук за назвою, видавцем, командою, PID або портом   ·   Ctrl F",
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +97,8 @@ pub(super) enum Section {
     Hardware,
     Sensors,
     System,
+    /// Switches of Windows instead of a table.
+    Tweaks,
     /// Lines with a choice instead of a table.
     Settings,
 }
@@ -111,6 +120,7 @@ impl Section {
         Hardware,
         Sensors,
         System,
+        Tweaks,
         Settings,
     ];
 
@@ -126,7 +136,7 @@ impl Section {
     fn group(self) -> Option<usize> {
         match self {
             Startup | Users | Details | Services => Some(0),
-            Network | Storage | Hardware | Sensors | System => Some(1),
+            Network | Storage | Hardware | Sensors | System | Tweaks => Some(1),
             Performance | History | Settings => None,
         }
     }
@@ -149,6 +159,7 @@ impl Section {
             Hardware => ("Hardware", "Обладнання"),
             Sensors => ("Sensors", "Датчики"),
             System => ("System info", "Відомості про систему"),
+            Tweaks => ("Windows settings", "Параметри Windows"),
             Settings => ("Settings", "Параметри"),
         }
     }
@@ -166,13 +177,14 @@ impl Section {
             Hardware => "\u{eea1}",
             Sensors => "\u{e9ca}",
             System => "\u{e946}",
+            Tweaks => "\u{f0e2}",
             Settings => "\u{e713}",
         }
     }
 
     pub(super) fn columns(self) -> (&'static [Caption], &'static [usize]) {
         match self {
-            Performance | Settings => (&[], &[]),
+            Performance | Tweaks | Settings => (&[], &[]),
             History => (
                 &[
                     ("App", "Програма"),
@@ -303,7 +315,7 @@ impl Section {
         };
         // The usual widths, and what the names and the values need.
         let (fixed, least): (&[i32], &[i32]) = match self {
-            Performance | Settings => return Vec::new(),
+            Performance | Tweaks | Settings => return Vec::new(),
             // A path that shows only its first folders says nothing.
             History if width < 1200 => {
                 (&[372, 137, 199, 212, 227, 0], &[200, 116, 100, 104, 104, 0])
@@ -331,7 +343,7 @@ impl Section {
                 return widths;
             }
             // The user can choose others.
-            Details => return Fields::default().widths(width),
+            Details => return Fields::default().widths(width, false),
             // What a service does needs the most words.
             Services => (
                 &[390, 434, 84, 116, 205, 172],
@@ -471,8 +483,8 @@ impl Section {
             // Blocks instead of rows, without a header.
             Hardware => (142, 0, grid),
             Sensors => (
-                145,
-                50,
+                148,
+                43,
                 Grid {
                     row: 46,
                     icon: 51,
@@ -533,7 +545,7 @@ impl Section {
             Storage => &[0],
             Hardware => &[0, 1, 2, 3, 4, 5, 6],
             Sensors => &[0],
-            Performance | System | Settings => &[],
+            Performance | System | Tweaks | Settings => &[],
         }
     }
 
@@ -563,6 +575,7 @@ impl Section {
                 "Search by name, description, or PID   ·   Ctrl F",
                 "Пошук за назвою, описом або PID   ·   Ctrl F",
             ),
+            Details => PROCESSES_CUE,
             _ => PROGRAMS_CUE,
         }
     }
@@ -598,7 +611,7 @@ impl Cell {
             (Self::Missing, _) => return Ordering::Greater,
             (_, Self::Missing) => return Ordering::Less,
             (Self::Number(_, a), Self::Number(_, b)) => a.cmp(b),
-            (a, b) => a.shown().to_lowercase().cmp(&b.shown().to_lowercase()),
+            (a, b) => by_letters(a.shown(), b.shown()),
         };
         if descending { order.reverse() } else { order }
     }
@@ -644,10 +657,10 @@ impl Line {
         self.key.split([' ', '\n']).next()?.parse().ok()
     }
 
-    /// The query is in lower case. A number has to be the whole PID.
-    fn found(&self, section: Section, query: &str, companies: &HashMap<PathBuf, String>) -> bool {
-        // A number has another space before its unit than people type.
-        let has = |text: &str| text.to_lowercase().replace('\u{a0}', " ").contains(query);
+    /// Whether every word of a query in lower case is somewhere in this line. A
+    /// number has to be the whole PID.
+    fn found(&self, section: Section, query: &str, model: &Model) -> bool {
+        let companies = &model.companies;
         let company = match (section, section.searched().last()) {
             (History | Details, Some(&path)) => companies.get(Path::new(self.cells[path].shown())),
             _ => match &self.subject {
@@ -677,14 +690,30 @@ impl Line {
             Subject::Connection(_) if self.is_head() => &[0],
             _ => section.searched(),
         };
-        company.is_some_and(|name| has(name))
-            || file.is_some_and(has)
-            || entry.is_some_and(has)
-            || cells.iter().any(|&n| match &self.cells[n] {
-                Cell::Text(text) => has(text),
-                Cell::Number(text, _) => text == query,
-                Cell::Missing => false,
-            })
+        let texts = cells.iter().filter_map(|&n| match &self.cells[n] {
+            Cell::Text(text) => Some(&**text),
+            _ => None,
+        });
+        // A number has another space before its unit than people type.
+        let texts: Vec<_> = texts
+            .chain([company.map(|c| &**c), file, entry].into_iter().flatten())
+            .map(|text| text.to_lowercase().replace('\u{a0}', " "))
+            .collect();
+        let process = match &self.subject {
+            Subject::Process(row) if section == Details => match row.key {
+                Some(Key::Process(pid, started)) => Some((pid, Some(started))),
+                _ => row.pid.map(|pid| (pid, None)),
+            },
+            _ => None,
+        };
+        let has = |word: &str| {
+            let number =
+                |&n: &usize| matches!(&self.cells[n], Cell::Number(text, _) if text == word);
+            texts.iter().any(|text| text.contains(word))
+                || cells.iter().any(number)
+                || process.is_some_and(|p| model.clues.found(word, query, p))
+        };
+        has(query) || query.split_whitespace().all(has)
     }
 
     fn program(&self) -> Option<PathBuf> {
@@ -785,10 +814,17 @@ struct Page {
     descending: bool,
     /// The devices whose sensors are not shown, by the key of their line.
     folded: HashSet<String>,
+    /// Every process stands below the one that started it.
+    tree: bool,
     /// Places that the next order keeps, while the mouse is over the lines.
     before: HashMap<String, usize>,
     /// The order of all lines, while the query hides some of them.
     places: HashMap<String, usize>,
+    /// The next reading makes the lines again also when it says nothing new:
+    /// they have kept their places, or their words are in another language.
+    stale: bool,
+    /// Whether the lines were shown in high contrast, which has other words.
+    contrast: bool,
     reading: bool,
     /// A command is running. A second one has to wait.
     busy: bool,
@@ -816,6 +852,7 @@ pub(super) struct Sections {
     computer: String,
     pages: [Page; COUNT as usize],
     launch: launch::Launch,
+    pub(super) tweaks: tweaks::Shown,
     /// When one click on a line has opened another page.
     pub(super) led: Option<u32>,
     /// Groups of the navigation column that the user has closed. A window too
@@ -851,9 +888,26 @@ impl Default for Sections {
             computer: String::new(),
             pages,
             launch: Default::default(),
+            tweaks: Default::default(),
             led: None,
             closed: Default::default(),
         }
+    }
+}
+
+impl Sections {
+    /// The settings have changed, and with them maybe the words of all pages.
+    pub(super) fn renew(&mut self) {
+        self.pages.iter_mut().for_each(|page| page.stale = true);
+    }
+}
+
+/// The number of processes, and how many of them are suspended.
+pub(super) fn with_suspended(win: &Window, all: String, paused: usize) -> String {
+    match paused {
+        0 => all,
+        n if win.uk() => format!("{all}, призупинено {n}"),
+        n => format!("{all}, {n} suspended"),
     }
 }
 
@@ -872,7 +926,9 @@ pub(super) fn read(
         return Ok(data);
     }
     Ok(match section {
-        Performance | History | Sensors | Settings => return Err(io::ErrorKind::Unsupported.into()),
+        Performance | History | Sensors | Tweaks | Settings => {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         Startup => {
             let mut entries = Vec::new();
             let mut unread = 0;
@@ -895,8 +951,8 @@ pub(super) fn read(
                 .collect();
             let sample = reading::sample(monitor)?;
             for process in &sample.rows {
-                let owner = sessions::of_process(process.pid);
-                if let Some(user) = usage.iter_mut().find(|u| Some(u.session.id) == owner) {
+                let owner = sample.system.sessions.get(&process.pid);
+                if let Some(user) = usage.iter_mut().find(|u| Some(&u.session.id) == owner) {
                     user.members.push(process.clone());
                 }
             }
@@ -1004,6 +1060,10 @@ fn detail_lines(
             let row = Row {
                 paused: system.paused.contains(&p.pid).into(),
                 hung: system.windows.get(&p.pid) == Some(&true),
+                place: Place {
+                    parent: d.parent,
+                    ..Default::default()
+                },
                 ..Row::sample(&p, cpu)
             };
             let state = process_state(win, &row);
@@ -1132,13 +1192,17 @@ impl Page {
         // New lines go below the known ones.
         let place = |line: &Line| before.get(&line.key).copied().unwrap_or(usize::MAX);
         // The key of these is not the name that their line begins with.
-        let title = |line: &Line| {
+        fn title(line: &Line) -> Option<&str> {
             use Subject::{Connection, Process, Program, Service, Startup};
             let named = matches!(
                 line.subject,
                 Service(_) | Startup(_) | Program | Process(_) | Connection(_)
             );
-            named.then(|| line.cells[0].shown().to_lowercase())
+            named.then(|| line.cells[0].shown())
+        }
+        let titled = |a: &Line, b: &Line| match (title(a), title(b)) {
+            (Some(a), Some(b)) => by_letters(a, b),
+            (a, b) => a.is_some().cmp(&b.is_some()),
         };
         // Many programs were never in front. The busiest of them come first.
         let busier = |a: &Line, b: &Line| match (&a.subject, &b.subject) {
@@ -1149,7 +1213,7 @@ impl Page {
             (place(a).cmp(&place(b)))
                 .then_with(|| a.cells[column].compare(&b.cells[column], descending))
                 .then_with(|| busier(a, b))
-                .then_with(|| title(a).cmp(&title(b)))
+                .then_with(|| titled(a, b))
                 .then_with(|| (a.pid(), &a.key).cmp(&(b.pid(), &b.key)))
         };
         if !self.lines.iter().any(Line::is_child) {
@@ -1171,7 +1235,7 @@ impl Page {
     }
 
     /// Shows the lines that fit the query, in order.
-    fn narrow(&mut self, section: Section, companies: &HashMap<PathBuf, String>) {
+    fn narrow(&mut self, section: Section, model: &Model) {
         self.lines.append(&mut self.hidden);
         // A line that was hidden goes back below its device or program.
         let places = std::mem::take(&mut self.places);
@@ -1182,6 +1246,9 @@ impl Page {
             self.sort();
         }
         let query = self.query.trim().to_lowercase().replace('\u{a0}', " ");
+        if section == Details && self.tree {
+            return self.grow(&query, model);
+        }
         if section == Storage || query.is_empty() && self.folded.is_empty() {
             return;
         }
@@ -1192,7 +1259,7 @@ impl Page {
         let mut found: Vec<_> = self
             .lines
             .iter()
-            .map(|line| line.found(section, &query, companies))
+            .map(|line| line.found(section, &query, model))
             .collect();
         let mut head = None;
         for (n, line) in self.lines.iter().enumerate() {
@@ -1218,6 +1285,12 @@ impl Page {
         (self.lines, self.hidden) = std::mem::take(&mut self.lines)
             .into_iter()
             .partition(|_| found.next().unwrap_or_default());
+    }
+
+    /// The next sorting leaves the lines where they are.
+    fn hold(&mut self) {
+        let keys = self.lines.iter().map(|l| l.key.clone());
+        self.before = keys.zip(0..).collect();
     }
 
     fn fill(&mut self, lines: Vec<Line>) {
@@ -1280,22 +1353,38 @@ pub(super) fn create(win: &mut Window) -> windows::core::Result<()> {
     performance::create(win)?;
     for section in Section::ALL
         .into_iter()
-        .filter(|s| !matches!(s, Performance | Settings))
+        .filter(|s| !matches!(s, Performance | Tweaks | Settings))
     {
-        let (columns, numeric) = section.columns();
-        win.list(section.list(), columns, numeric)?;
-        win.name_table(section.list(), section.title());
+        win.later(section.list(), move |win| {
+            let (list, (columns, numeric)) = (section.list(), section.columns());
+            win.list(list, columns, numeric)?;
+            let name = match section {
+                Storage => volumes::VOLUMES,
+                _ => section.title(),
+            };
+            win.name_table(list, name);
+            match section {
+                Details => controls::movable_columns(win.child(list)),
+                Hardware => win.tall_rows(list),
+                _ => {}
+            }
+            Ok(())
+        });
     }
-    controls::movable_columns(win.child(Details.list()));
-    win.tall_rows(Hardware.list());
-    activity::create(win)?;
+    activity::create(win);
     volumes::create(win)?;
     system::create(win)?;
     settings::create(win)?;
-    launch::create(win)
+    tweaks::create(win)?;
+    launch::create(win);
+    Ok(())
 }
 
 impl Sections {
+    pub(super) fn start_as_tree(&mut self) {
+        self.pages[Details as usize].tree = true;
+    }
+
     pub(super) fn reads(&self, section: Section) -> bool {
         self.pages[section as usize].reading
     }
@@ -1341,7 +1430,9 @@ impl Manager {
         open: Option<bool>,
     ) -> bool {
         let page = &mut self.sections.pages[section as usize];
-        let Some(line) = page.lines.get(row).filter(|line| line.is_head()) else {
+        let branch = |line: &Line| line.place().is_some_and(|place| place.below.is_some());
+        let line = page.lines.get(row);
+        let Some(line) = line.filter(|line| line.is_head() || branch(line)) else {
             return false;
         };
         let key = line.key.clone();
@@ -1355,7 +1446,7 @@ impl Manager {
         } else {
             page.folded.remove(&key);
         }
-        page.narrow(section, &self.model.companies);
+        page.narrow(section, &self.model);
         if page.selected.is_some() && page.index().is_none() {
             // The chosen line is out of sight now.
             page.selected = head;
@@ -1441,7 +1532,7 @@ impl Manager {
         self.render_section(win, section);
         self.read_section(win, section);
         if section == Storage {
-            self.restart_activity(win);
+            self.open_activity(win);
         }
         // A small window has the speeds under the title.
         if band::resource(section).is_some() {
@@ -1462,21 +1553,24 @@ impl Manager {
     }
 
     pub(super) fn tick_section(&mut self, win: &Window, section: Section) {
-        if section == Storage && !win.minimized() {
+        if sight::unseen(win) {
+            return;
+        }
+        if section == Storage {
             self.read_activity();
             self.read_volumes_again(win);
             self.measure_folders(win);
         }
-        if section == System && !win.minimized() {
+        if section == System {
             self.tick_system(win);
         }
-        if section == Startup && !win.minimized() {
+        if section == Startup {
             self.read_launch();
             if self.sections.launch.elsewhere {
                 self.read_section(win, section);
             }
         }
-        if section.live() && !win.minimized() {
+        if section.live() {
             self.read_section(win, section);
         }
     }
@@ -1488,6 +1582,9 @@ impl Manager {
         }
         if section == Settings {
             return self.show_settings(win);
+        }
+        if section == Tweaks {
+            return self.read_tweaks(win);
         }
         if section == Performance {
             self.read_side(win);
@@ -1521,18 +1618,29 @@ impl Manager {
         }
     }
 
-    /// Reads the startup list and its publishers before anybody opens the page:
-    /// together the signatures take longer than a page may wait.
-    pub(super) fn foresee_publishers(&mut self) {
+    /// The mouse goes to the name of the page and will rest there in a moment.
+    pub(super) fn startup_pointer(&self, win: &Window, id: u16, msg: &MSG) {
+        let read = self.sections.pages[Startup as usize].read;
+        if msg.message == WM_MOUSEMOVE && id == NAV + Startup as u16 && !read {
+            win.timer(FORESEE, 50);
+        }
+    }
+
+    /// Reads the startup list and its publishers while the mouse rests on the
+    /// name of the page: together the signatures take longer than a page may
+    /// wait. Most people never open it, and all those files are large.
+    pub(super) fn foresee_publishers(&mut self, win: &Window) {
+        win.stop_timer(FORESEE);
         let page = &mut self.sections.pages[Startup as usize];
-        if !page.read && !page.reading && page.error.is_none() {
+        let rests = controls::hovering(NAV + Startup as u16);
+        if rests && !page.read && !page.reading && page.error.is_none() {
             let read = || Reply::Section(Startup, read(Startup, &Default::default()));
             page.reading = self.jobs.submit(read);
             self.read_launch();
         }
     }
 
-    pub(super) fn show_sensors(&mut self, win: &Window, error: Option<String>) {
+    pub(super) fn show_sensors(&mut self, win: &Window) {
         let rows = self.sensors.shown(win);
         let page = self.page(Sensors);
         let before = page.lines.len();
@@ -1567,9 +1675,9 @@ impl Manager {
             });
         }
         page.read = !page.lines.is_empty();
-        page.error = error;
+        page.error = None;
         let page = &mut self.sections.pages[Sensors as usize];
-        page.narrow(Sensors, &self.model.companies);
+        page.narrow(Sensors, &self.model);
         // The remark stands right below the last line, and names a new device
         // also when it adds no line.
         let told = win.placed(BELOW).map(|_| win.value(BELOW));
@@ -1601,7 +1709,7 @@ impl Manager {
             page.read = true;
         }
         let page = &mut self.sections.pages[History as usize];
-        page.narrow(History, &self.model.companies);
+        page.narrow(History, &self.model);
         if !page.known() {
             page.selected = None;
         }
@@ -1621,10 +1729,22 @@ impl Manager {
                 graphics: Default::default(),
             });
         }
+        // Hardly ever is there a change, and without one nothing to draw.
+        if let Ok(Data::Services(found)) = &data
+            && self.page(section).same(found)
+        {
+            self.page(section).reading = false;
+            if self.sections.shown == Some(section) {
+                self.section_detail(win, section);
+            }
+            return;
+        }
         let mut programs = Vec::new();
         let steady = self.pointing(section.list());
         let page = &mut self.sections.pages[section as usize];
         page.reading = false;
+        page.stale = steady;
+        page.contrast = controls::high_contrast();
         let before = page.read.then_some(page.lines.len());
         match data {
             Ok(data) => {
@@ -1675,17 +1795,23 @@ impl Manager {
                     }
                 };
                 if steady {
-                    let keys = page.lines.iter().map(|l| l.key.clone());
-                    page.before = keys.zip(0..).collect();
+                    page.hold();
                 }
                 if !page.read && self.sections.shown == Some(section) {
                     win.turn_page();
                 }
                 page.fill(lines);
-                page.narrow(section, &self.model.companies);
+                if page.tree && !page.folded.is_empty() {
+                    let keys: HashSet<_> = page.lines.iter().map(|line| &line.key).collect();
+                    page.folded.retain(|key| keys.contains(key));
+                }
+                page.narrow(section, &self.model);
                 page.read = true;
                 page.error = None;
                 if !page.known() {
+                    if section == Details && page.selected.is_some() {
+                        self.several = Default::default();
+                    }
                     page.selected = None;
                     let shown = self.sections.shown == Some(section);
                     if section == Hardware || section == Startup && shown {
@@ -1696,7 +1822,10 @@ impl Manager {
                 }
             }
             // The last good list stays readable beside the reason.
-            Err(e) => page.error = Some(e.to_string()),
+            Err(e) => page.error = Some(win.why(&e)),
+        }
+        if section == Details {
+            self.keep_several(section.list());
         }
         if self.sections.shown == Some(section) {
             let page = self.page(section);
@@ -1716,6 +1845,9 @@ impl Manager {
             {
                 win.reveal_row(section.list(), row);
             }
+        }
+        if section == Details {
+            self.ask_clues(true);
         }
         if self.sections.launch.elsewhere {
             // The list comes again and again now. What is known stays known.
@@ -1745,14 +1877,18 @@ impl Manager {
         if section == Settings {
             return self.show_settings(win);
         }
+        if section == Tweaks {
+            return self.show_tweaks(win);
+        }
         if section == Startup {
             self.fit_launch(win);
             self.render_launch(win);
         }
         let icons = self.icons.shared();
         let lines = &self.sections.pages[section as usize].lines;
-        let marks: Vec<_> = lines.iter().map(|l| self.mark(win, section, l)).collect();
         let shown = self.shown_columns(section);
+        let mark = |line| self.mark(win, section, &shown, line);
+        let marks: Vec<_> = lines.iter().map(mark).collect();
         let talk = network::summary(win, self.sections.talk);
         let disk = (section == Storage).then(|| self.storage_summary(win));
         let users = self.sections.users.iter();
@@ -1784,7 +1920,11 @@ impl Manager {
         let processes = |lines: &[Line]| lines.iter().map(Line::processes).sum::<usize>();
         let (n, hidden) = match section {
             Users if narrowed => (processes(&page.lines), processes(&page.hidden)),
-            _ => (rows.len(), page.hidden.len()),
+            Details if !narrowed => (rows.len() + page.hidden.len(), 0),
+            _ => {
+                let ways = page.lines.iter().filter(|line| line.is_way()).count();
+                (rows.len() - ways, page.hidden.len() + ways)
+            }
         };
         let (n, total) = (n as u64, (n + hidden) as u64);
         let failed = page.failed();
@@ -1793,10 +1933,17 @@ impl Manager {
         let members = self.sections.user().map_or(0, |u| u.members.len()) as u64;
         let since = self.history_since(win.uk());
         let running = self.launch_summary(win);
+        let (list, one) = (section.list(), self.page(section).index());
+        let choice = self.chosen(list, one);
         let page = self.page(section);
-        let rows = Rc::new(rows::Lines { rows, marks, icons });
-        let (list, sort) = (section.list(), page.sort);
-        win.rows(list, rows, page.index(), false);
+        let rows = Rc::new(rows::Lines {
+            rows,
+            marks,
+            icons,
+            several: section == Details,
+        });
+        let sort = page.sort;
+        controls::table(win.child(list), list, rows, &choice, false);
         if !section.fixed() {
             let at = shown.iter().position(|&n| n == sort);
             let at = at.unwrap_or(usize::MAX);
@@ -1853,7 +2000,7 @@ impl Manager {
             Hardware => count(["device", "devices"], ["пристрій", "пристрої", "пристроїв"]),
             Details | Users => count(["process", "processes"], ["процес", "процеси", "процесів"]),
             History => count(["app", "apps"], programs),
-            Storage | Sensors | System | Performance | Settings => String::new(),
+            Storage | Sensors | System | Performance | Tweaks | Settings => String::new(),
         };
         let summary = match section {
             _ if narrowed && !part.is_empty() => part.clone(),
@@ -1889,11 +2036,10 @@ impl Manager {
                     format!("{n} {noun}, {all} {sessions}")
                 }
             }
-            Details if page.read => match page.lines.iter().filter(|l| l.is_suspended()).count() {
-                0 => part.clone(),
-                n if win.uk() => format!("{part}, призупинено {n}"),
-                n => format!("{part}, {n} suspended"),
-            },
+            Details if page.read => {
+                let all = page.lines.iter().chain(&page.hidden);
+                with_suspended(win, part.clone(), all.filter(|l| l.is_suspended()).count())
+            }
             Details => String::new(),
             Services if page.read => {
                 format!("{part}, {}", service::running(win, page.running()))
@@ -1904,7 +2050,7 @@ impl Manager {
             Storage => disk.unwrap_or_default(),
             Hardware => self.sections.computer.clone(),
             // The headings right below would only say it again.
-            System | Performance | Settings | Sensors => String::new(),
+            System | Performance | Tweaks | Settings | Sensors => String::new(),
         };
         // A small window has no chart that would say how fast it is.
         let small = section == Network && band::shown(section, &win.area(640)).is_none();
@@ -1926,21 +2072,34 @@ impl Manager {
         self.load_icons(win);
     }
 
-    fn mark(&self, win: &Window, section: Section, line: &Line) -> Mark {
+    /// The program whose icon a line has.
+    fn file(&self, line: &Line) -> Option<PathBuf> {
+        match &line.subject {
+            Subject::Startup(entry) => entry.program.clone(),
+            Subject::Service(service) => {
+                let program = service.about.program.as_ref();
+                // The icon of the common host would say nothing.
+                program.filter(|p| !service::hosted(p)).cloned()
+            }
+            Subject::Process(row) => self.model.sign(row),
+            Subject::Program => Some((&line.key).into()),
+            // The line above has the picture of the program.
+            Subject::Connection(link) if link.role != network::Role::Child => link.program.clone(),
+            _ => None,
+        }
+    }
+
+    /// `shown` has the columns of the page.
+    fn mark(&self, win: &Window, section: Section, shown: &[usize], line: &Line) -> Mark {
         const GREEN: u32 = 0x6be1bd;
         let tint = |column, on: bool| on.then_some((column, GREEN));
         match &line.subject {
             Subject::Startup(entry) => Mark {
                 tint: Some((3, if entry.enabled { GREEN } else { 0xaeaeae })),
-                ..Mark::program(entry.program.clone())
+                ..Mark::program(self.file(line))
             },
             Subject::Service(service) => Mark {
-                // The icon of the common host would say nothing.
-                file: service
-                    .about
-                    .program
-                    .clone()
-                    .filter(|p| !service::hosted(p)),
+                file: self.file(line),
                 icon: Some(service::ICON),
                 suffix: service::short(service).into(),
                 tint: match service.state {
@@ -1957,20 +2116,24 @@ impl Manager {
                     (0, true) => Some(rows::GRAPHICS),
                     _ => Some(rows::TRAFFIC),
                 };
-                let shown = self.shown_columns(section);
                 let state = shown.iter().position(|&n| n == fields::STATE);
-                let zeros = (0..).zip(&shown).filter_map(|(at, &n)| {
+                let tree = section == Details && self.as_tree();
+                let zeros = (0..).zip(shown).filter_map(|(at, &n)| {
                     matches!(line.cells[n], Cell::Number(_, 0)).then_some(1u32 << at)
                 });
                 Mark {
                     tint: state.zip(color),
                     zeros: zeros.sum(),
-                    branch: (section == Users).then_some(match row.group {
-                        Some((_, true)) => Branch::Open,
-                        Some(_) => Branch::Closed,
-                        None if row.child => Branch::Child,
-                        None => Branch::Leaf,
-                    }),
+                    branch: (section == Users || tree).then_some(
+                        match row.group.map(|g| g.1).or(row.place.below) {
+                            Some(true) => Branch::Open,
+                            Some(false) => Branch::Closed,
+                            None if row.child => Branch::Child,
+                            None => Branch::Leaf,
+                        },
+                    ),
+                    depth: tree.then_some(row.place.depth),
+                    way: tree && row.place.way,
                     // The column of the states says the same.
                     suffix: match state.filter(|_| section == Details) {
                         Some(_) => String::new(),
@@ -1981,7 +2144,7 @@ impl Manager {
                         (_, 0) => None,
                         _ => Some(("\u{e769}", rows::TRAFFIC)),
                     },
-                    ..Mark::program(self.model.sign(row))
+                    ..Mark::program(self.file(line))
                 }
             }
             Subject::Device(kind) => Mark {
@@ -2021,7 +2184,7 @@ impl Manager {
                     ..Default::default()
                 }
             }
-            Subject::Program => Mark::program(Some((&line.key).into())),
+            Subject::Program => Mark::program(self.file(line)),
             Subject::Overview(entry) => match *entry {
                 system::Entry::Title => Mark {
                     band: true,
@@ -2053,12 +2216,11 @@ impl Manager {
                         _ => String::new(),
                     },
                     ..match link.role {
-                        // The line above has the picture of the program.
                         Role::Child => Mark {
                             icon: Some(("\u{e71b}", 0xaeaeae)),
                             ..Default::default()
                         },
-                        _ => Mark::program(link.program.clone()),
+                        _ => Mark::program(self.file(line)),
                     }
                 }
             }
@@ -2112,7 +2274,7 @@ impl Manager {
             self.unfold_found(win);
         }
         let page = &mut self.sections.pages[section as usize];
-        page.narrow(section, &self.model.companies);
+        page.narrow(section, &self.model);
         let selected = page.index();
         if section == Startup {
             self.narrow_launch();
@@ -2127,6 +2289,18 @@ impl Manager {
         if let Some(row) = selected {
             win.reveal_row(section.list(), row);
         }
+        self.ask_clues(false);
+    }
+
+    /// The commands and ports are known now, which can find more lines.
+    pub(super) fn narrow_details(&mut self, win: &Window) {
+        let steady = self.pointing(Details.list());
+        let page = &mut self.sections.pages[Details as usize];
+        if steady {
+            page.hold();
+        }
+        page.narrow(Details, &self.model);
+        self.render_details(win);
     }
 
     /// A page without lines hands the query to the one that has them.
@@ -2134,7 +2308,7 @@ impl Manager {
         if query.is_empty() {
             return;
         }
-        if section == Settings {
+        if matches!(section, Tweaks | Settings) {
             self.switch(win, false);
         } else {
             self.open_section(win, Hardware);
@@ -2155,7 +2329,7 @@ impl Manager {
         page.lines
             .iter()
             .chain(&page.hidden)
-            .filter_map(|line| self.mark(win, section, line).file)
+            .filter_map(|line| self.file(line))
             .chain(
                 self.activity_files()
                     .into_iter()
@@ -2208,8 +2382,9 @@ impl Manager {
             return foot::say(win, &note);
         }
         let (live, pulse) = self.pulse(win);
-        let selected = win.tr("1 selected", "Вибрано 1");
-        let chosen = page.index().is_some();
+        let several = self.several().len();
+        let selected = several::count(win, several.max(1));
+        let chosen = page.index().is_some() || several > 0;
         let mut parts: Vec<String> = match section {
             History => {
                 let covers = win.tr(
@@ -2226,7 +2401,7 @@ impl Manager {
                 vec![pulse, on]
             }
             Users => vec![pulse, page.count.clone()],
-            Details if chosen => vec![pulse, selected.into()],
+            Details if chosen => vec![pulse, selected],
             Details => vec![pulse],
             Services if chosen => vec![pulse],
             Services => {
@@ -2278,7 +2453,7 @@ impl Manager {
                 )
                 .into(),
             ],
-            Performance | Settings => return,
+            Performance | Tweaks | Settings => return,
         };
         if page.unread > 0 {
             let note = win.tr(
@@ -2352,7 +2527,12 @@ impl Manager {
             _ => return labels,
         };
         let a = win.area(640);
-        let room = a.width - 43 - title_width(section.name(win)) + foot::APART;
+        let find = if section == Details {
+            aiming::SIDE + foot::APART
+        } else {
+            0
+        };
+        let room = a.width - 43 - title_width(section.name(win)) + foot::APART - find;
         let fits = |labels: &[(&str, String, bool)]| {
             let shown = (0..).zip(labels).filter(|(_, label)| !label.1.is_empty());
             let widths = shown.map(|(n, (mark, name, _))| {
@@ -2498,7 +2678,7 @@ impl Manager {
                     ),
                 ]
             }
-            (Settings, _) => Vec::new(),
+            (Tweaks | Settings, _) => Vec::new(),
         }
     }
 
@@ -2520,6 +2700,11 @@ impl Manager {
         }
     }
 
+    /// From one page of the column to the next, less in a low window.
+    pub(super) fn navigation_step(win: &Window) -> i32 {
+        ((win.area(640).h - 69) / (1 + i32::from(COUNT))).clamp(26, 37)
+    }
+
     pub(super) fn layout_navigation(&self, win: &Window) {
         // The captions of the design fit only in a tall window.
         const GAPS: [i32; 2] = [51, 50];
@@ -2528,7 +2713,7 @@ impl Manager {
         let grouped = win.tab_stop(PROCS) && win.area(640).h >= 80 + 37 * rows + gaps;
         // The last page stands at the bottom, apart from the others.
         let height = win.area(640).h;
-        let step = ((height - 69) / rows).clamp(26, 37);
+        let step = Self::navigation_step(win);
         let mut top = 59 + step;
         if !grouped {
             win.hide(GROUP);
@@ -2596,6 +2781,7 @@ impl Manager {
     pub(super) fn show_navigation(&mut self, win: &Window) -> Result<()> {
         let hide = win.tab_stop(PROCS);
         win.navigation.set(!hide);
+        win.turn_softly();
         self.layout(win);
         if hide || win.tab_stop(PROCS) {
             return Ok(());
@@ -2635,6 +2821,7 @@ impl Manager {
         let closed = &mut self.sections.closed[usize::from(id - GROUP)];
         let next = close.unwrap_or(!*closed);
         if std::mem::replace(closed, next) != next {
+            win.turn_softly();
             self.layout(win);
         }
     }
@@ -2680,7 +2867,7 @@ impl Manager {
         if a.rail {
             let name = win.tr("Processes", "Процеси");
             win.tool(PROCS, Face::Nav, "\u{e81e}", name, false);
-            win.place(PROCS, 9, 59, 198, 34);
+            win.place(PROCS, 9, 59, 198, Self::navigation_step(win) - 3);
         } else {
             win.hide(PROCS);
         }
@@ -2714,6 +2901,9 @@ impl Manager {
             x -= width;
             win.place(ACTION + n as u16, x, 72, width, 32);
             x -= foot::APART;
+        }
+        if section == Details {
+            x = aiming::place(win, x) - foot::APART;
         }
         win.tab_by_place(ACTIONS.chain(performance::PERIODS));
         self.section_actions(win, section);
@@ -2752,6 +2942,9 @@ impl Manager {
         if section == Settings {
             return self.layout_settings(win, &a);
         }
+        if section == Tweaks {
+            return self.layout_tweaks(win, &a);
+        }
         if section == System && self.layout_system(win, &a) {
             return win.hide(section.list());
         }
@@ -2772,8 +2965,14 @@ impl Manager {
             grid.trail = 12;
         }
         if section == Details {
-            if self.sections.columns.fields.tight(without_bar(a.width - 2)) {
+            let tree = self.as_tree();
+            let fields = &self.sections.columns.fields;
+            if fields.tight(without_bar(a.width - 2), tree) {
                 grid.trail = fields::TIGHT;
+            }
+            if tree {
+                // As on the page of the network, with a place for the arrows.
+                (grid.icon, grid.name, grid.head) = (32, 65, 65);
             }
             let shown = self.shown_columns(section);
             grid.path = shown.iter().position(|&n| n == fields::PATH);
@@ -2786,10 +2985,8 @@ impl Manager {
         }
         let widths = if section == Details {
             self.apply_columns(win);
-            self.sections
-                .columns
-                .fields
-                .widths(without_bar(a.width - 2))
+            let fields = &self.sections.columns.fields;
+            fields.widths(without_bar(a.width - 2), self.as_tree())
         } else {
             section.widths(a.width - 2)
         };
@@ -2832,6 +3029,10 @@ impl Manager {
         let row = win.selection(section.list());
         let page = self.page(section);
         page.selected = row.and_then(|n| page.lines.get(n)).map(|l| l.key.clone());
+        if section == Details && !self.choose_several(win, section.list()) {
+            self.keep_several(section.list());
+            self.render_section(win, section);
+        }
         self.section_detail(win, section);
     }
 
@@ -2874,6 +3075,9 @@ impl Manager {
         }
         if section == Settings {
             return self.setting(win, id);
+        }
+        if section == Tweaks {
+            return self.switch_tweak(win, id);
         }
         if (system::TOOL..=system::LAST).contains(&id) {
             return self.system_tool(win, id - system::TOOL);
@@ -3164,7 +3368,7 @@ impl Manager {
             }
             Failure::Partly(names, error) => {
                 return win.error(&format!(
-                    "{}\n\n{}\n{names}\n\n{error}",
+                    "{}\n\n{}\n{names}\n\n{}",
                     win.tr(
                         "Windows could not finish the operation.",
                         "Windows не змогла завершити дію.",
@@ -3173,6 +3377,7 @@ impl Manager {
                         "These services are stopped now:",
                         "Ці служби зараз зупинено:",
                     ),
+                    win.why(error),
                 ));
             }
             Failure::Unchanged(error) if denied(error) => (
@@ -3190,7 +3395,7 @@ impl Manager {
                 error,
             ),
         };
-        win.error(&format!("{note}\n\n{error}"));
+        win.error(&format!("{note}\n\n{}", win.why(error)));
     }
 
     /// All values of a page, a line of text for every line of its table.
@@ -3261,7 +3466,7 @@ impl Manager {
             VK_RETURN | VK_DOWN if id == SEARCH => {
                 let page = self.page(section);
                 if page.index().is_none()
-                    && let Some(first) = page.lines.first()
+                    && let Some(first) = page.lines.iter().find(|line| !line.is_way())
                 {
                     page.selected = Some(first.key.clone());
                     self.render_section(win, section);
@@ -3284,6 +3489,9 @@ impl Manager {
                 }
             }
             VK_RETURN if id == Details.list() => self.open_properties(win),
+            VK_LEFT | VK_RIGHT if id == Details.list() && mods.plain() => {
+                return self.tree_key(win, key == VK_RIGHT);
+            }
             VK_RETURN if id == Hardware.list() => self.open_device(win),
             VK_RETURN if id == System.list() => self.open_tool(win),
             VK_RETURN if id == Sensors.list() => self.open_sensor(win),
@@ -3345,9 +3553,10 @@ mod tests {
                 win.resize_hidden(w, h).unwrap();
                 win.unhide();
                 let mut check = |win: &Window, page: String| {
-                    let covered = win.covered();
-                    if !covered.is_empty() {
-                        wrong.push(format!("{w} {page}: {covered:?}"));
+                    win.finish_page();
+                    let (stale, covered) = (win.stale(), win.covered());
+                    if !stale.is_empty() || !covered.is_empty() {
+                        wrong.push(format!("{w} {page}: {stale:?} {covered:?}"));
                     }
                 };
                 for section in Section::ALL {
@@ -3546,6 +3755,7 @@ mod tests {
                 command: r"C:\Demo.exe".into(),
                 program: None,
                 enabled: true,
+                more: false,
             };
             choose(&mut m, Startup, Data::Startup(vec![entry], 0));
             let asked = ask(&mut m, &|m| m.section_action(&win, Startup, ACTION + 1));
@@ -3701,6 +3911,7 @@ mod tests {
             command: format!(r"C:\{name}.exe -x"),
             program: program.map(Into::into),
             enabled: true,
+            more: false,
         };
         let entries = vec![entry("a", None), entry("b", Some(r"C:\missing\b.exe"))];
         m.section_read(&win, Startup, Ok(Data::Startup(entries, 0)));
@@ -3996,7 +4207,7 @@ mod tests {
             let open = format!("{}, selected", section.title().0);
             assert_eq!(win.test_spoken(NAV + section as u16)?[0], open);
             assert_eq!(win.test_spoken(PROCS)?[0], "Processes");
-            if !matches!(section, Performance | Settings) {
+            if !matches!(section, Performance | Tweaks | Settings) {
                 // The page has a table of processes too.
                 let name = match section {
                     Storage => "Volumes",
@@ -4011,8 +4222,41 @@ mod tests {
         win.test_language(new_win::start::settings::Language::Ukrainian);
         assert_eq!(win.test_spoken(TABLE)?[0], "Процеси");
         // Every table of the window has a name, on whatever page it is.
-        for id in win.tables.clone() {
+        for id in win.all_tables() {
             assert!(!win.test_spoken(id)?[0].is_empty(), "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_table_is_made_with_its_page_and_has_the_place_for_tab_that_it_would_have() -> Result<()> {
+        let stops = |early: bool, width: i32| -> Result<Vec<Vec<u16>>> {
+            let mut win = Window::isolated(Surface::Manager)?;
+            let mut m = Manager::new(&mut win)?;
+            win.resize_hidden(width, 960)?;
+            if early {
+                // All of them one after the other, the last one first, as each
+                // goes before those with the same place.
+                win.child(activity::LIST);
+                for section in Section::ALL.into_iter().rev() {
+                    if !matches!(section, Performance | Tweaks | Settings) {
+                        win.child(section.list());
+                    }
+                }
+                win.child(launch::LIST);
+            }
+            m.switch(&win, false);
+            let made = win.tables.borrow().len();
+            assert_eq!(made, if early { 13 } else { 1 });
+            let pages = [Network, Storage, Details, Startup].into_iter();
+            let pages = pages.chain(Section::ALL).map(|section| {
+                m.open_section(&win, section);
+                win.stops()
+            });
+            Ok(pages.collect())
+        };
+        for width in [1584, 700] {
+            assert_eq!(stops(false, width)?, stops(true, width)?);
         }
         Ok(())
     }
@@ -4027,7 +4271,7 @@ mod tests {
             for section in Section::ALL {
                 m.next_section(&win, false);
                 assert_eq!(m.sections.shown, Some(section));
-                if matches!(section, Performance | History | Sensors | Settings) {
+                if matches!(section, Performance | History | Sensors | Tweaks | Settings) {
                     continue;
                 }
                 let data = read(section, &m.engines);
@@ -4081,6 +4325,16 @@ mod tests {
         win.resize_hidden(1584, 600)?;
         m.layout(&win);
         assert!(!win.tab_stop(GROUP) && win.tab_stop(NAV + Startup as u16));
+        // Nor may one page lie over the next one.
+        win.resize_hidden(1584, 530)?;
+        m.layout(&win);
+        let pages = (0..COUNT).map(|n| NAV + n);
+        let places: Vec<_> = std::iter::once(PROCS)
+            .chain(pages)
+            .map(|id| win.placed(id).unwrap())
+            .collect();
+        let apart = |two: &[[i32; 4]]| two[0][1] + two[0][3] < two[1][1];
+        assert!(places.windows(2).all(apart), "{places:?}");
         win.resize_hidden(1584, 960)?;
         m.layout(&win);
         assert!(m.key(&win, VK_RIGHT, GROUP));
@@ -4409,6 +4663,7 @@ mod tests {
         m.open_section(&win, Details);
         let detail = |pid, started| Detail {
             services: Vec::new(),
+            parent: None,
             process: processes::Process {
                 pid,
                 started: Some(started),
@@ -4469,7 +4724,7 @@ mod tests {
             &m.model,
         );
         for (query, count) in [("suspend", 1), ("running", 0), ("demo", 2)] {
-            let found = |l: &&Line| l.found(Details, query, &HashMap::new());
+            let found = |l: &&Line| l.found(Details, query, &m.model);
             assert_eq!(lines.iter().filter(found).count(), count, "{query}");
         }
         Ok(())
@@ -4564,7 +4819,7 @@ mod tests {
         let page = &m.sections.pages[Details as usize];
         let mut quiet = 0;
         for line in &page.lines {
-            let mark = m.mark(&win, Details, line);
+            let mark = m.mark(&win, Details, &shown, line);
             for (at, &n) in shown.iter().enumerate() {
                 let zero = matches!(line.cells[n], Cell::Number(_, 0));
                 assert_eq!(mark.zeros >> at & 1 == 1, zero);

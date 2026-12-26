@@ -110,6 +110,9 @@ pub fn elevate_item(owner: usize, item: &crate::start::paths::Item) -> FileOpen 
 }
 
 fn open_elevated(owner: usize, path: &std::path::Path) -> Result<()> {
+    if only_noted(path) {
+        return Ok(());
+    }
     let _sta = Apartment::enter()?;
     let source = elevated(path).ok_or_else(|| Error::from(ERROR_FILE_NOT_FOUND))?;
     run::execute(

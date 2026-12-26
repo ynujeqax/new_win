@@ -284,7 +284,7 @@ impl Row {
         }
     }
 
-    fn marked(&self) -> bool {
+    pub fn marked(&self) -> bool {
         !self.mark.is_empty() || self.dot.is_some() || self.art.is_some()
     }
     fn on(&self) -> bool {
@@ -640,6 +640,11 @@ fn styled(
         let mut window = RECT::default();
         let _ = GetWindowRect(owner, &mut window);
         let (x, y) = position(place, (width, height), work, window.right, px(4));
+        let from = match place {
+            Place::Above(_) => 8,
+            Place::Side(_) => 0,
+            _ => -8,
+        };
 
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let class = w!("new_win.Menu");
@@ -717,6 +722,8 @@ fn styled(
 
         let before = GetForegroundWindow();
         let focused = GetFocus();
+        // It comes from what it belongs to.
+        surface::halo::rise(hwnd, from);
         surface::halo::reveal(hwnd, || {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);

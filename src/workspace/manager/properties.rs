@@ -97,18 +97,18 @@ pub(super) fn create(win: &mut Window) -> Result<()> {
         ),
         false,
     )?;
-    win.list(
-        modules::LIST,
-        &[
+    win.later(modules::LIST, |win| {
+        let columns = &[
             ("Module", "Модуль"),
             ("Folder", "Папка"),
             ("Publisher", "Видавець"),
             ("Version", "Версія"),
             ("Signature", "Підпис"),
-        ],
-        &[],
-    )?;
-    win.name_table(modules::LIST, ("Modules", "Модулі"));
+        ];
+        win.list(modules::LIST, columns, &[])?;
+        win.name_table(modules::LIST, ("Modules", "Модулі"));
+        Ok(())
+    });
     win.label(modules::COUNT)?;
     win.lettering(modules::COUNT, Text::Heading);
     handles::create(win)?;
@@ -657,7 +657,7 @@ impl Properties {
                 win.tr("Processes", "Процеси"),
                 true,
             );
-            win.place(PROCS, 9, 59, 198, 34);
+            win.place(PROCS, 9, 59, 198, Manager::navigation_step(win) - 3);
         } else {
             win.hide(PROCS);
         }
@@ -1157,7 +1157,7 @@ impl Manager {
         let Some(key @ Key::Process(pid, started)) = page.row.key.clone() else {
             return;
         };
-        if page.measuring || !page.alive() || win.minimized() || !win.tab_stop(FIGURE) {
+        if page.measuring || !page.alive() || sight::unseen(win) || !win.tab_stop(FIGURE) {
             return;
         }
         let monitor = self.engines.clone();

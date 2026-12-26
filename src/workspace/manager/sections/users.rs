@@ -270,7 +270,7 @@ impl Manager {
         });
         let page = &mut self.sections.pages[Users as usize];
         page.fill(lines);
-        page.narrow(Users, &self.model.companies);
+        page.narrow(Users, &self.model);
     }
 
     /// The number of a process also finds it inside a closed program.

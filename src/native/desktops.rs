@@ -11,13 +11,18 @@ use std::{
     ffi::c_void,
     mem::transmute_copy,
     path::PathBuf,
+    sync::{LazyLock, Mutex},
     time::{Duration, SystemTime},
 };
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, E_NOTIMPL, HWND, LPARAM, RECT},
+        Foundation::{E_FAIL, E_NOTIMPL, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0},
         Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
-        System::Com::{CLSCTX_ALL, CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider},
+        System::{
+            Com::{CLSCTX_ALL, CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider},
+            Registry::*,
+            Threading::{CreateEventW, SetEvent, WaitForSingleObject},
+        },
         UI::{
             Shell::{Common::IObjectArray, IVirtualDesktopManager, VirtualDesktopManager},
             WindowsAndMessaging::{
@@ -28,7 +33,10 @@ use windows::{
             },
         },
     },
-    core::{BOOL, Error, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, Result},
+    core::{
+        BOOL, Error, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, Owned, PCWSTR,
+        Result, w,
+    },
 };
 
 /// Explorer renumbers this interface between releases, sometimes without a
@@ -39,6 +47,7 @@ const SERVICE: GUID = GUID::from_u128(0xC5E0CDCA_7B6E_41B2_9FC4_D93975CC467B);
 /// More than anyone uses. The panel numbers its cards within this limit.
 pub const LIMIT: usize = 60;
 const WINDOWS: usize = 24;
+const PLACE: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops");
 
 #[allow(non_snake_case, dead_code)]
 mod raw {
@@ -369,6 +378,62 @@ pub fn read() -> Result<Reading> {
     })
 }
 
+/// A place in the registry, such as the one where Explorer writes down its
+/// desktops, and the event that Windows sets when something there changes.
+pub(super) struct Watch(HKEY, Owned<HANDLE>);
+
+// Neither belongs to a thread.
+unsafe impl Send for Watch {}
+
+impl Watch {
+    pub(super) fn new(root: HKEY, path: PCWSTR) -> Option<Self> {
+        let mut key = HKEY::default();
+        let watch = unsafe {
+            let event = Owned::new(CreateEventW(None, false, false, None).ok()?);
+            let access = KEY_NOTIFY;
+            let open = RegOpenKeyExW(root, path, None, access, &mut key);
+            open.is_ok().then(|| Self(key, event))?
+        };
+        watch.wait().then_some(watch)
+    }
+
+    /// Windows tells about the next change only once.
+    fn wait(&self) -> bool {
+        let what = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
+        let what = what | REG_NOTIFY_THREAD_AGNOSTIC;
+        unsafe { RegNotifyChangeKeyValue(self.0, true, what, Some(*self.1), true) }.is_ok()
+    }
+
+    /// Whether something has changed since the last call.
+    pub(super) fn changed(&self) -> bool {
+        let changed = unsafe { WaitForSingleObject(*self.1, 0) } == WAIT_OBJECT_0;
+        // Without another notice, such as after the key was deleted, every call
+        // says yes. To look needlessly is better than to miss a change.
+        if changed && !self.wait() {
+            let _ = unsafe { SetEvent(*self.1) };
+        }
+        changed
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// How many times Explorer has changed something about its desktops, as far as
+/// anybody asked. Every display has a bar of its own, and a change is news for
+/// each of them. Asking Explorer itself takes both programs much longer. None
+/// where it writes nothing down.
+pub fn changes() -> Option<u64> {
+    static WATCH: LazyLock<Option<Mutex<(Watch, u64)>>> =
+        LazyLock::new(|| Some(Mutex::new((Watch::new(HKEY_CURRENT_USER, PLACE)?, 0))));
+    let mut watch = WATCH.as_ref()?.lock().ok()?;
+    watch.1 += u64::from(watch.0.changed());
+    Some(watch.1)
+}
+
 /// The number and the name of the current desktop for the taskbar button.
 pub fn current() -> Result<(usize, String)> {
     let _sta = Apartment::enter()?;
@@ -434,6 +499,30 @@ mod tests {
         ] {
             assert!(change(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_change_of_the_registry_is_told_and_then_it_is_quiet() {
+        let path = w!(r"Software\new_win.test.desktops");
+        let mut key = HKEY::default();
+        let created = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, path, &mut key) };
+        let below = |name: PCWSTR| unsafe { RegSetKeyValueW(key, name, w!("Name"), 4, None, 0) };
+        assert!(created.is_ok());
+        let watch = Watch::new(HKEY_CURRENT_USER, path).unwrap();
+        let mut told = Vec::new();
+        for name in [None, Some(w!("a")), None, Some(w!("b"))] {
+            if let Some(name) = name {
+                assert!(below(name).is_ok());
+            }
+            told.push(watch.changed());
+            // A new key and its value are two changes.
+            assert!((0..3).any(|_| !watch.changed()));
+        }
+        let _ = unsafe { RegCloseKey(key) };
+        let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path) };
+        assert_eq!(told, [false, true, false, true]);
+        // Nothing can be told about a place that is gone.
+        assert!(watch.changed() && watch.changed());
     }
 
     /// Adds one desktop, uses it for a moment and removes only that one.

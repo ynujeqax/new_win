@@ -4,7 +4,7 @@ use super::*;
 use new_win::native::{foreground, shell};
 use std::{
     collections::hash_map::Entry,
-    sync::{Arc, Mutex, mpsc::RecvTimeoutError},
+    sync::{Mutex, mpsc::RecvTimeoutError},
 };
 
 /// The time between the first two samples, as a rate needs two moments.
@@ -14,7 +14,6 @@ pub(super) const FIRST: Duration = Duration::from_millis(600);
 /// The same for another page. The last one stays on the display meanwhile.
 pub(super) const NEXT: Duration = Duration::from_millis(150);
 
-pub(super) type Engines = Arc<Mutex<Option<engines::Monitor>>>;
 pub(super) type Look = (PathBuf, Option<shell::Icon>, version::Description);
 
 /// The list of processes as it looks from the first moment.
@@ -66,9 +65,20 @@ pub(super) fn look(files: &[PathBuf], side: i32) -> Vec<Look> {
     looks.collect()
 }
 
-fn open(monitor: &Mutex<Option<engines::Monitor>>, side: i32) -> Opening {
-    let first = counted();
-    let read = Instant::now();
+/// The first of the two moments, on its way while the window is still being made.
+pub(super) struct Early(std::thread::JoinHandle<Result<Sample>>);
+
+impl Early {
+    pub(super) fn read() -> Option<Self> {
+        let work = std::thread::Builder::new().spawn(counted);
+        work.ok().map(Self)
+    }
+}
+
+fn open(early: Option<Early>, monitor: &Mutex<Option<engines::Monitor>>, side: i32) -> Opening {
+    let early = early.and_then(|early| early.0.join().ok());
+    let first = early.unwrap_or_else(counted);
+    let read = first.as_ref().map_or_else(|_| Instant::now(), |s| s.at);
     let images = first.iter().flat_map(|s| s.rows.iter());
     let files: std::collections::BTreeSet<_> = images.filter_map(|p| p.image.clone()).collect();
     let files: Vec<_> = files.into_iter().collect();
@@ -92,9 +102,9 @@ fn open(monitor: &Mutex<Option<engines::Monitor>>, side: i32) -> Opening {
 
 impl Manager {
     /// Reads the list of processes while the window is still being built.
-    pub(super) fn read_opening(&mut self, win: &Window) {
+    pub(super) fn read_opening(&mut self, win: &Window, early: Option<Early>) {
         let (monitor, side) = (self.engines.clone(), win.px(18));
-        let read = move || Reply::Opening(Box::new(open(&monitor, side)));
+        let read = move || Reply::Opening(Box::new(open(early, &monitor, side)));
         self.reading = self.jobs.submit(read);
     }
 
@@ -180,9 +190,10 @@ impl Manager {
                 .recv_timeout(end.saturating_duration_since(Instant::now()))
             {
                 Ok(reply) => self.receive(win, reply),
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
         }
+        self.show_publishers(win);
     }
 }
 

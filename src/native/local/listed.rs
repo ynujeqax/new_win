@@ -156,7 +156,7 @@ impl Listed {
     }
 
     pub fn preview(&self) -> io::Result<crate::files::Text> {
-        self.read(|file| crate::files::text_preview(file))
+        self.read(|file| super::words(&self.path, file))
     }
 
     pub fn size(&self, cancel: impl Fn() -> bool) -> io::Result<Size> {

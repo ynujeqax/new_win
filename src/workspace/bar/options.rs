@@ -554,7 +554,7 @@ impl Bar {
                         "Sign-in start was not changed",
                         "Запуск при вході не змінено",
                     );
-                    win.error(&format!("{title}\n{error}"));
+                    win.error(&format!("{title}\n{}", win.why(&error)));
                 }
             }
             Ok(Action::Taken) => win.error(win.tr(

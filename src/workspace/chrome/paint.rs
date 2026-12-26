@@ -7,8 +7,9 @@ use crate::{
         controls, window,
     },
 };
+use new_win::native::local::image::covers;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::LazyLock};
-use windows::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
+use windows::Win32::UI::Controls::{ODS_DISABLED, ODS_FLAGS, ODS_FOCUS, ODS_SELECTED};
 
 /// Nothing at all, for `ink`.
 const CLEAR: u32 = 0xffffff00;
@@ -35,7 +36,6 @@ struct Frame {
     task: Option<Task>,
     panes: Vec<Pane>,
     veil: bool,
-    buffer: Option<surface::Surface>,
     layers: HashMap<u16, Layer>,
 }
 
@@ -45,6 +45,10 @@ enum Look {
     Text(Text, Option<RECT>, String),
     Button(Face, State, String, String, usize, Option<u32>, bool),
 }
+
+/// What the display shows of a control: its place in the layout and its look.
+#[derive(PartialEq)]
+pub(in crate::workspace) struct Seen(RECT, Look);
 
 /// A control without its ground, once it was the same for two sizes of the window.
 struct Layer {
@@ -56,6 +60,53 @@ struct Layer {
 type Task = ([i32; 4], Option<([i32; 4], i32)>);
 /// The place of a pane and whether it is the one in use.
 type Pane = ([i32; 4], bool);
+/// All that the ground of the window is drawn from, and what it lets through.
+#[derive(PartialEq)]
+pub(in crate::workspace) struct Base {
+    area: Option<Area>,
+    parts: Parts,
+    title: String,
+    flags: [bool; 4],
+    at: (i32, i32),
+    dpi: u32,
+    fields: Vec<(u16, [i32; 4], &'static str)>,
+    rules: Vec<[i32; 4]>,
+    well: Option<[i32; 4]>,
+    strip: Option<([i32; 4], &'static str)>,
+    task: Option<Task>,
+    panes: Vec<Pane>,
+    /// The field with the keyboard has another frame.
+    focus: Option<u16>,
+    pane: Option<glass::Pane>,
+}
+
+/// None below a card, where the rest of the page is a still.
+pub(in crate::workspace) fn base() -> Option<Base> {
+    let focus = focused();
+    FRAME.with_borrow(|f| {
+        (!f.veil).then(|| Base {
+            area: f.area,
+            parts: f.parts,
+            title: f.title.clone(),
+            flags: [f.maximized, f.glass, f.own, f.files],
+            at: f.at,
+            dpi: f.dpi,
+            fields: f.fields.clone(),
+            rules: f.rules.clone(),
+            well: f.well,
+            strip: f.strip,
+            task: f.task,
+            panes: f.panes.clone(),
+            focus: f.fields.iter().map(|v| v.0).find(|id| *id == focus),
+            pane: f.own.then(|| glass::pane(GLASS, f.dpi)),
+        })
+    })
+}
+
+fn focused() -> u16 {
+    unsafe { GetDlgCtrlID(windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()) as u16 }
+}
+
 thread_local! {static FRAME:RefCell<Frame>=RefCell::default();}
 pub fn reset() {
     FRAME.set(Frame::default())
@@ -285,9 +336,10 @@ pub fn reshape(hwnd: HWND) {
 
 impl Window {
     pub fn lettering(&self, id: u16, kind: Text) {
-        FRAME.with_borrow_mut(|f| {
-            f.labels.insert(id, kind);
-        });
+        let old = FRAME.with_borrow_mut(|f| f.labels.insert(id, kind));
+        if old.unwrap_or_default() != kind {
+            self.repaint(id);
+        }
     }
     /// Lines and a view switch field painted behind the controls.
     /// The next frame starts without them.
@@ -862,44 +914,43 @@ fn render(dst: HDC, r: RECT, part: RECT, t: &Theme, dpi: u32, f: &mut Frame, dra
     if clear.is_none() && veiled <= 0 && crate::ink::rows(dst, part, &mut ground) {
         return paint(dst);
     }
-    if f.buffer.as_ref().is_none_or(|b| !b.fits(w, h)) {
-        f.buffer = surface::Surface::new(w, h);
-    }
-    let Some(buffer) = f.buffer.as_mut() else {
-        block(dst, part, 0, t.bg);
-        return paint(dst);
-    };
-    buffer.rows((w, h), &mut ground);
     let moved = |dc, x, y, draw: &mut dyn FnMut()| unsafe {
         let saved = SaveDC(dc);
         let _ = OffsetViewportOrgEx(dc, x, y, None);
         draw();
         let _ = RestoreDC(dc, saved);
     };
-    moved(dst, part.left, part.top, &mut || {
-        buffer.draw(
-            dst,
-            (w, h),
-            |dc| moved(dc, -part.left, -part.top, &mut || paint(dc)),
-            |row, y| {
-                match clear {
-                    None => row.iter_mut().for_each(|cell| *cell |= 0xff000000),
-                    // Only what nothing was drawn on lets the glass through.
-                    Some(clear) => {
-                        for (cell, n) in row.iter_mut().zip(tones(0, y)) {
-                            *cell |= 0xff000000;
-                            if *cell == solid[n] {
-                                *cell = clear[n];
+    let drawn = surface::whole::with(&surface::whole::GROUND, (w, h), |buffer| {
+        buffer.rows((w, h), &mut ground);
+        moved(dst, part.left, part.top, &mut || {
+            buffer.draw(
+                dst,
+                (w, h),
+                |dc| moved(dc, -part.left, -part.top, &mut || paint(dc)),
+                |row, y| {
+                    match clear {
+                        None => row.iter_mut().for_each(|cell| *cell |= 0xff000000),
+                        // Only what nothing was drawn on lets the glass through.
+                        Some(clear) => {
+                            for (cell, n) in row.iter_mut().zip(tones(0, y)) {
+                                *cell |= 0xff000000;
+                                if *cell == solid[n] {
+                                    *cell = clear[n];
+                                }
                             }
                         }
                     }
-                }
-                if y < veiled {
-                    row.iter_mut().for_each(|cell| *cell = dim(*cell));
-                }
-            },
-        );
+                    if y < veiled {
+                        row.iter_mut().for_each(|cell| *cell = dim(*cell));
+                    }
+                },
+            );
+        });
     });
+    if !drawn {
+        block(dst, part, 0, t.bg);
+        paint(dst);
+    }
 }
 
 /// Draws with the usual tools of GDI and with one start of Direct2D.
@@ -978,13 +1029,28 @@ pub(crate) fn file_caption(text: &str, fits: impl Fn(&str) -> bool) -> Option<St
     Some(best)
 }
 
+/// A text that this file draws.
+pub(in crate::workspace) fn seen_text(hwnd: HWND, id: u16) -> Option<Seen> {
+    let text = words(hwnd);
+    FRAME.with_borrow(|f| {
+        let (r, a) = (f.positions.get(&id).copied()?, f.area?);
+        let kind = f.labels.get(&id).copied().unwrap_or_default();
+        let corner = corner_of(a, r, f.dpi);
+        Some(Seen(r, Look::Text(kind, corner, text)))
+    })
+}
+
+fn words(hwnd: HWND) -> String {
+    unsafe {
+        let mut raw = vec![0; GetWindowTextLengthW(hwnd).clamp(0, 32767) as usize + 1];
+        let len = GetWindowTextW(hwnd, &mut raw);
+        String::from_utf16_lossy(&raw[..len as usize])
+    }
+}
+
 pub fn static_text(info: &DRAWITEMSTRUCT) {
     let id = info.CtlID as u16;
-    let text = unsafe {
-        let mut raw = vec![0; GetWindowTextLengthW(info.hwndItem).clamp(0, 32767) as usize + 1];
-        let len = GetWindowTextW(info.hwndItem, &mut raw);
-        String::from_utf16_lossy(&raw[..len as usize])
-    };
+    let text = words(info.hwndItem);
     controls::themed(|t, dpi, _| {
         FRAME.with_borrow_mut(|f| {
             let kind = f.labels.get(&id).copied().unwrap_or_default();
@@ -1056,6 +1122,11 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
             };
             return block(dc, rc, 0, t.edge(shade));
         }
+        Text::SideOver => {
+            block(dc, rc, 0, t.panel);
+            let edge = t.edge(shade::DIALOG_EDGE);
+            return crate::ink::framed(dc, rc, p(corner::CARD), t.side, edge);
+        }
         Text::Strip | Text::StripNote => STRIP.ground(dc, rc, t),
         Text::Task | Text::TaskNote => task().ground(dc, rc, t),
         Text::Side
@@ -1107,6 +1178,7 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
         | Text::SidePart { .. }
         | Text::SideLocation
         | Text::SideRule
+        | Text::SideOver
         | Text::SideState { .. }
         | Text::Offer(_) => (t.small, t.text),
     };
@@ -1353,8 +1425,7 @@ pub fn background(hwnd: HWND, dst: HDC) {
             part = r;
         }
     }
-    let focus =
-        unsafe { GetDlgCtrlID(windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()) } as u16;
+    let focus = focused();
     controls::themed(|t, dpi, _| {
         FRAME.with_borrow_mut(|f| {
             let Some(a) = f.area else { return };
@@ -1410,7 +1481,7 @@ pub fn background(hwnd: HWND, dst: HDC) {
                     } else {
                         0xffffff10
                     });
-                    let fill = pick(t, 0x161616, t.bg);
+                    let fill = pick(t, 0x151515, t.bg);
                     crate::ink::framed(dc, bounds(v), p(corner::PANE), fill, edge);
                     if !active {
                         let edge = t.edge(shade::FIELD_EDGE);
@@ -1895,18 +1966,30 @@ fn file_card(dc: HDC, rc: RECT, b: &Button, t: &Theme, dpi: u32, lit: bool) {
 
 fn thumbnail(dc: HDC, rc: RECT, what: Shown, b: &Button, t: &Theme, dpi: u32, lit: bool) {
     let p = |n| pixels(n, dpi);
-    let d = p(if rc.right <= p(56) {
-        corner::CELL
-    } else {
-        corner::PANE
-    });
+    let small = rc.right <= p(56);
+    let d = p(if small { corner::CELL } else { corner::PANE });
     block(dc, rc, 0, t.side);
     let mark = (b.glyph.as_str(), b.dot.unwrap_or(0xdfdfdf));
     let shown = b.thumbnail.upgrade();
+    let large = shown.as_deref().filter(|_| !small && what == Shown::File);
+    if large.is_some_and(|image| fills(dc, rc, d, image)) {
+        if lit {
+            crate::ink::ring(dc, rc, d, p(2), t.accent);
+        }
+        return;
+    }
+    // Every shape of a picture has the same place, with its line around it.
+    let plate = large.is_some();
+    let (inner, round) = if plate {
+        empty_tile(dc, rc, d, t);
+        (inset(rc, 1), d - 2)
+    } else {
+        (rc, d)
+    };
     emblem(
         dc,
-        rc,
-        d,
+        inner,
+        round,
         (what, shown.as_deref()),
         mark,
         &b.label,
@@ -1915,6 +1998,21 @@ fn thumbnail(dc: HDC, rc: RECT, what: Shown, b: &Button, t: &Theme, dpi: u32, li
     if lit {
         crate::ink::ring(dc, rc, d, p(2), t.accent);
     }
+}
+
+/// Fills a place with the middle of a picture, if not too much is cut off. One
+/// with clear corners, such as a logo, has no shape that could fill it.
+pub(in crate::workspace) fn fills(dc: HDC, r: RECT, round: i32, image: &surface::Surface) -> bool {
+    let (pixels, w, h) = image.pixels();
+    let (left, below) = (w as usize - 1, pixels.len() - w as usize);
+    let solid = [0, left, below, below + left]
+        .iter()
+        .all(|&n| pixels[n] >> 24 == 255);
+    let place = (
+        (r.right - r.left).max(0) as u32,
+        (r.bottom - r.top).max(0) as u32,
+    );
+    solid && covers((w, h), place) && crate::ink::picture(dc, r, round, image, true)
 }
 
 /// The picture of an item, the icon of its program or the mark of its kind.
@@ -2009,40 +2107,64 @@ fn slider(dc: HDC, rc: RECT, value: i32, t: &Theme, dpi: u32, s: State) {
     }
 }
 
-pub fn button(
-    info: &DRAWITEMSTRUCT,
+/// Where the mouse is and whether a dragged tab would go to this button.
+#[derive(Clone, Copy)]
+pub struct Pointed {
+    pub hover: bool,
+    pub insertion: bool,
+    /// The last input came from it, so the focus is not marked.
+    pub mouse: bool,
+}
+
+fn state_of(f: &Frame, r: RECT, dpi: u32, b: &Button, item: ODS_FLAGS, at: Pointed) -> State {
+    let has = |flag: u32| item.0 & flag != 0;
+    let disabled = has(ODS_DISABLED.0);
+    State {
+        disabled,
+        down: has(ODS_SELECTED.0),
+        focus: has(ODS_FOCUS.0) && !at.mouse,
+        hot: (at.hover || b.pair != 0 && controls::hovering(b.pair)) && !disabled,
+        own: at.hover && !disabled,
+        insertion: at.insertion,
+        files: f.files,
+        title: r.bottom <= pixels(54, dpi),
+        card: f.veil && r.top >= pixels(54, dpi),
+        corner: f.area.and_then(|a| corner_of(a, r, dpi)),
+    }
+}
+
+/// None with an icon or a picture, which can change behind the same handle.
+fn button_look(b: &Button, face: Face, s: State) -> Option<Look> {
+    let plain = b.icon.is_none() && b.thumbnail.strong_count() == 0;
+    plain.then(|| {
+        let (label, glyph) = (b.label.clone(), b.glyph.clone());
+        Look::Button(face, s, label, glyph, b.count, b.dot, b.active)
+    })
+}
+
+/// A button that this file draws.
+pub(in crate::workspace) fn seen_button(
+    id: u16,
+    item: ODS_FLAGS,
     b: &Button,
     face: Face,
-    (t, dpi): (&Theme, u32),
-    hover: bool,
-    insertion: bool,
-    mouse: bool,
-) {
+    at: Pointed,
+) -> Option<Seen> {
+    FRAME.with_borrow(|f| {
+        let r = f.positions.get(&id).copied()?;
+        let look = button_look(b, face, state_of(f, r, f.dpi, b, item, at))?;
+        Some(Seen(r, look))
+    })
+}
+
+pub fn button(info: &DRAWITEMSTRUCT, b: &Button, face: Face, (t, dpi): (&Theme, u32), at: Pointed) {
     FRAME.with_borrow_mut(|f| {
         let Some(r) = f.positions.get(&(info.CtlID as u16)).copied() else {
             return;
         };
         let rc = info.rcItem;
-        let has = |flag: u32| info.itemState.0 & flag != 0;
-        let disabled = has(ODS_DISABLED.0);
-        let s = State {
-            disabled,
-            down: has(ODS_SELECTED.0),
-            focus: has(ODS_FOCUS.0) && !mouse,
-            hot: (hover || b.pair != 0 && controls::hovering(b.pair)) && !disabled,
-            own: hover && !disabled,
-            insertion,
-            files: f.files,
-            title: r.bottom <= pixels(54, dpi),
-            card: f.veil && r.top >= pixels(54, dpi),
-            corner: f.area.and_then(|a| corner_of(a, r, dpi)),
-        };
-        // An icon or a picture can change behind the same handle.
-        let plain = b.icon.is_none() && b.thumbnail.strong_count() == 0;
-        let look = plain.then(|| {
-            let (label, glyph) = (b.label.clone(), b.glyph.clone());
-            Look::Button(face, s, label, glyph, b.count, b.dot, b.active)
-        });
+        let s = state_of(f, r, dpi, b, info.itemState, at);
+        let look = button_look(b, face, s);
         let id = info.CtlID as u16;
         control((info.hDC, id), r, rc, (t, dpi), f, look, |dc| match face {
             Face::Thumbnail(what) => {
@@ -2133,7 +2255,7 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
         Face::FieldIcon => block(dc, rc, 0, t.field),
         // The button lies inside its field and shows the round end of it.
         Face::Path => {
-            block(dc, rc, 0, pick(t, 0x161616, t.bg));
+            block(dc, rc, 0, pick(t, 0x151515, t.bg));
             let field = RECT {
                 right: rc.right + p(20),
                 ..inset(rc, -p(1))

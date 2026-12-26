@@ -247,6 +247,7 @@ impl Bar {
     /// in its place.
     fn paint_covered(&mut self, win: &Window) {
         self.tick(win, false);
+        self.look_first(win);
         halo::cover(win.handle, true);
         let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(win.handle, Some(HWND_TOPMOST), 0, 0, 0, 0, still) };

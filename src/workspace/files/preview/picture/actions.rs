@@ -33,6 +33,7 @@ impl Files {
             for id in [PIC_OPEN, PIC_WITH, PIC_USAGE] {
                 win.enable(id, !self.launching && state.item.is_some());
             }
+            win.enable(PIC_BIN, self.can_recycle_shown());
         }
     }
 

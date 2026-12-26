@@ -142,7 +142,15 @@ impl Board {
         at - f64::from(self.glide.now())
     }
 
+    /// The pictures of the charts that leave the page are several megabytes.
+    pub(super) fn put_away(&self, stays: impl Fn(u16) -> bool) {
+        for (_, chart) in self.charts().iter().filter(|(id, _)| !stays(*id)) {
+            chart.still.take();
+        }
+    }
+
     pub(super) fn show(&self, charts: Vec<(u16, Chart)>, end: f64, period: Option<Period>) {
+        self.put_away(|id| charts.iter().any(|new| new.0 == id));
         let charts = charts.into_iter().map(|(id, chart)| (id, Rc::new(chart)));
         self.charts.replace(charts.collect());
         self.end.set(end);
@@ -585,6 +593,38 @@ mod tests {
             assert_eq!(m.performance.detail, Some(resource));
             assert!(m.performance.board.cursor.is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn charts_that_leave_the_page_give_their_pictures_back() -> Result<()> {
+        use crate::workspace::controls::send;
+        use windows::Win32::UI::WindowsAndMessaging::{PRF_CLIENT, WM_PRINT};
+        let mut win = Window::isolated(Surface::Manager)?;
+        let mut m = Manager::new(&mut win)?;
+        win.resize_hidden(1584, 960)?;
+        m.open_section(&win, Section::Performance);
+        // On its way a chart keeps a picture of itself.
+        let draw = |m: &Manager| {
+            m.performance.board.glide.late().set(0.01);
+            let charts = m.performance.board.charts();
+            for (id, chart) in &charts {
+                let [_, _, w, h] = win.placed(*id).unwrap();
+                let picture = crate::surface::Surface::new(w, h).unwrap();
+                let dc = picture.destination().0 as usize;
+                send(win.child(*id), WM_PRINT, dc, PRF_CLIENT as isize);
+                assert!(chart.still.borrow().is_some(), "{id}");
+            }
+            charts
+        };
+        let gone =
+            |charts: &[(u16, Rc<Chart>)]| charts.iter().all(|c| c.1.still.borrow().is_none());
+        let all = draw(&m);
+        m.show_resource(&win, Some(Resource::Memory));
+        assert!(all.len() > 2 && gone(&all[1..]));
+        let one = draw(&m);
+        m.switch(&win, false);
+        assert!(gone(&one));
         Ok(())
     }
 

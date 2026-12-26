@@ -103,33 +103,35 @@ pub(super) fn processes_noun(win: &Window, n: usize) -> &'static str {
 }
 
 impl Manager {
+    /// The running instances behind a row, each with the name that it has.
+    pub(super) fn members_of(&self, row: &Row) -> Vec<Member> {
+        let file = row.image.as_ref().and_then(|p| p.file_name());
+        let name = file.map(|n| n.to_string_lossy().into_owned());
+        let name = name.unwrap_or_else(|| row.label.trim().to_owned());
+        let all = row.key.iter().flat_map(|key| self.model.members(key));
+        all.map(|(pid, started)| Member {
+            name: self.model.parts.get(&pid).unwrap_or(&name).clone(),
+            pid,
+            started,
+        })
+        .collect()
+    }
+
     pub(super) fn end_processes(&mut self, win: &Window) {
+        if !self.several().is_empty() {
+            return self.end_several(win);
+        }
         let Some(row) = self.selected_row(win) else {
             return;
         };
-        let Some(key) = &row.key else {
+        if row.key.is_none() {
             win.error(win.tr(
                 "Cannot confirm this process identity or path.",
                 "Не вдалося підтвердити процес або шлях.",
             ));
             return;
-        };
-        let name = row
-            .image
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| row.label.trim().to_owned());
-        let members: Vec<_> = self
-            .model
-            .members(key)
-            .into_iter()
-            .map(|(pid, started)| Member {
-                name: self.model.parts.get(&pid).unwrap_or(&name).clone(),
-                pid,
-                started,
-            })
-            .collect();
+        }
+        let members = self.members_of(row);
         if confirmed(win, row, &members) {
             self.end_members(win, &members);
         }
@@ -169,7 +171,7 @@ impl Manager {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::{
         os::windows::process::CommandExt,
@@ -178,7 +180,7 @@ mod tests {
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
     /// Waits for its input to close, so it ends with the test.
-    fn child() -> (Child, Member) {
+    pub(in super::super) fn child() -> (Child, Member) {
         let child = Command::new(r"C:\Windows\System32\cmd.exe")
             .args(["/d", "/c", "set /p x="])
             .creation_flags(CREATE_NO_WINDOW.0)

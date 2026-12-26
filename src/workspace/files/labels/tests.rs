@@ -205,6 +205,11 @@ fn a_label_opens_a_page_with_all_folders() -> Result<()> {
     f.unlabel_page_link(&win);
     settle(&mut f, &win);
     assert_eq!(found(&mut f), ["Inner", "deep.txt"]);
+    for (command, left) in [(operations::UNDO, 3), (operations::REDO, 2)] {
+        f.change_files(&win, command);
+        settle(&mut f, &win);
+        assert_eq!(found(&mut f).len(), left);
+    }
     f.change_files(&win, operations::UNDO);
     settle(&mut f, &win);
     assert_eq!(found(&mut f).len(), 3);

@@ -311,7 +311,12 @@ fn a_changed_file_is_read_again_while_its_old_lines_stay() -> Result<()> {
     fs::write(&note, "six\r\n")?;
     read_until(&mut f, &win, || text("six"))?;
     // Nothing old stays beside a failure.
-    f.show_about(&win, &token, None, Err(io::ErrorKind::NotFound.into()));
+    f.show_about(
+        &win,
+        &token,
+        Default::default(),
+        Err(io::ErrorKind::NotFound.into()),
+    );
     assert!(text("") && win.placed(DETAIL_TEXT).is_none());
     assert_eq!(win.value(DETAIL_PIXELS), "Could not read the file");
 

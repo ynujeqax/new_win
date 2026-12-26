@@ -37,7 +37,7 @@ impl Files {
             if GetCapture() == win.handle {
                 player.held.set(Some(share));
                 s.drag = Some(Drag::Seek);
-                s.show_position(win, &[s.canvas.times_area()]);
+                s.show_position(win);
             }
         }
         true
@@ -58,6 +58,6 @@ impl Files {
         } else {
             player.held.set(Some(share));
         }
-        s.show_position(win, &[s.canvas.times_area()]);
+        s.show_position(win);
     }
 }

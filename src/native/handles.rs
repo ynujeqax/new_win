@@ -140,10 +140,15 @@ fn path(file: &OwnedHandle) -> Option<String> {
     let mut text = vec![0; 32768];
     let n = unsafe { GetFinalPathNameByHandleW(file.0, &mut text, FILE_NAME_NORMALIZED) } as usize;
     let text = String::from_utf16_lossy(text.get(..n).filter(|t| !t.is_empty())?);
-    Some(match text.strip_prefix(r"\\?\UNC\") {
+    Some(usual(text))
+}
+
+/// Windows itself puts a prefix before a long path, but takes none back with it.
+pub(crate) fn usual(path: String) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
-        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
-    })
+        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned(),
+    }
 }
 
 /// The names that programs use instead of the full names of the system.

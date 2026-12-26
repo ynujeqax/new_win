@@ -2,11 +2,20 @@
 //! remains for high contrast and when Direct2D is not available.
 use crate::{
     ink,
-    surface::{Surface, halo::Depth},
+    surface::{
+        self, Surface,
+        clock::{self, Clock},
+        halo::Depth,
+    },
     theme,
 };
 use new_win::start::menu::pixels;
-use std::cell::Cell;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    io,
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::{
         Foundation::*,
@@ -22,6 +31,7 @@ pub mod choice;
 pub mod commands;
 pub mod extract;
 pub mod file;
+pub mod find;
 pub mod pack;
 mod panel;
 pub mod process;
@@ -89,13 +99,80 @@ pub fn split(text: &str) -> Option<(&str, &str)> {
     (first.chars().count() <= 60 && !rest.is_empty()).then_some((first.trim(), rest))
 }
 
-/// The words of Windows without the number that Rust adds to them.
-pub fn reason(error: &impl std::fmt::Display) -> String {
-    let mut text = error.to_string();
-    if let Some(at) = text.rfind(" (os error ") {
-        text.truncate(at);
-    }
-    text
+/// Why Windows refused. The usual reasons are in the language of the program,
+/// others in the words of Windows, without the number that Rust adds to them.
+pub fn reason(error: &io::Error, uk: bool) -> String {
+    use io::ErrorKind::*;
+    let code = error.raw_os_error().unwrap_or_default();
+    // A Win32 error inside an HRESULT.
+    let inner = (code as u32 >> 16 == 0x8007).then(|| io::Error::from_raw_os_error(code & 0xffff));
+    let error = inner.as_ref().unwrap_or(error);
+    let code = WIN32_ERROR(error.raw_os_error().unwrap_or_default() as u32);
+    let (en, ua) = match (code, error.kind()) {
+        (ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION, _) => {
+            ("Open in another program.", "Відкрито в іншій програмі.")
+        }
+        (ERROR_ELEVATION_REQUIRED | ERROR_PRIVILEGE_NOT_HELD, _) => (
+            "Administrator rights are required.",
+            "Потрібні права адміністратора.",
+        ),
+        (
+            ERROR_BAD_NETPATH
+            | ERROR_BAD_NET_NAME
+            | ERROR_NETNAME_DELETED
+            | ERROR_NETWORK_UNREACHABLE
+            | ERROR_HOST_UNREACHABLE,
+            _,
+        ) => (
+            "The other computer does not answer.",
+            "Інший комп’ютер не відповідає.",
+        ),
+        (ERROR_NOT_READY | ERROR_NO_SUCH_DEVICE | ERROR_DEVICE_NOT_CONNECTED, _) => {
+            ("The drive is not connected.", "Диск не під’єднано.")
+        }
+        (ERROR_CRC | ERROR_IO_DEVICE | ERROR_FILE_CORRUPT | ERROR_DISK_CORRUPT, _) => (
+            "The disk could not read or write it.",
+            "Диск не зміг це прочитати або записати.",
+        ),
+        (ERROR_VIRUS_INFECTED | ERROR_VIRUS_DELETED, _) => {
+            ("Windows found a virus in it.", "Windows виявила тут вірус.")
+        }
+        (ERROR_NO_ASSOCIATION, _) => (
+            "No program is chosen for files of this kind.",
+            "Для таких файлів не вибрано програму.",
+        ),
+        (ERROR_FILENAME_EXCED_RANGE, _) => ("The path is too long.", "Шлях задовгий."),
+        (ERROR_CANCELLED, _) => ("Cancelled.", "Скасовано."),
+        // Somebody has said it already.
+        _ if error.get_ref().is_some() => return error.to_string(),
+        (_, PermissionDenied) => ("Access is denied.", "Немає доступу."),
+        (_, NotFound) => ("Windows cannot find it.", "Windows цього не знаходить."),
+        (_, AlreadyExists) => ("This name is already taken.", "Це ім’я вже зайняте."),
+        (_, StorageFull | QuotaExceeded) => ("The disk is full.", "На диску немає місця."),
+        (_, ReadOnlyFilesystem) => ("The disk is write-protected.", "Диск захищено від запису."),
+        (_, InvalidFilename) => (
+            "Windows does not allow this name.",
+            "Windows не дозволяє таке ім’я.",
+        ),
+        (_, OutOfMemory) => ("There is not enough memory.", "Бракує пам’яті."),
+        (_, TimedOut) => (
+            "There was no answer in time.",
+            "Відповідь не надійшла вчасно.",
+        ),
+        (_, InvalidData | UnexpectedEof) => (
+            "The data is damaged or has changed.",
+            "Дані пошкоджені або змінилися.",
+        ),
+        (_, Unsupported) => ("This is not supported here.", "Тут це не підтримується."),
+        _ => {
+            let mut text = error.to_string();
+            if let Some(at) = text.rfind(" (os error ") {
+                text.truncate(at);
+            }
+            return text;
+        }
+    };
+    if uk { ua } else { en }.into()
 }
 
 /// Wait for an answer. True only for an explicit choice of the action.
@@ -279,7 +356,7 @@ impl Drop for Owned {
 
 /// A window over a darkened owner.
 struct Shade {
-    window: Owned,
+    window: HWND,
     owner: HWND,
     before: Cell<Option<crate::surface::halo::Shade>>,
 }
@@ -300,11 +377,97 @@ impl Drop for Shade {
     fn drop(&mut self) {
         use crate::surface::halo;
         halo::shade(self.owner, halo::Under::Question, self.before.get());
+        // It becomes lighter and then destroys itself.
+        if !change(self.window, 0.0) {
+            let _ = unsafe { DestroyWindow(self.window) };
+        }
     }
 }
 const SHADE: u32 = 0x060606;
 /// Out of 255.
 const SHADED: u8 = 0x8c;
+/// How long it takes, and the message for each part of it.
+const DARKENS: Duration = Duration::from_millis(110);
+const DARKER: u32 = WM_APP + 58;
+
+/// A shade on its way to another opacity.
+struct Change {
+    clock: Clock,
+    start: Instant,
+    from: f32,
+    to: f32,
+}
+
+thread_local! {
+    /// By the window of the shade.
+    static CHANGES: RefCell<HashMap<isize, Change>> = RefCell::default();
+}
+
+/// Starts the way of a shade to such a part of its opacity. False when nothing
+/// may move.
+fn change(shade: HWND, to: f32) -> bool {
+    let clock = clock::moves().then(|| Clock::new(shade, DARKER, 1));
+    let Some(clock) = clock.flatten() else {
+        return false;
+    };
+    let start = Instant::now();
+    CHANGES.with_borrow_mut(|all| {
+        let from = all.get(&(shade.0 as isize)).map_or(1.0 - to, Change::now);
+        let next = Change {
+            clock,
+            start,
+            from,
+            to,
+        };
+        all.insert(shade.0 as isize, next);
+    });
+    darken(shade, false);
+    true
+}
+
+impl Change {
+    fn now(&self) -> f32 {
+        let part = self.start.elapsed().as_secs_f32() / DARKENS.as_secs_f32();
+        if part >= 1.0 {
+            return self.to;
+        }
+        self.from + (self.to - self.from) * part
+    }
+}
+
+/// As dark as it should be by now, or as at the end when no steps come.
+fn darken(shade: HWND, late: bool) {
+    let next = CHANGES.with_borrow(|all| {
+        let change = all.get(&(shade.0 as isize))?;
+        change.clock.answer();
+        let now = if late { change.to } else { change.now() };
+        Some((now, change.to))
+    });
+    let Some((now, to)) = next else { return };
+    unsafe {
+        let share = (f32::from(SHADED) * now) as u8;
+        let _ = SetLayeredWindowAttributes(shade, COLORREF(0), share, LWA_ALPHA);
+        if now == to {
+            CHANGES.with_borrow_mut(|all| all.remove(&(shade.0 as isize)));
+            let _ = KillTimer(Some(shade), 1);
+            if to == 0.0 {
+                let _ = DestroyWindow(shade);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn darkening(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER | DARKER => darken(hwnd, msg == WM_TIMER),
+        // With its owner.
+        WM_NCDESTROY => {
+            CHANGES.with_borrow_mut(|all| all.remove(&(hwnd.0 as isize)));
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
 
 /// The owner accepts input again before the dialog disappears, so Windows
 /// returns the activation to it.
@@ -507,17 +670,19 @@ fn styled(owner: Option<HWND>, message: &Message) -> Result<bool> {
 /// Shows a question and its shade at the same time.
 fn reveal(shade: Option<&Shade>, hwnd: HWND, first: HWND) {
     use crate::surface::halo;
+    halo::rise(hwnd, 12);
     halo::reveal(hwnd, || unsafe {
         if let Some(shade) = shade {
-            halo::cover(shade.window.0, true);
-            let _ = ShowWindow(shade.window.0, SW_SHOWNA);
+            halo::cover(shade.window, true);
+            let _ = ShowWindow(shade.window, SW_SHOWNA);
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(first));
     });
     if let Some(shade) = shade {
-        halo::cover(shade.window.0, false);
+        change(shade.window, 1.0);
+        halo::cover(shade.window, false);
         shade.outline();
     }
 }
@@ -529,7 +694,7 @@ unsafe fn shade(owner: HWND, r: RECT, above: WINDOW_EX_STYLE) -> Result<Shade> {
         let spec = WNDCLASSW {
             hInstance: HINSTANCE(GetModuleHandleW(None)?.0),
             lpszClassName: class,
-            lpfnWndProc: Some(plain),
+            lpfnWndProc: Some(darkening),
             hbrBackground: CreateSolidBrush(theme::rgb(SHADE)),
             ..Default::default()
         };
@@ -561,7 +726,7 @@ unsafe fn shade(owner: HWND, r: RECT, above: WINDOW_EX_STYLE) -> Result<Shade> {
             let _ = DeleteObject(region.into());
         }
         Ok(Shade {
-            window: Owned(hwnd),
+            window: hwnd,
             owner,
             before: Cell::default(),
         })
@@ -690,12 +855,29 @@ impl Dialog {
         toned(dc, &self.tone, self.height.get(), top, size);
     }
 
-    /// The panel with its title and the line above the buttons. `icon` is a
-    /// glyph and its colour.
+    /// The panel with its title and the line above the buttons.
     fn frame(&self, dc: HDC, w: i32, icon: Option<(&str, u32)>) {
-        let px = |v| self.px(v);
-        let (t, h) = (&self.theme, self.height.get());
-        self.background(dc, 0, (w, h));
+        self.heading(dc, w, icon);
+        let (px, h) = (|v| self.px(v), self.height.get());
+        let rule = RECT {
+            left: 0,
+            top: h - px(FOOTER),
+            right: w,
+            bottom: h - px(FOOTER) + px(1),
+        };
+        ink::rounded(dc, rule, 0, theme::rgba(theme::shade::LINE));
+        self.outline(dc, w);
+    }
+
+    fn outline(&self, dc: HDC, w: i32) {
+        let size = (w, self.height.get());
+        outline(dc, &self.tone, size, self.px(self.corner), self.px(1));
+    }
+
+    /// The panel with its title. `icon` is a glyph and its colour.
+    fn heading(&self, dc: HDC, w: i32, icon: Option<(&str, u32)>) {
+        let (px, t) = (|v| self.px(v), &self.theme);
+        self.background(dc, 0, (w, self.height.get()));
         if let Some((glyph, color)) = icon {
             let area = RECT {
                 left: px(23),
@@ -714,14 +896,6 @@ impl Dialog {
         };
         let line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         ink::text(dc, title, &self.title, t.question, t.text, line);
-        let rule = RECT {
-            left: 0,
-            top: h - px(FOOTER),
-            right: w,
-            bottom: h - px(FOOTER) + px(1),
-        };
-        ink::rounded(dc, rule, 0, theme::rgba(theme::shade::LINE));
-        outline(dc, &self.tone, (w, h), px(self.corner), px(1));
     }
 
     fn paint(&self, dc: HDC, w: i32) {
@@ -910,10 +1084,6 @@ impl Dialog {
         theme::rgb(text)
     }
 }
-unsafe extern "system" fn plain(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, w, l) }
-}
-
 /// The part of the gradient of a panel below a child at `top`.
 pub fn toned(dc: HDC, tone: &Tone, height: i32, top: i32, (w, h): (i32, i32)) {
     let last = (height - 1).max(1);
@@ -945,17 +1115,15 @@ pub fn outline(dc: HDC, tone: &Tone, (right, bottom): (i32, i32), corner: i32, w
     };
     ink::ring(dc, area, corner, width, theme::rgba(tone.edge));
 }
-pub fn buffered(dc: HDC, area: (i32, i32), paint: impl FnOnce(HDC)) {
-    if let Some(mut buffer) = Surface::new(area.0, area.1) {
-        let whole = RECT {
-            left: 0,
-            top: 0,
-            right: area.0,
-            bottom: area.1,
-        };
-        let paint = |dc| ink::together(dc, whole, || paint(dc));
-        buffer.draw(dc, area, paint, |_, _| {});
-    }
+/// Draws one control, on a display only when it is complete.
+pub fn buffered(dc: HDC, area: (i32, i32), paint: impl Fn(HDC)) {
+    let whole = RECT {
+        left: 0,
+        top: 0,
+        right: area.0,
+        bottom: area.1,
+    };
+    surface::unseen(dc, area, |dc| ink::together(dc, whole, || paint(dc)));
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -1021,12 +1189,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_reason_has_no_number() {
-        let denied = std::io::Error::from_raw_os_error(5);
-        assert!(denied.to_string().ends_with(" (os error 5)"));
-        let text = reason(&denied);
-        assert!(!text.is_empty() && !text.contains("error 5"), "{text}");
-        assert_eq!(reason(&"own words"), "own words");
+    fn a_reason_is_in_the_language_of_the_program_and_has_no_number() {
+        use std::io::{Error, ErrorKind};
+        for code in [5, 0x8007_0005_u32 as i32] {
+            let denied = Error::from_raw_os_error(code);
+            assert_eq!(reason(&denied, true), "Немає доступу.");
+            assert_eq!(reason(&denied, false), "Access is denied.");
+        }
+        assert_eq!(
+            reason(&ErrorKind::NotFound.into(), true),
+            "Windows цього не знаходить."
+        );
+        assert_eq!(reason(&Error::other("own words"), true), "own words");
+        // A service cannot be started: only Windows has words for this.
+        let rare = reason(&Error::from_raw_os_error(1058), true);
+        assert!(!rare.is_empty() && !rare.contains("error 1058"), "{rare}");
     }
 
     #[link(name = "user32")]

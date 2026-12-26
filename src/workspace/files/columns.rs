@@ -11,14 +11,17 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetWindowRect,
 };
 
-/// Name, Modified, Type, Label, Size. The data keeps its own column numbers.
-pub(super) const ORDER: [i32; 5] = [0, 3, 1, 4, 2];
+/// Name, Modified, Created, Type, Label, Size. The data keeps its own column
+/// numbers.
+pub(super) const ORDER: [i32; 6] = [0, 3, 5, 1, 4, 2];
 const NAME_LEAST: i32 = 160;
+/// The date of creation, which is there only when somebody asks for it.
+const CREATED: i32 = 160;
 const LEAST: i32 = 48;
 
 thread_local! {
     /// The choice of the user, the same for every pane of the window.
-    static CHOSEN: Cell<Widths> = const { Cell::new([0; 5]) };
+    static CHOSEN: Cell<Widths> = const { Cell::new([0; 6]) };
 }
 
 /// The columns of the design share a wider list between them. The name takes
@@ -26,7 +29,7 @@ thread_local! {
 fn typical(width: i32, page: bool) -> Widths {
     let wide = |least: i32, share: f32| least + ((width - 1040) as f32 * share).round() as i32;
     let (date, kind, label, size) = match width {
-        _ if page => (0, if width >= 380 { 148 } else { 100 }, 0, 0),
+        _ if page => (0, if width >= 380 { 148 } else { 120 }, 0, 0),
         900.. => (
             wide(203, 0.195),
             wide(187, 0.1805),
@@ -42,7 +45,7 @@ fn typical(width: i32, page: bool) -> Widths {
         _ => (0, 0, 0, 0),
     };
     let rest = (width - date - kind - label - size).max(1);
-    [rest, kind, size, date, label]
+    [rest, kind, size, date, label, 0]
 }
 
 /// Without a labelled file in the folder the column of labels would be empty.
@@ -64,8 +67,21 @@ fn shown(width: i32, page: bool, chosen: Widths, labels: bool) -> Widths {
             typical[n] = 0;
         }
     }
+    if chosen[5] > 0 {
+        // In a narrow list it takes the place of the type, or there is none.
+        let room = |rest: i32| typical[0] + rest - CREATED >= NAME_LEAST;
+        if room(0) || room(typical[1]) {
+            let rest = if room(0) {
+                0
+            } else {
+                std::mem::take(&mut typical[1])
+            };
+            typical[0] += rest - CREATED;
+            typical[5] = CREATED;
+        }
+    }
     let mut widths = typical;
-    for n in 1..5 {
+    for n in 1..6 {
         if typical[n] > 0 && chosen[n] > 0 {
             widths[n] = chosen[n];
         }
@@ -81,6 +97,15 @@ fn shown(width: i32, page: bool, chosen: Widths, labels: bool) -> Widths {
 /// The columns of a list that never has labels.
 pub(super) fn unlabelled(width: i32) -> Widths {
     shown(width, false, Widths::default(), false)
+}
+
+/// The same columns without the widths that the user gave them.
+fn usual(chosen: Widths) -> Widths {
+    let mut widths = chosen.map(|w| w.min(0));
+    if chosen[5] > 0 {
+        widths[5] = CREATED;
+    }
+    widths
 }
 
 /// The visible columns on both sides of the right edge of a column. Edges of
@@ -123,7 +148,7 @@ pub(super) fn fit(win: &Window, id: u16, pane: &Pane) {
     };
     let labels = pane.view.labelled.get();
     let widths = shown(width, pane.is_page(), CHOSEN.get(), labels);
-    let fixed = [1, 2, 3, 4].map(|n| (n, win.px(widths[n])));
+    let fixed = [1, 2, 3, 4, 5].map(|n| (n, win.px(widths[n])));
     controls::fit_columns(win.child(id), &fixed, 0);
 }
 
@@ -153,7 +178,7 @@ impl Files {
                     "Could not save the column widths.",
                     "Не вдалося зберегти ширину колонок."
                 ),
-                crate::message::reason(&error)
+                win.why(&error)
             )),
             // Unreadable widths leave the typical ones.
             Err(_) => {}
@@ -178,7 +203,7 @@ impl Files {
 
     fn choose_widths(&mut self, win: &Window, widths: Widths) {
         let mut chosen = CHOSEN.get();
-        for n in 1..5 {
+        for n in 1..6 {
             // A hidden column keeps the width for a wider window.
             if widths[n] > 0 {
                 chosen[n] = widths[n];
@@ -205,9 +230,9 @@ impl Files {
             return;
         };
         // The last column has no neighbour after it, but it can still fit.
-        let column = sides(widths, column).map_or(ORDER[4] as usize, |(a, _)| a);
+        let column = sides(widths, column).map_or(ORDER[5] as usize, |(a, _)| a);
         let scale = win.dpi().max(96) as i32;
-        for n in (1..5).filter(|&n| column == 0 || n == column) {
+        for n in (1..6).filter(|&n| column == 0 || n == column) {
             if widths[n] == 0 {
                 continue;
             }
@@ -236,12 +261,12 @@ impl Files {
     }
 
     pub(super) fn own_widths(&self) -> bool {
-        CHOSEN.get().iter().any(|&w| w > 0)
+        CHOSEN.get() != usual(CHOSEN.get())
     }
 
     /// Hidden columns stay hidden.
     pub(super) fn reset_widths(&mut self, win: &Window) {
-        CHOSEN.set(CHOSEN.get().map(|w| w.min(0)));
+        CHOSEN.set(usual(CHOSEN.get()));
         self.fit_lists(win);
         self.save_widths(win);
     }
@@ -253,7 +278,11 @@ impl Files {
         let Some(width) = chosen[1..].get_mut(usize::from(column).wrapping_sub(1)) else {
             return;
         };
-        *width = if *width == GONE { 0 } else { GONE };
+        *width = match (column, *width) {
+            (5, 0) => CREATED,
+            (5, _) | (_, GONE) => 0,
+            _ => GONE,
+        };
         CHOSEN.set(chosen);
         self.fit_lists(win);
         self.save_widths(win);
@@ -266,7 +295,8 @@ impl Files {
         for n in ORDER.into_iter().skip(1) {
             let (en, uk) = COLUMN_LABELS[n as usize];
             let able = n != 4 || pane.view.labelled.get();
-            let shown = able && CHOSEN.get()[n as usize] != GONE;
+            let chosen = CHOSEN.get()[n as usize];
+            let shown = able && if n == 5 { chosen > 0 } else { chosen != GONE };
             menu.option(SHOW_COLUMN + n as u16, win.tr(en, uk), shown, able);
         }
         menu.separator();
@@ -331,7 +361,7 @@ mod tests {
             (1902, [986, 1357, 1700, 2090]),
             (1008, [624, 821, 1002, 1196]),
         ] {
-            let [name, kind, size, date, label] = typical(width, false);
+            let [name, kind, size, date, label, _] = typical(width, false);
             // The list begins at 216, its letters 9 further than their column.
             let first = 216 + name + 9;
             let last = 216 + name + date + kind + label + size - 28;
@@ -342,13 +372,14 @@ mod tests {
 
     #[test]
     fn half_of_a_usual_window_has_room_for_the_date() -> Result<()> {
-        assert_eq!(typical(464, false), [228, 0, 96, 140, 0]);
-        assert_eq!(typical(439, false), [339, 0, 100, 0, 0]);
+        assert_eq!(typical(464, false), [228, 0, 96, 140, 0, 0]);
+        assert_eq!(typical(439, false), [339, 0, 100, 0, 0, 0]);
         let _win = Window::isolated(Surface::Files)?;
         // The letters begin and end 9 px from the edges of the column.
         for date in [
             "28 черв. 2026, 20:48",
             "Сьогодні, 20:48",
+            "Yesterday, 20:48",
             "28 Mar 2026, 20:48",
         ] {
             let wide = controls::themed(|t, dpi, _| {
@@ -361,48 +392,73 @@ mod tests {
 
     #[test]
     fn an_edge_moves_only_its_neighbours() {
-        let wide = shown(1040, false, [0; 5], true);
-        assert_eq!(wide, [412, 187, 118, 203, 120]);
+        let wide = shown(1040, false, [0; 6], true);
+        assert_eq!(wide, [412, 187, 118, 203, 120, 0]);
         // The edge between Name and Modified.
         let next = dragged(wide, 0, 452).unwrap();
-        assert_eq!(next, [452, 187, 118, 163, 120]);
+        assert_eq!(next, [452, 187, 118, 163, 120, 0]);
         // Type and Label, after Name and Modified.
         let next = dragged(wide, 1, 412 + 203 + 150).unwrap();
-        assert_eq!(next, [412, 150, 118, 203, 157]);
+        assert_eq!(next, [412, 150, 118, 203, 157, 0]);
         assert_eq!(dragged(wide, 0, -500).unwrap()[0], NAME_LEAST);
         assert_eq!(dragged(wide, 0, 5000).unwrap()[3], LEAST);
         // Nothing follows the last column.
         assert_eq!(dragged(wide, 2, 900), None);
         // Here Type is hidden and its edge lies on that of Modified.
-        let narrow = shown(664, false, [0; 5], true);
+        let narrow = shown(664, false, [0; 6], true);
         assert_eq!(sides(narrow, 1), Some((3, 4)));
         for widths in [wide, next, narrow] {
             assert!([664, 1040].contains(&widths.iter().sum::<i32>()));
         }
         // Nothing has a label yet.
-        assert_eq!(shown(664, false, [0; 5], false), [253, 150, 101, 160, 0]);
-        assert_eq!(shown(1040, false, [0; 5], false), [532, 187, 118, 203, 0]);
-        let hidden = shown(664, false, [0, GONE, 0, 0, 0], false);
-        assert_eq!(hidden, [403, 0, 101, 160, 0]);
+        assert_eq!(shown(664, false, [0; 6], false), [253, 150, 101, 160, 0, 0]);
+        assert_eq!(
+            shown(1040, false, [0; 6], false),
+            [532, 187, 118, 203, 0, 0]
+        );
+        let hidden = shown(664, false, [0, GONE, 0, 0, 0, 0], false);
+        assert_eq!(hidden, [403, 0, 101, 160, 0, 0]);
     }
 
     #[test]
     fn chosen_widths_never_take_the_place_of_the_name() {
-        let chosen = [0, 300, 90, 300, 0];
-        assert_eq!(shown(1040, false, chosen, true), [230, 300, 90, 300, 120]);
+        let chosen = [0, 300, 90, 300, 0, 0];
+        assert_eq!(
+            shown(1040, false, chosen, true),
+            [230, 300, 90, 300, 120, 0]
+        );
         assert_eq!(shown(910, false, chosen, true), typical(910, false));
         // Hidden columns stay hidden.
-        assert_eq!(shown(520, false, [0, 90, 90, 150, 90], true)[1], 0);
+        assert_eq!(shown(520, false, [0, 90, 90, 150, 90, 0], true)[1], 0);
         assert_eq!(shown(1040, true, chosen, true), typical(1040, true));
         // So do those that the user hid, also where the other widths do not fit.
         assert_eq!(
-            shown(1040, false, [0, GONE, 90, 0, 0], true),
-            [627, 0, 90, 203, 120]
+            shown(1040, false, [0, GONE, 90, 0, 0, 0], true),
+            [627, 0, 90, 203, 120, 0]
         );
         assert_eq!(
-            shown(910, false, [0, GONE, 300, 400, 0], true),
-            [522, 0, 104, 178, 106]
+            shown(910, false, [0, GONE, 300, 400, 0, 0], true),
+            [522, 0, 104, 178, 106, 0]
         );
+    }
+
+    #[test]
+    fn the_date_of_creation_comes_when_it_is_asked_for() {
+        let asked = [0, 0, 0, 0, 0, CREATED];
+        // Beside the others, in the place of the type, or not at all.
+        assert_eq!(
+            shown(1040, false, asked, false),
+            [372, 187, 118, 203, 0, 160]
+        );
+        assert_eq!(shown(664, false, asked, false), [243, 0, 101, 160, 0, 160]);
+        assert_eq!(shown(400, false, asked, false), typical(400, false));
+        assert_eq!(shown(1040, true, asked, false), typical(1040, true));
+        // Its edge moves as the others do.
+        let wide = shown(1040, false, asked, false);
+        let next = dragged(wide, 3, 372 + 203 + 20).unwrap();
+        assert_eq!(next, [372, 187, 118, 223, 0, 140]);
+        assert_eq!(usual([0, 90, GONE, 0, 0, 210]), [0, 0, GONE, 0, 0, CREATED]);
+        assert_eq!(usual([0; 6]), [0; 6]);
     }
 
     fn widths(win: &Window, id: u16) -> Widths {
@@ -480,7 +536,13 @@ mod tests {
             f.switch_column(&win, n);
         }
         let all: i32 = before.iter().sum();
-        assert_eq!(widths(&win, LIST), [all, 0, 0, 0, 0]);
+        assert_eq!(widths(&win, LIST), [all, 0, 0, 0, 0, 0]);
+        assert!(!f.own_widths());
+        for shown in [CREATED, 0] {
+            f.switch_column(&win, 5);
+            let now = widths(&win, LIST);
+            assert!(now[5] == shown && now[0] == all - shown && !f.own_widths());
+        }
         f.reset_widths(&win);
         assert_eq!(widths(&win, LIST)[0], all);
         // With all of them hidden the way back is still there.

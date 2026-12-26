@@ -43,11 +43,11 @@ impl Manager {
             return self.section_why_off(win, section, id);
         }
         Some(match id {
-            CHOOSE if self.selected.is_some() => win.tr(
+            CHOOSE if self.selected.is_some() || !self.several().is_empty() => win.tr(
                 "Close the file check first",
                 "Спершу закрийте перевірку файла",
             ),
-            EFFICIENT if self.of_group() => {
+            EFFICIENT if self.of_group() || !self.several().is_empty() => {
                 win.tr("Choose a single process", "Виберіть один процес")
             }
             CHOOSE | EFFICIENT => choose_process(win),
@@ -99,6 +99,9 @@ impl Manager {
             },
             (Details, FIRST..LIST) => match self.chosen_process() {
                 Some(_) => no_access(win),
+                None if !self.several().is_empty() => {
+                    win.tr("Choose a single process", "Виберіть один процес")
+                }
                 None => choose_process(win),
             },
             (Users, FIRST..LIST) if self.sections.users.is_empty() => reading,

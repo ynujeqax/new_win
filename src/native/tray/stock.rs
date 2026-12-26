@@ -6,9 +6,10 @@
 //!
 //! A bar that crashed cannot bring them back. Another process does it, see
 //! `bring_back`, and without that process nothing is hidden.
-use super::*;
+use super::{processes::Held, *};
 use std::{
     fs,
+    os::windows::io::AsRawHandle,
     path::Path,
     process::Child,
     thread::JoinHandle,
@@ -22,8 +23,11 @@ use windows::Win32::{
 /// How the bar of Windows was before, while it is changed. It outlives a crash
 /// and a restart of Explorer or of the computer.
 const NOTE: &str = "windows-bar.v1";
-/// Notices a new Explorer and the end of the other process.
+/// Notices a new Explorer.
 const LOOK: u32 = 500;
+/// Windows tells when Explorer shows a bar and when it or the other process
+/// ends. This is only to be on the safe side.
+const SELDOM: u32 = 2000;
 
 /// All windows of the bars of Explorer, on every display.
 pub(super) fn bars() -> Vec<HWND> {
@@ -110,6 +114,7 @@ unsafe extern "system" fn shown(
 /// Follows the windows of one Explorer.
 struct Watch {
     process: u32,
+    held: Option<Held>,
     hook: HWINEVENTHOOK,
 }
 impl Watch {
@@ -117,7 +122,11 @@ impl Watch {
         let event = EVENT_OBJECT_SHOW;
         let flags = WINEVENT_OUTOFCONTEXT;
         let hook = unsafe { SetWinEventHook(event, event, None, Some(shown), process, 0, flags) };
-        Self { process, hook }
+        Self {
+            process,
+            held: Held::new(process),
+            hook,
+        }
     }
 }
 impl Drop for Watch {
@@ -181,10 +190,9 @@ pub(super) fn serve(
         if ready.send(GetCurrentThreadId()).is_err() {
             return;
         }
-        SetTimer(None, 0, LOOK, None);
     }
     let mut watch: Option<Watch> = None;
-    loop {
+    'work: loop {
         let process = explorer(None).map(tasks::pid);
         if watch.as_ref().map(|w| w.process) != process {
             watch = process.map(Watch::new);
@@ -207,11 +215,20 @@ pub(super) fn serve(
                 Err(_) => break,
             }
         }
+        let known = watch.as_ref().and_then(|w| w.held.as_ref());
+        let known = known.filter(|explorer| explorer.runs());
+        let pause = if known.is_some() { SELDOM } else { LOOK };
+        let ends: Vec<_> = std::iter::once(HANDLE(kept.as_raw_handle()))
+            .chain(known.map(Held::end))
+            .collect();
         unsafe {
-            if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
-                break;
+            MsgWaitForMultipleObjects(Some(&ends), false, pause, QS_ALLINPUT);
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'work;
+                }
+                DispatchMessageW(&msg);
             }
-            DispatchMessageW(&msg);
         }
     }
     drop(watch);

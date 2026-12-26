@@ -2,8 +2,10 @@
 //! a smaller raster for large sources before handing them to the window.
 use super::*;
 use crate::start::paths::Item;
+mod film;
 mod overview;
 mod palette;
+pub use film::{Film, Frame};
 
 #[derive(Debug)]
 pub struct Picture {
@@ -19,6 +21,10 @@ pub struct Picture {
     pub light: Vec<u8>,
     /// How opaque every pixel was before it got the squares behind it.
     alpha: Option<Vec<u8>>,
+    /// What comes after this picture, in a file that moves.
+    pub film: Option<Film>,
+    /// Quarters of a turn to the right.
+    turns: u8,
 }
 
 impl Picture {
@@ -43,11 +49,30 @@ impl Picture {
             colors: Vec::new(),
             light: Vec::new(),
             alpha: None,
+            film: None,
+            turns: 0,
         })
     }
 
     /// A quarter of a turn, only of what is on show.
     pub fn rotate(&mut self, right: bool) -> io::Result<()> {
+        self.turn(right)?;
+        self.turns = (self.turns + if right { 1 } else { 3 }) % 4;
+        Ok(())
+    }
+
+    /// The next picture of the film, turned as the one before it.
+    pub fn show(&mut self, frame: Frame) -> io::Result<()> {
+        self.bitmap = frame.bitmap;
+        self.alpha = frame.alpha;
+        self.overview = None;
+        match self.turns {
+            3 => self.turn(false),
+            turns => (0..turns).try_for_each(|_| self.turn(true)),
+        }
+    }
+
+    fn turn(&mut self, right: bool) -> io::Result<()> {
         let (w, h) = (self.bitmap.width as usize, self.bitmap.height as usize);
         // Where a pixel of the new image was before.
         let from = |x: usize, y: usize| match right {
@@ -159,16 +184,17 @@ pub fn thumbnail_item(
     let ext = extension(item.path()).ok_or(io::ErrorKind::Unsupported)?;
     read_item(item, |file| {
         let length = file.metadata()?.len();
-        load(file, length, &ext, edge, &cancelled)
+        load(file, length, &ext, Room::Cover(edge), &cancelled)
     })
 }
 
 fn prepare(file: &File, ext: &str, cancelled: &impl Fn() -> bool) -> io::Result<Picture> {
     let original = file.metadata()?;
+    let bytes = read(file, original.len(), ext, cancelled)?;
     let Thumbnail {
         mut bitmap,
         encoding,
-    } = load(file, original.len(), ext, MAX_SIDE, cancelled)?;
+    } = draw(&bytes, ext, Room::Within(MAX_SIDE), cancelled)?;
     let (colors, light) = (palette::strongest(&bitmap), palette::light(&bitmap));
     let alpha = matte(&mut bitmap, cancelled)?;
     let overview = overview::prepare(&bitmap, cancelled)?;
@@ -187,6 +213,8 @@ fn prepare(file: &File, ext: &str, cancelled: &impl Fn() -> bool) -> io::Result<
         colors,
         light,
         alpha,
+        film: Film::new(bytes, ext),
+        turns: 0,
     })
 }
 
@@ -275,6 +303,8 @@ mod tests {
             colors: Vec::new(),
             light: Vec::new(),
             alpha,
+            film: None,
+            turns: 0,
         }
     }
 

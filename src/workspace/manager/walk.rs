@@ -8,7 +8,8 @@ fn rest(m: &mut Manager, win: &Window) {
     loop {
         match m.jobs.inbox.recv_timeout(Duration::from_millis(100)) {
             Ok(reply) => m.receive(win, reply),
-            Err(RecvTimeoutError::Timeout) => return,
+            // The window shows several publishers together.
+            Err(RecvTimeoutError::Timeout) => return m.show_publishers(win),
             Err(error) => panic!("{error}"),
         }
     }

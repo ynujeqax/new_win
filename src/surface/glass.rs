@@ -1,16 +1,16 @@
 //! Glass that new_win makes itself, for a Windows with its transparency effects
 //! off. The blurred picture of the desktop lies under the translucent colours
 //! of a window, painted together with them, so there is no empty first frame.
-//! It shows the picture, not the windows between it and this one.
+//! What stands above other windows shows a picture of them instead, see `look`.
 use new_win::native::{
-    shell,
-    wallpaper::{self, CELL, Scene, Sources},
+    beneath, shell,
+    wallpaper::{self, CELL, Scene},
 };
 use std::{
     cell::RefCell,
     rc::Rc,
     sync::{Arc, Mutex, MutexGuard, Once, OnceLock},
-    time::Duration,
+    time::SystemTime,
 };
 use windows::{
     Win32::{
@@ -18,7 +18,7 @@ use windows::{
         Graphics::Gdi::{RDW_ALLCHILDREN, RDW_INVALIDATE, RedrawWindow},
         Storage::FileSystem::*,
         System::Threading::*,
-        UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+        UI::WindowsAndMessaging::{IsWindow, PostMessageW, WM_APP},
     },
     core::HSTRING,
 };
@@ -239,6 +239,13 @@ const DOTS: [[u32; 8]; 8] = {
 #[derive(Clone)]
 pub struct Pane(Rc<[Layer]>, Color);
 
+/// Two of the same picture of the desktop.
+impl PartialEq for Pane {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl Pane {
     /// Puts the glass under a row of premultiplied colours, which becomes
     /// opaque. The row begins at the point of the screen.
@@ -279,10 +286,14 @@ impl Pane {
 
 #[derive(Default)]
 struct State {
-    /// Grows with every new picture.
+    /// The number of the last picture, a new one for each.
+    last: u64,
+    /// The one of the desktop.
     turn: u64,
     key: Option<u64>,
     scenes: Arc<[Scene]>,
+    /// What lies below single windows, with the numbers of these pictures.
+    beneath: Vec<(usize, u64, Arc<[Scene]>)>,
     /// With the message that a window wants instead of being painted.
     windows: Vec<(usize, Option<u32>)>,
 }
@@ -294,15 +305,26 @@ fn state() -> MutexGuard<'static, State> {
 }
 
 pub fn pane(material: Material, dpi: u32) -> Pane {
+    pane_for(HWND::default(), material, dpi)
+}
+
+/// The glass of a window that `look` has shown what lies below it.
+pub fn pane_for(window: HWND, material: Material, dpi: u32) -> Pane {
     type Made = (u64, Material, u32, Pane);
     thread_local! {static MADE: RefCell<Vec<Made>> = const { RefCell::new(Vec::new()) };}
-    let (turn, scenes) = {
+    let (turn, scenes, known) = {
         let state = state();
-        (state.turn, state.scenes.clone())
+        let own = state.beneath.iter().find(|b| b.0 == window.0 as usize);
+        let (turn, scenes) = own.map_or((state.turn, &state.scenes), |b| (b.1, &b.2));
+        let known = state.beneath.iter().map(|b| b.1).chain([state.turn]);
+        (turn, scenes.clone(), known.collect::<Vec<_>>())
     };
     MADE.with_borrow_mut(|made| {
-        made.retain(|m| m.0 == turn);
-        if let Some(found) = made.iter().find(|m| (m.1, m.2) == (material, dpi)) {
+        made.retain(|m| known.contains(&m.0));
+        if let Some(found) = made
+            .iter()
+            .find(|m| (m.0, m.1, m.2) == (turn, material, dpi))
+        {
             return found.3.clone();
         }
         let layers = scenes.iter().map(|s| Layer::new(s, &material, dpi));
@@ -315,9 +337,61 @@ pub fn pane(material: Material, dpi: u32) -> Pane {
     })
 }
 
+/// Whether nobody sees a difference between the two through the glass.
+fn alike(a: &Scene, b: &Scene) -> bool {
+    let near = |(a, b): (&u32, &u32)| {
+        let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 4)
+    };
+    a.area == b.area && a.pixels.iter().zip(&b.pixels).all(near)
+}
+
+/// Puts what lies below a window under its colours, or the picture of the
+/// desktop again. Tells whether the window has to be painted for that. Beyond
+/// its edges the picture goes on as it ends there.
+pub fn look(window: HWND, scene: Option<Scene>) -> bool {
+    let mut state = state();
+    let window = window.0 as usize;
+    let known = state.beneath.iter().find(|b| b.0 == window);
+    let same = match (known, &scene) {
+        (Some(known), Some(scene)) => alike(&known.2[0], scene),
+        (known, scene) => known.is_none() && scene.is_none(),
+    };
+    if same {
+        return false;
+    }
+    let there = |window| unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool();
+    state.beneath.retain(|b| b.0 != window && there(b.0));
+    if let Some(scene) = scene {
+        state.last += 1;
+        let turn = state.last;
+        state.beneath.push((window, turn, Arc::new([scene])));
+    }
+    true
+}
+
+/// Looks at what is in the area now, before a window comes to the screen there.
+/// Tells whether that is a program.
+pub fn arrive(window: HWND, area: RECT) -> bool {
+    // Other tests open windows at the same time.
+    if cfg!(test) {
+        return false;
+    }
+    let scene = beneath::behind(HWND::default(), area, &desktop());
+    let program = scene.is_some();
+    look(window, scene);
+    program
+}
+
+/// The picture of the desktop, for what no window covers.
+pub fn desktop() -> Arc<[Scene]> {
+    state().scenes.clone()
+}
+
 fn show(key: u64, scenes: Vec<Scene>) {
     let mut state = state();
-    state.turn += 1;
+    state.last += 1;
+    state.turn = state.last;
     state.key = Some(key);
     state.scenes = scenes.into();
     // A window that is gone is not asked again.
@@ -331,27 +405,18 @@ fn show(key: u64, scenes: Vec<Scene>) {
     });
 }
 
-/// Takes the picture that another new_win has made, or makes it.
-fn check() {
-    let Ok(sources) = Sources::read() else { return };
-    let key = sources.key();
-    if state().key == Some(key) {
-        return;
-    }
-    let folder = shell::data_dir().ok();
-    let saved = folder.as_deref().and_then(|f| wallpaper::load(f).ok());
-    let scenes = match saved {
-        Some((made, scenes)) if made == key => scenes,
-        _ => {
-            let scenes = sources.render();
-            if let Some(folder) = &folder {
-                // Without the file the next window only opens later with it.
-                let _ = wallpaper::save(folder, key, &scenes);
-            }
-            scenes
-        }
+/// Shows another picture when the desktop has one. False if nobody could tell.
+fn check(changed: Option<SystemTime>) -> bool {
+    let Ok(folder) = shell::data_dir() else {
+        return false;
     };
-    show(key, scenes);
+    let known = state().key;
+    let found = wallpaper::latest(&folder, known, changed);
+    if let Ok(Some((key, scenes))) = found {
+        show(key, scenes);
+        return true;
+    }
+    found.is_ok()
 }
 
 /// Set when Windows says that something about the desktop has changed.
@@ -381,9 +446,9 @@ pub fn follow(window: HWND, message: Option<u32>) {
     state().windows.push((window.0 as usize, message));
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        if let Ok((key, scenes)) = shell::data_dir()
-            .map_err(std::io::Error::from)
-            .and_then(|folder| wallpaper::load(&folder))
+        if let Some((key, scenes)) = shell::data_dir()
+            .ok()
+            .and_then(|folder| wallpaper::load(&folder).ok())
         {
             show(key, scenes);
         }
@@ -400,15 +465,31 @@ fn watch() {
         let folder = HSTRING::from(folder.as_path());
         let copies = FindFirstChangeNotificationW(&folder, false, kinds).ok();
         let waits: Vec<_> = signal().into_iter().chain(copies).collect();
+        if waits.is_empty() {
+            check(None);
+            return;
+        }
+        let (mut changed, mut failed) = (None, 0);
         loop {
-            check();
-            if waits.is_empty() || WaitForMultipleObjects(&waits, false, INFINITE) == WAIT_FAILED {
-                return;
-            }
-            // Windows writes several files and then tells about them.
-            std::thread::sleep(Duration::from_millis(300));
-            if let Some(copies) = copies {
-                let _ = FindNextChangeNotification(copies);
+            failed = if check(changed) { 0 } else { failed + 1 };
+            // Explorer answers about the desktop. It can still be busy with its
+            // own start, but it is not asked for ever.
+            let mut wait = match failed {
+                1..=5 => 2000 << failed,
+                _ => INFINITE,
+            };
+            loop {
+                match WaitForMultipleObjects(&waits, false, wait) {
+                    WAIT_FAILED => return,
+                    WAIT_TIMEOUT => break,
+                    _ => {}
+                }
+                // Windows writes several files and then tells about them.
+                (changed, failed) = (Some(SystemTime::now()), 0);
+                wait = 300;
+                if let Some(copies) = copies {
+                    let _ = FindNextChangeNotification(copies);
+                }
             }
         }
     }
@@ -426,6 +507,7 @@ const PLAIN: Material = Material {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
 
     const DISPLAY: RECT = RECT {
         left: 0,
@@ -465,6 +547,36 @@ mod tests {
             }
             assert!(row.iter().all(|p| p >> 24 == 255));
         }
+    }
+
+    #[test]
+    fn what_lies_below_one_window_is_not_below_the_others() -> windows::core::Result<()> {
+        let kind = windows::core::w!("STATIC");
+        let (style, extra) = (WS_POPUP, WINDOW_EX_STYLE::default());
+        let window = unsafe {
+            CreateWindowExW(extra, kind, None, style, 0, 0, 9, 9, None, None, None, None)?
+        };
+        let color = |window| {
+            let mut row = [0; 64];
+            pane_for(window, PLAIN, 96).under(&mut row, (200, 100));
+            assert!(row.iter().all(|p| *p == row[0]));
+            row[0]
+        };
+        let desktop = color(window);
+        assert!(!look(window, None));
+        assert!(look(window, Some(scene(DISPLAY, |_, _| 0x300000))));
+        assert_eq!(color(window), 0xff300000);
+        assert_eq!(color(HWND::default()), desktop);
+        // Another number, but nobody sees that.
+        assert!(!look(
+            window,
+            Some(scene(DISPLAY, |x, _| 0x300000 + x as u32 % 4))
+        ));
+        assert!(look(window, Some(scene(DISPLAY, |_, _| 0x003000))));
+        assert_eq!(color(window), 0xff003000);
+        assert!(look(window, None));
+        assert_eq!(color(window), desktop);
+        unsafe { DestroyWindow(window) }
     }
 
     #[test]

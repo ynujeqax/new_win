@@ -1,4 +1,4 @@
-//! Outline icons of the 03 design. The shapes come from Lucide (ISC license,
+//! Outline icons of the design. The shapes come from Lucide (ISC license,
 //! assets/icons/Lucide-LICENSE.txt) on its 24-unit grid. The keys are the
 //! Segoe Fluent Icons code points that the rest of the program already uses,
 //! so high contrast and unknown marks can still use the system font.
@@ -159,10 +159,9 @@ icons! {
     '\u{e77f}' => "M11 14h10M16 4h2a2 2 0 0 1 2 2v1.344M17 18l4-4-4-4M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z",
     // User
     '\u{e77b}' => "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z",
-    // CalendarDays, Clock3, Database
+    // CalendarDays, Clock3
     '\u{e8bf}' => "M8 2v4M16 2v4M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01",
     '\u{ec92}' => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM12 6v6h4",
-    '\u{e78c}' => "M3 5a9 3 0 1 0 18 0a9 3 0 1 0-18 0M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0",
     // Calendar
     '\u{e787}' => "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM16 2v4M8 2v4M3 10h18",
     // Power
@@ -171,6 +170,8 @@ icons! {
     '\u{e7f4}' => "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 21h8M12 17v4",
     // Gauge
     '\u{ec4a}' => "M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0",
+    // Crosshair
+    '\u{e81d}' => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM22 12h-4M6 12H2M12 6V2M12 22v-4",
     // House
     '\u{e80f}' => "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
     // History
@@ -290,8 +291,6 @@ icons! {
     // Maximize and Minimize
     '\u{e740}' => "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
     '\u{e73f}' => "M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3",
-    // Expand
-    '\u{e744}' => "M15 15l6 6M15 9l6-6M21 16.2V21h-4.8M21 7.8V3h-4.8M3 16.2V21h4.8M3 21l6-6M3 7.8V3h4.8M9 9L3 3",
     // Play and Pause
     '\u{e768}' => "M6 3l14 9-14 9z",
     '\u{e769}' => "M15 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM6 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z",

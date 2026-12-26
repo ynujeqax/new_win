@@ -2,6 +2,7 @@
 //! background and replaces the list only while nothing else is going on.
 use super::*;
 use crate::workspace::{controls, window::held};
+use new_win::files::changes::Changes;
 use std::{sync::Weak, time::Duration};
 
 pub(super) const PERIOD: Duration = Duration::from_millis(400);
@@ -12,7 +13,36 @@ const LONGEST_REST: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(super) struct Watch {
     job: Option<(Token, Weak<Listing>, Instant)>,
-    due: Option<Instant>,
+    pub due: Option<Instant>,
+    pub settings: Settings,
+    /// The quick look has changed the folder under itself, so the list is read
+    /// again without waiting for the end of the look.
+    pub follow: bool,
+    /// The file that comes back and is shown again.
+    pub back: Option<String>,
+}
+
+/// Another window can change the labels and the saved lists. Windows tells when
+/// something in their folder is new, and only then the files are looked at.
+#[derive(Default)]
+pub(super) struct Settings {
+    changes: Option<Changes>,
+    /// What has not been looked at since.
+    pub labels: bool,
+    pub links: bool,
+}
+
+impl Settings {
+    /// Without a watch, for example before the folder exists, everything counts
+    /// as new.
+    fn notice(&mut self, folder: impl FnOnce() -> Option<PathBuf>) {
+        if self.changes.as_ref().is_some_and(|changes| !changes.seen()) {
+            return;
+        }
+        // The next watch begins before the look, so nothing is lost in between.
+        self.changes = folder().and_then(|folder| Changes::watch_here(&folder));
+        (self.labels, self.links) = (true, true);
+    }
 }
 
 impl Drop for Watch {
@@ -28,7 +58,7 @@ impl Files {
         !win.minimized()
             && !held(VK_LBUTTON)
             && !held(VK_RBUTTON)
-            && self.preview.is_none()
+            && (self.preview.is_none() || self.watch.follow)
             && self.scan.is_none()
             && self.size_due.is_none()
             && self.marquee.is_none()
@@ -56,12 +86,15 @@ impl Files {
         self.check_cut(win);
         self.show_batch(win);
         self.resume_size(win);
-        if self.can_replace_list(win) {
-            self.check_labels();
+        // Tests keep the lists elsewhere.
+        let folder = || shell::data_dir().ok().filter(|_| !cfg!(test));
+        self.watch.settings.notice(folder);
+        if self.watch.settings.labels && self.can_replace_list(win) {
+            self.watch.settings.labels = !self.check_labels();
         }
         // The pins are beside every page.
-        if !win.minimized() && !held(VK_LBUTTON) && !held(VK_RBUTTON) {
-            self.check_links();
+        if self.watch.settings.links && !win.minimized() && !held(VK_LBUTTON) && !held(VK_RBUTTON) {
+            self.watch.settings.links = !self.check_links();
         }
         self.watch_home(win);
         if self.watch.job.is_some()
@@ -112,6 +145,7 @@ impl Files {
         };
         let id = LIST + index as u16;
         let active = self.tab().active == index;
+        let follow = active && std::mem::take(&mut self.watch.follow);
         let old = &self.tab().panes[index].location.listing;
         // Reading a picture can mark its folder too. Replacing an equal list
         // would drop that picture, read it again and never come to rest.
@@ -130,8 +164,8 @@ impl Files {
                 pane.unavailable = true;
                 pane.message = format!(
                     "{} {}",
-                    win.tr("Could not open the folder.", "Не вдалося відкрити папку."),
-                    crate::message::reason(&e)
+                    win.tr(empty::CLOSED.0, empty::CLOSED.1),
+                    win.why(&e)
                 );
             }
         }
@@ -140,6 +174,41 @@ impl Files {
             self.sync(win);
         }
         self.drives.stale = true;
+        if follow {
+            self.behind = None;
+        }
         self.layout(win);
+        self.dispatch_inside(win);
+        if follow {
+            self.follow_look(win);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_settings_are_looked_at_only_after_a_change() -> io::Result<()> {
+        let folder = std::env::temp_dir().join(format!("nw-settings-{}", std::process::id()));
+        let mut settings = Settings::default();
+        let mut news = |wait: u64| {
+            std::thread::sleep(Duration::from_millis(wait));
+            settings.notice(|| Some(folder.clone()));
+            std::mem::take(&mut settings.links) && std::mem::take(&mut settings.labels)
+        };
+        assert!(news(0) && news(0), "there is no folder yet");
+        std::fs::create_dir_all(&folder)?;
+        assert!(news(0) && !news(50) && !news(0));
+        for text in ["one", "two"] {
+            // As the store does it.
+            std::fs::write(folder.join("new"), text)?;
+            std::fs::rename(folder.join("new"), folder.join("list"))?;
+            assert!((0..40).any(|_| news(25)), "{text}");
+            while news(50) {}
+        }
+        drop(settings);
+        std::fs::remove_dir_all(folder)
     }
 }

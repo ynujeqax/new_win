@@ -33,7 +33,7 @@ pub(super) struct State {
     hidden: Hidden,
     reading: bool,
     #[cfg(test)]
-    store: Option<Store>,
+    pub(super) store: Option<Store>,
 }
 
 pub(super) struct Update {
@@ -120,7 +120,7 @@ fn sample(win: &Window, list: &[Command], on: &[bool]) -> Vec<Row> {
 }
 
 impl Files {
-    fn command_store(&self) -> Option<Store> {
+    pub(super) fn command_store(&self) -> Option<Store> {
         #[cfg(test)]
         return self.commands.store.clone();
         #[cfg(not(test))]
@@ -160,7 +160,7 @@ impl Files {
             Err(error) if saving => win.error(&format!(
                 "{}\n\n{}",
                 win.tr("Could not save the menu", "Не вдалося зберегти меню"),
-                crate::message::reason(&error)
+                win.why(&error)
             )),
             // An unreadable choice hides nothing.
             Err(_) => {}

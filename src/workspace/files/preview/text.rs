@@ -4,17 +4,23 @@ use super::*;
 use crate::workspace::{
     controls::{
         picture::{Fact, Facts, Version},
-        reader::{self, Look},
+        reader::{self, Language, Look},
     },
     window::Menu,
 };
-use new_win::files::{Encoding, Text};
+use new_win::{
+    files::{self, Encoding, NotText, Text},
+    native::archive::{self, Fault},
+};
 use windows::Win32::Foundation::POINT;
 
 pub(in crate::workspace::files) struct Sheet {
     item: Item,
     version: Version,
     content: Text,
+    /// Only for an archive, together with the reason why no names are there.
+    facts: Option<Facts>,
+    empty: Option<(&'static str, &'static str)>,
 }
 
 impl Sheet {
@@ -28,15 +34,115 @@ impl Sheet {
             version: (meta.len(), meta.modified().ok()),
             content: read()?,
             item,
+            facts: None,
+            empty: None,
         })
     }
+
+    /// The names in an archive. Those of a big one can lie between the
+    /// contents, so they are looked for only as long as in the details.
+    pub(super) fn names(item: Option<Item>, uk: bool, stop: impl Fn() -> bool) -> io::Result<Self> {
+        let (mut own, mut empty) = (None, None);
+        let names = item.clone();
+        let mut sheet = Self::read(item, || {
+            let item = names.ok_or(io::ErrorKind::Unsupported)?;
+            let (text, more, rows) = match local::archive_names(&item, about::NAMES, || !stop())? {
+                Ok(list) if list.entries.is_empty() && !list.whole => {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(list) => {
+                    empty = Some(("The archive is empty.", "Архів порожній."));
+                    let (text, more) = names_of(&list.entries, uk);
+                    (text, more, about::counted(&list.summary(|_| true)))
+                }
+                Err(Fault::Password | Fault::Locked) => {
+                    empty = Some((
+                        "The names are protected. Open the archive to enter the password.",
+                        "Назви захищено. Відкрийте архів, щоб ввести пароль.",
+                    ));
+                    (String::new(), false, vec![about::protection()])
+                }
+                Err(_) => {
+                    empty = Some((
+                        "The archive is damaged, or Windows cannot read it.",
+                        "Архів пошкоджено, або Windows не вміє його читати.",
+                    ));
+                    let state = ["Not readable".into(), "Не читається".into()];
+                    let rows = vec![Fact(("State", "Стан"), state)];
+                    (String::new(), false, rows)
+                }
+            };
+            own = Some(Facts {
+                brief: Fact(rows[0].0, rows[0].1.clone()),
+                text: !text.is_empty(),
+                rows: rows.into_iter().chain(more.then(beginning)).collect(),
+            });
+            Ok(Text {
+                text,
+                encoding: None,
+                more,
+                guessed: None,
+            })
+        })?;
+        (sheet.facts, sheet.empty) = (own, empty);
+        Ok(sheet)
+    }
+}
+
+/// A line for every file, its size before its name. A folder is named only
+/// when nothing else tells of it. Also whether not all of them are here.
+fn names_of(entries: &[archive::Entry], uk: bool) -> (String, bool) {
+    let mut names: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| {
+            let mut name = archive::parts(&entry.name).collect::<Vec<_>>().join("\\");
+            if name.is_empty() {
+                return None;
+            }
+            if entry.kind == archive::Kind::Folder {
+                name.push('\\');
+            }
+            Some((name.to_lowercase(), name, entry))
+        })
+        .collect();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut text = String::new();
+    for (n, (key, name, entry)) in names.iter().enumerate() {
+        let folder = entry.kind == archive::Kind::Folder;
+        let next = names.get(n + 1);
+        if folder && next.is_some_and(|next| next.0.starts_with(key)) {
+            continue;
+        }
+        let size = match entry.size {
+            _ if folder => String::new(),
+            Some(size) => bytes(size, uk),
+            None => "—".into(),
+        };
+        let name = name.replace(char::is_control, " ");
+        let line = format!("{size:>10}\t{name}");
+        if text.len() + line.len() >= files::PREVIEW {
+            return (text, true);
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text += &line;
+    }
+    (text, false)
+}
+
+fn beginning() -> Fact {
+    let part = ["The beginning".into(), "Початок".into()];
+    Fact(("Shown", "Показано"), part)
 }
 
 /// A file whose first part is read for the details without a question.
 pub(super) fn known(path: &Path) -> bool {
     let plain =
         |e: &std::ffi::OsStr| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("log");
-    path.extension().is_some_and(plain) || format(path)[0] != "Plain text"
+    path.extension().is_some_and(plain)
+        || local::contents::is_document(path)
+        || format(path)[0] != "Plain text"
 }
 
 fn format(path: &Path) -> [String; 2] {
@@ -89,8 +195,31 @@ fn number(value: usize) -> String {
     out
 }
 
+/// Nobody asks how the words of a document are written.
+fn words(content: &Text) -> Facts {
+    let text = &content.text;
+    let brief = if content.more {
+        beginning()
+    } else {
+        Fact::plain(("Words", "Слів"), number(text.split_whitespace().count()))
+    };
+    let mut rows = vec![Fact(brief.0, brief.1.clone())];
+    if !content.more {
+        let letters = text.chars().filter(|c| !c.is_control()).count();
+        rows.push(Fact::plain(("Characters", "Символів"), number(letters)));
+    }
+    Facts {
+        brief,
+        rows,
+        text: !text.is_empty(),
+    }
+}
+
 pub(super) fn facts(content: &Text, chosen: bool) -> Facts {
-    let encoding = content.encoding.name();
+    let Some(encoding) = content.encoding else {
+        return words(content);
+    };
+    let encoding = encoding.name();
     let encoding = if chosen {
         [
             format!("{encoding} (chosen)"),
@@ -131,10 +260,16 @@ pub(super) fn facts(content: &Text, chosen: bool) -> Facts {
 }
 
 fn look(path: &Path) -> Look {
-    if format(path)[0] == "Markdown" {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if local::contents::is_table(path) || archive::stem(&name).is_some() {
+        Look::Table
+    } else if local::contents::is_document(path) {
+        Look::Prose
+    } else if format(path)[0] == "Markdown" {
         Look::Markdown
     } else {
-        Look::Lines
+        let extension = path.extension().unwrap_or_default();
+        Language::of(&extension.to_string_lossy()).map_or(Look::Lines, Look::Code)
     }
 }
 
@@ -148,35 +283,53 @@ impl Files {
         if !self.finish_preview_job(win, &token) {
             return;
         }
+        let own = |e: &io::Error| e.get_ref().is_some_and(|e| e.is::<NotText>());
+        let foreign = data.as_ref().is_err_and(own);
         let Some(sheet) = data
             .ok()
             .filter(|sheet| self.preview_item().as_ref() == Some(&sheet.item))
         else {
-            let why = (
-                "Text unavailable. If the file changed, refresh the list with F5.",
-                "Текст недоступний. Якщо файл змінився, оновіть список клавішею F5.",
-            );
+            let why = if foreign {
+                (
+                    "This is not a text file, so its contents cannot be shown here.",
+                    "Це не текстовий файл, тому показати його вміст тут не можна.",
+                )
+            } else {
+                (
+                    "Text unavailable. If the file changed, refresh the list with F5.",
+                    "Текст недоступний. Якщо файл змінився, оновіть список клавішею F5.",
+                )
+            };
             return self.refuse(win, why);
         };
         let Sheet {
             item,
             version,
             content,
+            facts: own,
+            empty,
         } = sheet;
         let path = item.path();
         reader::show(win.child(PREVIEW), &content.text, look(path));
-        let facts = facts(&content, false);
+        let facts = own.unwrap_or_else(|| facts(&content, false));
         let focus = win.focused() == PICTURE;
         self.open_card(win, item, None, facts, version, None);
         let Some(Preview::Picture(s)) = &mut self.preview else {
             return;
         };
         if content.text.is_empty() {
-            let empty = ("The file is empty.", "Файл порожній.");
-            s.canvas.notice.set(Some(empty));
+            let text = if content.encoding.is_some() {
+                ("The file is empty.", "Файл порожній.")
+            } else {
+                ("This document has no text.", "У документі немає тексту.")
+            };
+            s.canvas.notice.set(empty.or(Some(text)));
         }
         s.text = Some(content);
         self.layout(win);
+        if !win.value(PIC_FIND).is_empty() {
+            self.find_text(win);
+        }
         if focus && win.tab_stop(PREVIEW) {
             win.focus(PREVIEW);
         }
@@ -193,7 +346,7 @@ impl Files {
         let mut menu = Menu::default();
         menu.title(win.tr("Read the text as", "Прочитати текст як"));
         for (n, encoding) in Encoding::GUESSES.into_iter().enumerate() {
-            let checked = encoding == content.encoding;
+            let checked = Some(encoding) == content.encoding;
             menu.option(n as u16 + 1, encoding.name(), checked, true);
         }
         if let Ok(chosen @ 1..) = menu.show(win, PIC_CODE)
@@ -223,7 +376,7 @@ impl Files {
             return s.tell(win, Some(why));
         };
         content.text = text;
-        content.encoding = encoding;
+        content.encoding = Some(encoding);
         s.canvas.notice.set(None);
         s.canvas.describe(facts(content, true));
         let path = s.canvas.path();
@@ -370,6 +523,44 @@ mod tests {
         ] {
             assert_eq!(number(value).replace('\u{a0}', " "), text);
         }
+    }
+
+    #[test]
+    fn an_archive_is_shown_as_names_after_their_sizes() {
+        use archive::Kind;
+        let entry = |name: &str, kind, size| archive::Entry {
+            name: name.into(),
+            kind,
+            size,
+            modified: None,
+            locked: false,
+        };
+        let all = [
+            entry("b/В.txt", Kind::File, Some(1)),
+            entry("b/а\n.txt", Kind::File, Some(2048)),
+            entry("./", Kind::Folder, None),
+            entry("b/", Kind::Folder, None),
+            entry("a", Kind::Folder, None),
+            entry("c.gz", Kind::File, None),
+        ];
+        let text = "\ta\\\n2 KB\tb\\а .txt\n1 B\tb\\В.txt\n—\tc.gz";
+        let (found, more) = names_of(&all, false);
+        let lines: Vec<_> = found.lines().map(str::trim_start).collect();
+        assert_eq!(
+            (lines.join("\n").as_str(), more),
+            (text.trim_start(), false)
+        );
+        // Every size ends at the same place.
+        assert!(
+            found
+                .lines()
+                .all(|line| line.chars().position(|c| c == '\t') == Some(10))
+        );
+        let many: Vec<_> = (0..9000)
+            .map(|n| entry(&format!("{n}.bin"), Kind::File, Some(n)))
+            .collect();
+        let (found, more) = names_of(&many, true);
+        assert!(more && found.len() < files::PREVIEW && found.ends_with(".bin"));
     }
 
     #[test]

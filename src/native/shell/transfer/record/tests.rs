@@ -136,6 +136,21 @@ fn another_file_under_an_old_name_is_left_alone() {
 }
 
 #[test]
+fn a_folder_that_was_emptied_before_the_end_is_not_missing() {
+    let p = Place::new("emptied");
+    fs::create_dir(p.at("to/set")).unwrap();
+    let left = p.cut_off(&["from/set", "from/one.txt"], true);
+    // It moved the files into the folder there, and then its program ended.
+    fs::remove_dir_all(p.at("from/set")).unwrap();
+    left.plan.lock().unwrap().emptied(&p.at("from/set"));
+    drop(left);
+    let left = interrupted(&p.records()).pop().unwrap();
+    let (outcome, _, status) = Job::run(Arc::new(left)).end();
+    assert_eq!((outcome, &status.failed[..]), (Outcome::Done, &[][..]));
+    assert_eq!((p.text("to/one.txt"), p.kept()), ("one".into(), 0));
+}
+
+#[test]
 fn a_discarded_transfer_deletes_only_its_own_unfinished_files() {
     let p = Place::new("discard");
     fs::write(p.at("to/one.txt"), "older").unwrap();

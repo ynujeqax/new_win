@@ -1,6 +1,7 @@
 //! Current connections and the processes that own them. Addresses are shown,
 //! never looked up on the network and never stored.
 use std::{
+    collections::HashMap,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
@@ -129,6 +130,18 @@ pub fn list() -> io::Result<Vec<Connection>> {
         all.push(open(r.dwOwningPid, v6(r.ucLocalAddr, r.dwLocalPort)));
     }
     Ok(all)
+}
+
+/// The ports of every process: its own, and the one that it talks to.
+pub type Ports = HashMap<u32, Vec<(u16, Option<u16>)>>;
+
+pub fn ports() -> io::Result<Ports> {
+    let mut ports = Ports::new();
+    for c in list()? {
+        let pair = (c.local.port(), c.remote.map(|to| to.port()));
+        ports.entry(c.pid).or_default().push(pair);
+    }
+    Ok(ports)
 }
 
 #[cfg(test)]

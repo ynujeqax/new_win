@@ -2,7 +2,7 @@
 //! and accessibility. Hit testing uses the bounds of the painted cards.
 use super::*;
 mod marquee;
-use crate::workspace::chrome::{Emblem, block, empty_tile, kind_tile, label, panel};
+use crate::workspace::chrome::{Emblem, block, empty_tile, fills, kind_tile, label, panel};
 pub(super) use marquee::outline;
 pub(in crate::workspace) use marquee::{Band, Mode, Slots, preview};
 
@@ -246,8 +246,18 @@ pub(super) fn draw(
         if saved == 0 {
             return;
         }
-        paint.draw(r, rows.as_ref(), row, selected, focused);
-        draw_name_frame(info.hdc, id, row, s, theme);
+        // One drawing for all parts. The card can be wider than its place in the list.
+        let card = grid.target(r);
+        let whole = RECT {
+            left: r.left.min(card.left),
+            top: r.top.min(card.top),
+            right: r.right.max(card.right),
+            bottom: r.bottom.max(card.bottom),
+        };
+        crate::ink::together(info.hdc, whole, || {
+            paint.draw(r, rows.as_ref(), row, selected, focused);
+            draw_name_frame(info.hdc, id, row, s, theme);
+        });
         unsafe {
             let _ = RestoreDC(info.hdc, saved);
         }
@@ -262,6 +272,22 @@ struct Card<'a> {
 }
 
 impl Card<'_> {
+    /// A picture that does not fill the tile is seen whole on a ground.
+    fn picture(&self, tile: RECT, image: &crate::surface::Surface) -> bool {
+        let round = pixels(22, self.grid.dpi);
+        if fills(self.dc, tile, round, image) {
+            return true;
+        }
+        empty_tile(self.dc, tile, round, self.t);
+        let place = RECT {
+            left: tile.left + 1,
+            top: tile.top + 1,
+            right: tile.right - 1,
+            bottom: tile.bottom - 1,
+        };
+        image.blend_rounded(self.dc, place, round - 2)
+    }
+
     fn draw(&self, r: RECT, rows: &dyn Rows, row: usize, selected: bool, focused: bool) {
         let t = self.t;
         let px = |v| pixels(v, self.grid.dpi);
@@ -309,7 +335,7 @@ impl Card<'_> {
             crate::ink::folder(self.dc, r, !rows.cut(row));
         } else if !rows
             .thumbnail(row)
-            .is_some_and(|image| image.blend_rounded(self.dc, area(0), px(22)))
+            .is_some_and(|image| self.picture(area(0), &image))
         {
             let sign = rows.sign(row, true);
             let (glyph, tint) = rows.icon(row).unwrap_or(("\u{e7c3}", 0xc0c0c0));

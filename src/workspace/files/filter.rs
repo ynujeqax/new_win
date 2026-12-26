@@ -4,6 +4,8 @@ use super::*;
 use crate::workspace::{controls, window::Menu};
 
 const NESTED: u16 = KindFilter::OPTIONS.len() as u16 + 1;
+const INSIDE: u16 = NESTED + 1;
+const SAME: u16 = INSIDE + 1;
 
 impl Files {
     pub(super) fn kind_label(win: &Window, kind: KindFilter) -> &'static str {
@@ -45,6 +47,18 @@ impl Files {
             self.pane().depth.active(),
             self.pane().ready() || self.pane().depth.waiting(),
         );
+        menu.option(
+            INSIDE,
+            win.tr("Search inside files", "Шукати всередині файлів"),
+            self.pane().inside.is_some(),
+            self.pane().ready(),
+        );
+        menu.option(
+            SAME,
+            win.tr("Only files with copies", "Лише однакові файли"),
+            self.pane().same.is_some(),
+            self.pane().ready(),
+        );
         menu
     }
 
@@ -52,6 +66,10 @@ impl Files {
     pub(super) fn type_chosen(&mut self, win: &Window, choice: u16) {
         if choice == NESTED {
             self.toggle_search(win);
+        } else if choice == INSIDE {
+            self.toggle_inside(win);
+        } else if choice == SAME {
+            self.toggle_same(win);
         } else if let Some(id) = choice.checked_sub(1)
             && let Some(&kind) = KindFilter::OPTIONS.get(usize::from(id))
         {
@@ -77,6 +95,8 @@ impl Files {
     pub(super) fn clear_filter(&mut self, win: &Window) {
         let nested = self.pane().depth.active();
         self.pane_mut().depth = search::Depth::Here;
+        self.pane_mut().inside = None;
+        let same = self.pane_mut().same.take().is_some();
         win.text(FIND, "");
         self.filter_pending = true;
         self.narrow(win, KindFilter::All, None);
@@ -84,11 +104,11 @@ impl Files {
         let pane = self.pane_mut();
         pane.searching = false;
         // Without a filter there was nothing to narrow.
-        if nested && !Arc::ptr_eq(pane.view.listing(), pane.current_listing()) {
+        if same || nested && !Arc::ptr_eq(pane.view.listing(), pane.current_listing()) {
             pane.rebuild();
             pane.render_table(win, id);
         }
-        if nested || self.tab().panes.len() > 1 {
+        if same || nested || self.tab().panes.len() > 1 {
             self.layout(win);
         }
         win.focus(self.content_focus());
@@ -201,5 +221,6 @@ impl Files {
             self.detail(win);
         }
         self.dispatch_search(win);
+        self.dispatch_inside(win);
     }
 }

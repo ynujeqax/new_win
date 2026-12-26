@@ -1,19 +1,22 @@
 //! Windows services. Listing needs no special rights. Every command names one
 //! service and reports the state Windows confirmed.
+use super::desktops::Watch;
 use std::{
     collections::HashMap,
     io,
     path::PathBuf,
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE, WIN32_ERROR},
-        System::{Services::*, SystemServices::SERVICE_USER_SERVICE},
+        Foundation::{
+            ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE, FILETIME, WIN32_ERROR,
+        },
+        System::{Registry::*, Services::*, SystemServices::SERVICE_USER_SERVICE},
         UI::Shell::IsUserAnAdmin,
     },
-    core::{HSTRING, PCWSTR, PWSTR, Result},
+    core::{HSTRING, PCWSTR, PWSTR, Result, w},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,9 +61,25 @@ pub struct About {
     pub program: Option<PathBuf>,
 }
 
-/// By the name of the service, with the command that it was read for. The list
-/// is read every second, and this part would take most of the time.
-static KNOWN: Mutex<Option<HashMap<String, (String, About)>>> = Mutex::new(None);
+type Configuration = (Option<Start>, Option<String>, About);
+
+/// By the name of the service, with the time when its key in the registry was
+/// written last. The list is read every second, and asking about every service
+/// on its own would take nearly all of the time, here and in Windows. The first
+/// part is the time when these times were read.
+static CONFIGURED: Mutex<Option<(Instant, Configured)>> = Mutex::new(None);
+type Configured = HashMap<String, (u64, Configuration)>;
+
+/// Where Windows keeps the services. Something else can be written below it.
+const PLACE: PCWSTR = w!(r"SYSTEM\CurrentControlSet\Services");
+
+/// Whether something was written there since the last call.
+fn changed() -> bool {
+    static WATCH: LazyLock<Option<Mutex<Watch>>> =
+        LazyLock::new(|| Watch::new(HKEY_LOCAL_MACHINE, PLACE).map(Mutex::new));
+    let watch = WATCH.as_ref().and_then(|watch| watch.lock().ok());
+    watch.is_none_or(|watch| watch.changed())
+}
 
 struct Handle(SC_HANDLE);
 
@@ -150,11 +169,33 @@ pub fn hosted() -> io::Result<HashMap<u32, Host>> {
 
 pub fn list() -> io::Result<Vec<Service>> {
     let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
-    let mut services = Vec::new();
+    // Hundreds of keys are not read again as long as nobody writes there. In
+    // case a notice was lost they are sometimes.
+    const AGAIN: Duration = Duration::from_secs(60);
+    let changed = changed();
+    let known = CONFIGURED.lock().ok().and_then(|mut all| all.take());
+    let (at, mut before) = known.map_or_else(Default::default, |(at, all)| (Some(at), all));
+    let at = at.filter(|at| !changed && at.elapsed() < AGAIN);
+    let written = at.is_none().then(written);
+    let at = at.unwrap_or_else(Instant::now);
+    let mut configured = HashMap::with_capacity(before.len());
+    let mut services = Vec::with_capacity(before.len());
     each(&manager, SERVICE_STATE_ALL, |item| {
         let status = &item.ServiceStatusProcess;
         let name = text(item.lpServiceName);
-        let (start, account, about) = configuration(&manager, &name);
+        let known = before.remove(&name);
+        let time = match &written {
+            Some(written) => written.get(&name.to_lowercase()).copied(),
+            None => known.as_ref().map(|(at, _)| *at),
+        };
+        let known = known.filter(|(at, _)| Some(*at) == time);
+        let known = known.map(|(_, known)| known);
+        let known = known.unwrap_or_else(|| configuration(&manager, &name));
+        // What Windows refused to tell once can work the next time.
+        if let Some(time) = time.filter(|_| known.0.is_some()) {
+            configured.insert(name.clone(), (time, known.clone()));
+        }
+        let (start, account, about) = known;
         services.push(Service {
             title: text(item.lpDisplayName),
             state: state(status.dwCurrentState),
@@ -167,7 +208,37 @@ pub fn list() -> io::Result<Vec<Service>> {
             name,
         });
     })?;
+    if let Ok(mut all) = CONFIGURED.lock() {
+        *all = Some((at, configured));
+    }
     Ok(services)
+}
+
+/// When the registry key of every service was written last, by its name in small
+/// letters. All that `configuration` tells is kept there.
+fn written() -> HashMap<String, u64> {
+    let mut written = HashMap::new();
+    let mut key = HKEY::default();
+    let open = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, PLACE, None, KEY_READ, &mut key) };
+    if open.is_err() {
+        return written;
+    }
+    // No name of a key is longer.
+    let mut name = [0; 256];
+    for n in 0.. {
+        let (mut length, mut time) = (name.len() as u32, FILETIME::default());
+        let start = Some(PWSTR(name.as_mut_ptr()));
+        let last = Some(&raw mut time);
+        let found = unsafe { RegEnumKeyExW(key, n, start, &mut length, None, None, None, last) };
+        if found.is_err() {
+            break;
+        }
+        let name = String::from_utf16_lossy(&name[..length as usize]).to_lowercase();
+        let time = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+        written.insert(name, time);
+    }
+    let _ = unsafe { RegCloseKey(key) };
+    written
 }
 
 fn each(
@@ -215,8 +286,8 @@ fn each(
     }
 }
 
-fn configuration(manager: &Handle, name: &str) -> (Option<Start>, Option<String>, About) {
-    let read = || -> Result<(Option<Start>, Option<String>, About)> {
+fn configuration(manager: &Handle, name: &str) -> Configuration {
+    let read = || -> Result<Configuration> {
         let service = open(manager, name, SERVICE_QUERY_CONFIG)?;
         let mut needed = 0;
         // Windows documents 8 KiB as the largest possible answer.
@@ -232,26 +303,13 @@ fn configuration(manager: &Handle, name: &str) -> (Option<Start>, Option<String>
             _ => None,
         };
         let account = text(config.lpServiceStartName);
-        let about = about(&service, name, text(config.lpBinaryPathName));
+        let about = About {
+            description: description(&service),
+            program: super::run::program(&text(config.lpBinaryPathName)),
+        };
         Ok((start, (!account.is_empty()).then_some(account), about))
     };
     read().unwrap_or_default()
-}
-
-fn about(service: &Handle, name: &str, command: String) -> About {
-    let Ok(mut known) = KNOWN.lock() else {
-        return About::default();
-    };
-    let known = known.get_or_insert_default();
-    if let Some((_, about)) = known.get(name).filter(|(old, _)| *old == command) {
-        return about.clone();
-    }
-    let about = About {
-        description: description(service),
-        program: super::run::program(&command),
-    };
-    known.insert(name.into(), (command, about.clone()));
-    about
 }
 
 /// In the language of Windows and as one line.
@@ -418,6 +476,11 @@ mod tests {
     #[test]
     fn the_list_names_every_service_once_and_agrees_with_its_state() {
         let services = list().unwrap();
+        // The second time the registry is not read, unless somebody wrote there.
+        for (before, now) in services.iter().zip(&list().unwrap()) {
+            let about = |s: &Service| (s.name.clone(), s.start, s.account.clone(), s.about.clone());
+            assert_eq!(about(before), about(now));
+        }
         let mut names: Vec<_> = services.iter().map(|s| s.name.to_lowercase()).collect();
         names.sort();
         let count = names.len();

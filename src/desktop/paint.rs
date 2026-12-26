@@ -32,8 +32,8 @@ pub fn keys(active: bool) -> bool {
     KEYS.replace(active)
 }
 
-/// Whether the search field shows that it is in use. A menu opened with the
-/// pointer keeps it calm until the first key or a click in it.
+/// Whether the search field shows that it is in use. It has the keyboard from
+/// the start, but stays calm until the first key or a click in it.
 pub fn lit(empty: bool) -> bool {
     EDIT_FOCUS.get() && (KEYS.get() || !empty)
 }
@@ -515,6 +515,13 @@ pub fn cue(hwnd: HWND, dc: HDC, text: &str) {
     });
 }
 
+/// Makes the glass from the new picture of the desktop, for the next drawing.
+pub fn renew_glass() {
+    CANVAS.with_borrow(|state| {
+        let _ = state.as_ref().and_then(Canvas::pane);
+    });
+}
+
 /// True when the buttons of the menu are in the picture too.
 pub fn background(dc: HDC, hwnd: HWND, panel: bool) -> bool {
     CANVAS.with_borrow(|state| {
@@ -623,9 +630,9 @@ impl Canvas {
 
     /// The glass of new_win and the first point of the menu above it.
     fn pane(&self) -> Option<(Pane, (i32, i32))> {
-        let at = self.frame.glass.filter(|_| self.gradient.opacity < 100)?;
+        let (window, at) = self.frame.glass.filter(|_| self.gradient.opacity < 100)?;
         let material = super::material::glass(self.gradient.opacity);
-        Some((glass::pane(material, self.frame.dpi), at))
+        Some((glass::pane_for(window, material, self.frame.dpi), at))
     }
 
     fn menu(&self, at: (i32, i32)) -> Ground {

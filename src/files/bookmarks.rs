@@ -48,6 +48,13 @@ impl Standard {
         }
     }
 
+    /// The one with this name in either language.
+    pub fn called(name: &str) -> Option<Self> {
+        let name = name.trim().to_lowercase();
+        let has = |(en, uk): (&str, &str)| [en, uk].iter().any(|n| n.to_lowercase() == name);
+        Self::ALL.into_iter().find(|folder| has(folder.names()))
+    }
+
     pub fn glyph(self) -> &'static str {
         match self {
             Self::User => "\u{e77b}",

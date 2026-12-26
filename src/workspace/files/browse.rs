@@ -226,18 +226,12 @@ impl Page {
     }
 
     fn summary(&self, chosen: Option<&Chosen>) -> Summary {
-        let mut found = Summary::default();
         let Some(names) = &self.names else {
-            return found;
+            return Summary::default();
         };
-        found.more = !names.list.whole;
-        for entry in &names.list.entries {
-            if entry.kind == Kind::File && chosen.is_none_or(|c| c.takes(&entry.name)) {
-                found.files += 1;
-                found.size = found.size.saturating_add(entry.size.unwrap_or(0));
-                found.locked |= entry.locked && self.secret.is_none();
-            }
-        }
+        let takes = |entry: &archive::Entry| chosen.is_none_or(|c| c.takes(&entry.name));
+        let mut found = names.list.summary(takes);
+        found.locked &= self.secret.is_none();
         found
     }
 
@@ -431,6 +425,7 @@ impl Files {
     }
 
     fn browse_rows(&mut self, win: &Window, kept: &[String]) {
+        let kept: HashSet<_> = kept.iter().collect();
         let all = self.browse.table.all.clone();
         let (column, descending) = self.browse.sort;
         let sort = Sort {
@@ -446,7 +441,8 @@ impl Files {
             uk: win.uk(),
             wide: self.browse.table.wide.clone(),
         });
-        let rows: Vec<_> = (0..table.len())
+        let all = if kept.is_empty() { 0 } else { table.len() };
+        let rows: Vec<_> = (0..all)
             .filter(|&row| table.name(row).is_some_and(|name| kept.contains(&name)))
             .collect();
         let focus = rows.first().copied().or((table.len() > 0).then_some(0));
@@ -917,7 +913,7 @@ impl Files {
         let height = a.h - 46 - top;
         win.place(ARC, a.x, top, a.width, if empty { 40 } else { height });
         let width = columns::width_of(win, ARC).unwrap_or(a.width);
-        let [name, kind, size, time, _] = columns::unlabelled(width);
+        let [name, kind, size, time, ..] = columns::unlabelled(width);
         page.table.wide.set(width >= 780);
         win.widths(ARC, &[name, time, kind, size]);
     }

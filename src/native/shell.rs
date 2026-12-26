@@ -29,7 +29,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+        Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE},
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
         UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
     },
@@ -164,6 +164,27 @@ pub fn places() -> Vec<(&'static str, &'static str, &'static str, PathBuf)> {
     rows
 }
 
+/// A test build writes down which file it would open. Windows shows its choice
+/// of a program on the screen of the user, also for a window on a desktop that
+/// is never shown.
+#[cfg(feature = "test-profile")]
+fn only_noted(path: &std::path::Path) -> bool {
+    use std::io::Write;
+    if let Ok(folder) = data_dir() {
+        let list = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(folder.join("opened.txt"));
+        let _ = list.and_then(|mut list| writeln!(list, "{}", path.display()));
+    }
+    true
+}
+
+#[cfg(not(feature = "test-profile"))]
+fn only_noted(_: &std::path::Path) -> bool {
+    false
+}
+
 /// Verify the selected row and retain the guard across shell dispatch.
 pub fn open_listed(target: &super::local::Listed) -> std::io::Result<()> {
     target.handoff(open_file)?.map_err(Into::into)
@@ -173,6 +194,9 @@ fn open_file(path: &std::path::Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     if !path.is_absolute() || !path.is_file() || path.as_os_str().encode_wide().any(|ch| ch == 0) {
         return Err(Error::from_hresult(ERROR_FILE_NOT_FOUND.to_hresult()));
+    }
+    if only_noted(path) {
+        return Ok(());
     }
     let _sta = Apartment::enter()?;
     let raw = windows::core::HSTRING::from(path.as_os_str());
@@ -321,7 +345,8 @@ pub fn run_command(command: crate::start::commands::Command) -> bool {
             } else {
                 "--files"
             };
-            std::env::current_exe().is_ok_and(|path| start(path, &[flag]))
+            super::tasks::starting();
+            super::again::start(&[flag.as_ref()]).is_ok()
         }
         Command::Winver => winver_path().is_some_and(|path| start(path, &[])),
         Command::Devices => run_tool(Tool::Devices),
@@ -453,8 +478,7 @@ pub fn launch(app: &App) -> Result<()> {
             return Err(ERROR_PATH_NOT_FOUND.into());
         }
         super::tasks::starting();
-        let mut files = std::process::Command::new(std::env::current_exe()?);
-        files.arg("--files").arg(folder).spawn()?;
+        super::again::start(&["--files".as_ref(), folder.as_os_str()])?;
         return Ok(());
     }
     if let Some(command) = app.command() {
@@ -493,14 +517,37 @@ impl Icon {
         (self.width, self.height)
     }
 
+    /// The first icon of a program, the same picture that the shell gives. The
+    /// shell would take six times as long for the first ones and keep 2.5 MB.
+    /// None for an old icon, which has a mask in place of alpha.
+    fn of_program(path: &Path, side: i32) -> Option<Self> {
+        use windows::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+        let name = windows::core::HSTRING::from(path);
+        let mut icon = HICON::default();
+        let mut parts = ICONINFO::default();
+        unsafe {
+            SHDefExtractIconW(&name, 0, 0, Some(&mut icon), None, side as u32)
+                .ok()
+                .ok()?;
+            // Also a success when the file has none.
+            if icon.is_invalid() {
+                return None;
+            }
+            let known = GetIconInfo(icon, &mut parts);
+            let _ = DestroyIcon(icon);
+            known.ok()?;
+            let colors = HANDLE(parts.hbmColor.0);
+            let copy = CopyImage(colors, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+            let _ = DeleteObject(parts.hbmColor.into());
+            let _ = DeleteObject(parts.hbmMask.into());
+            let mut icon = Self::own(HBITMAP(copy.ok()?.0))?;
+            let seen = icon.pixels()?.iter().any(|p| p >> 24 != 0);
+            seen.then_some(icon)
+        }
+    }
+
     fn from_item(item: &IShellItem, side: i32, kind: SIIGBF) -> Option<Self> {
-        use windows::{
-            Win32::{
-                Foundation::SIZE,
-                Graphics::Gdi::{BITMAP, GetObjectW},
-            },
-            core::Interface,
-        };
+        use windows::{Win32::Foundation::SIZE, core::Interface};
         let factory: IShellItemImageFactory = item.cast().ok()?;
         unsafe {
             let size = SIZE { cx: side, cy: side };
@@ -513,6 +560,14 @@ impl Icon {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             };
+            Self::own(bitmap)
+        }
+    }
+
+    /// Takes the bitmap and makes its colours ready for drawing.
+    fn own(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Self> {
+        use windows::Win32::Graphics::Gdi::{BITMAP, GetObjectW};
+        unsafe {
             let mut icon = Self {
                 handle: bitmap.0 as isize,
                 width: 0,
@@ -662,7 +717,8 @@ fn premultiply(pixels: &mut [u32]) {
 
 /// Icons of local program files, for lists. Run on a worker STA.
 pub fn file_icons(paths: &[PathBuf], side: i32) -> Vec<(PathBuf, Option<Icon>)> {
-    let sta = Apartment::enter();
+    // Only the shell needs it, and most programs do without the shell.
+    let sta = std::cell::LazyCell::new(Apartment::enter);
     paths
         .iter()
         .map(|path| {
@@ -670,12 +726,18 @@ pub fn file_icons(paths: &[PathBuf], side: i32) -> Vec<(PathBuf, Option<Icon>)> 
             let program = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-            let own = !program || has_icon(path);
-            let icon = sta.as_ref().ok().filter(|_| own).and_then(|_| unsafe {
+            let side = side.clamp(16, 128);
+            let shell = || unsafe {
+                sta.as_ref().ok()?;
                 let name = windows::core::HSTRING::from(path.as_path());
                 let item: IShellItem = SHCreateItemFromParsingName(&name, None).ok()?;
-                Icon::from_item(&item, side.clamp(16, 128), SIIGBF_ICONONLY)
-            });
+                Icon::from_item(&item, side, SIIGBF_ICONONLY)
+            };
+            let icon = match program {
+                true if has_icon(path) => Icon::of_program(path, side).or_else(shell),
+                true => None,
+                false => shell(),
+            };
             (path.clone(), icon)
         })
         .collect()
@@ -792,6 +854,60 @@ mod tests {
         // This program has none, so it does not get the common one either.
         let own = std::env::current_exe().unwrap();
         assert!(file_icons(&[own], 32)[0].1.is_none());
+    }
+
+    #[test]
+    fn a_program_has_the_same_icon_without_the_shell() {
+        let _sta = Apartment::enter().unwrap();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        for name in ["regedit.exe", r"System32\cmd.exe", r"System32\mmc.exe"] {
+            let path = system.join(name);
+            let name = windows::core::HSTRING::from(path.as_path());
+            for side in [18, 27, 32] {
+                let item: IShellItem = unsafe { SHCreateItemFromParsingName(&name, None) }.unwrap();
+                let shell = Icon::from_item(&item, side, SIIGBF_ICONONLY).unwrap();
+                let own = Icon::of_program(&path, side).unwrap();
+                assert_eq!(own.size(), (side, side));
+                let [a, b] = [shell, own].map(|icon| rows(&icon));
+                let apart = a.iter().zip(&b).map(|(a, b)| u64::from(a.abs_diff(*b)));
+                // Rounding, in all bytes together.
+                let apart = apart.sum::<u64>() as f64 / a.len() as f64;
+                assert!(apart < 0.5, "{path:?} at {side}: {apart}");
+            }
+        }
+    }
+
+    /// The bytes of a picture from its upper row on.
+    fn rows(icon: &Icon) -> Vec<u8> {
+        use windows::Win32::Graphics::Gdi::*;
+        let (w, h) = icon.size();
+        let mut bytes = vec![0; (w * h * 4) as usize];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let (dc, to) = (GetDC(None), Some(bytes.as_mut_ptr().cast()));
+            let count = GetDIBits(
+                dc,
+                icon.bitmap(),
+                0,
+                h as u32,
+                to,
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            ReleaseDC(None, dc);
+            assert_eq!(count, h);
+        }
+        bytes
     }
 
     #[test]

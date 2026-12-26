@@ -473,7 +473,7 @@ impl Sheet {
                     Self::Week(week) => week.paint(&pen),
                     Self::Figure(tile) => tile.figure(&pen, r, hot),
                     Self::Most(line) => line.paint(&pen, r, name, hot),
-                    Self::Setting(line) => line.paint(&pen, r, hot, off),
+                    Self::Setting(line) => line.paint(info, &pen, hot, off),
                     Self::Transfer(card) => card.paint(&pen, r),
                     Self::Ended(line) => line.paint(&pen, r, hot),
                     Self::Danger(mark, _) => setting::danger(&pen, r, mark, name, hot, off),

@@ -1,6 +1,9 @@
 //! Menus of commands. High contrast shows the same rows in a system menu.
 use super::*;
-use crate::popup::{self, Head, Look, Picture, Place, Row};
+use crate::{
+    message::find::Item,
+    popup::{self, Head, Look, Picture, Place, Row},
+};
 
 #[derive(Default)]
 pub struct Menu {
@@ -110,6 +113,34 @@ impl Menu {
         Added(self.rows.last_mut().unwrap())
     }
 
+    /// The name of what the menu is for.
+    pub fn heading(&self) -> &str {
+        self.rows.first().map_or("", |row| &row.label)
+    }
+
+    /// All that can be chosen now in one list, without the menus in the menu.
+    pub fn commands(mut self, win: &Window) -> Vec<Item> {
+        fn add(rows: Vec<Row>, mut from: String, mark: &'static str, all: &mut Vec<Item>) {
+            for mut row in rows {
+                if row.head.is_some() || row.title {
+                    from = row.label;
+                } else if !row.sub.is_empty() {
+                    add(row.sub, row.label, row.mark, all);
+                } else if row.enabled {
+                    if !row.marked() {
+                        row.mark = mark;
+                    }
+                    let from = from.clone();
+                    all.push(Item { row, from });
+                }
+            }
+        }
+        speak(win, &mut self.rows);
+        let mut all = Vec::new();
+        add(self.rows, String::new(), "", &mut all);
+        all
+    }
+
     #[cfg(test)]
     pub fn labels(&self) -> Vec<&str> {
         let rows = self.rows.iter().filter(|row| !row.separator);
@@ -119,7 +150,7 @@ impl Menu {
     pub fn show(self, win: &Window, id: u16) -> Result<u16> {
         let mut at = POINT::default();
         unsafe {
-            if let Some(&target) = win.children.get(&id) {
+            if let Some(&target) = win.children.borrow().get(&id) {
                 let mut r = RECT::default();
                 GetWindowRect(target, &mut r)?;
                 if win.surface != Surface::Bar {

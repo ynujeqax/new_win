@@ -9,9 +9,9 @@ mod hidden;
 pub mod wifi;
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
     thread::sleep,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     Devices::{
@@ -20,7 +20,8 @@ use windows::{
         Radios::{Radio, RadioKind, RadioState},
     },
     Networking::Connectivity::{
-        NetworkAuthenticationType, NetworkConnectivityLevel, NetworkInformation,
+        ConnectionProfile, NetworkAuthenticationType, NetworkConnectivityLevel, NetworkInformation,
+        NetworkStatusChangedEventHandler,
     },
     Win32::{
         Devices::Display::*,
@@ -112,12 +113,76 @@ fn made_up() -> Option<Vec<Network>> {
     Some(if none { Vec::new() } else { vec![network] })
 }
 
-/// The network that leads to the internet comes first. The bar asks this all the
-/// time, so nothing here may need the permission to know the location.
+/// Windows changes the state of a network in several steps within this time.
+const SETTLES: Duration = Duration::from_secs(10);
+
+static CHANGED: Mutex<Option<Instant>> = Mutex::new(None);
+static WATCHED: OnceLock<bool> = OnceLock::new();
+
+/// Windows tells when something about the networks changes.
+fn watch_networks() {
+    WATCHED.get_or_init(|| {
+        let changed = NetworkStatusChangedEventHandler::new(|_| {
+            *CHANGED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+            Ok(())
+        });
+        NetworkInformation::NetworkStatusChanged(&changed).is_ok()
+    });
+}
+
+/// Whether an answer of `networks` that was asked for at this moment is still
+/// true. The strength of a wireless signal changes without a word.
+pub fn networks_same(asked: Instant) -> bool {
+    let changed = *CHANGED.lock().unwrap_or_else(PoisonError::into_inner);
+    WATCHED.get() == Some(&true) && changed.is_none_or(|at| asked > at + SETTLES)
+}
+
+type Profiles = Vec<(ConnectionProfile, Network)>;
+
+/// The network that leads to the internet comes first. The bar asks this again
+/// and again, so nothing here may need the permission to know the location.
 pub fn networks() -> Result<Vec<Network>> {
     if let Some(made_up) = made_up() {
         return Ok(made_up);
     }
+    Ok(profiles()?
+        .into_iter()
+        .map(|(_, network)| network)
+        .collect())
+}
+
+/// The same for the bar and its panel. As long as Windows tells of no change,
+/// only the strength of a wireless signal is asked again, which costs far less.
+pub fn networks_again() -> Result<Vec<Network>> {
+    /// Windows does not tell of everything, so all is asked again after this.
+    const RENEW: Duration = Duration::from_secs(30);
+    static KNOWN: Mutex<Option<(Instant, Profiles)>> = Mutex::new(None);
+    if let Some(made_up) = made_up() {
+        return Ok(made_up);
+    }
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let (asked, found) = known
+        .take()
+        .filter(|(asked, _)| asked.elapsed() < RENEW && networks_same(*asked))
+        .and_then(|(asked, found)| Some((asked, signals(found)?)))
+        .map_or_else(|| Ok::<_, Error>((Instant::now(), profiles()?)), Ok)?;
+    let networks = found.iter().map(|(_, network)| network.clone()).collect();
+    *known = Some((asked, found));
+    Ok(networks)
+}
+
+/// None when a network does not answer as before.
+fn signals(mut found: Profiles) -> Option<Profiles> {
+    for (profile, network) in &mut found {
+        if network.wireless {
+            network.bars = Some(profile.GetSignalBars().ok()?.Value().ok()?);
+        }
+    }
+    Some(found)
+}
+
+fn profiles() -> Result<Profiles> {
+    watch_networks();
     let mut found = Vec::new();
     for profile in NetworkInformation::GetConnectionProfiles()? {
         let level = profile.GetNetworkConnectivityLevel()?;
@@ -130,20 +195,21 @@ pub fn networks() -> Result<Vec<Network>> {
                 )
             };
             let adapter = profile.NetworkAdapter().and_then(|a| a.NetworkAdapterId());
-            found.push(Network {
+            let network = Network {
                 name: profile.ProfileName()?.to_string_lossy(),
                 wireless,
                 internet: level == NetworkConnectivityLevel::InternetAccess,
                 open: wireless && open().unwrap_or(false),
                 bars: profile.GetSignalBars().and_then(|b| b.Value()).ok(),
                 adapter: adapter.ok(),
-            });
+            };
+            found.push((profile, network));
         }
     }
-    found.sort_by_key(|n| !n.internet);
+    found.sort_by_key(|(_, n)| !n.internet);
     if cfg!(any(test, feature = "test-profile")) {
         // Pictures of a test build must not show where it ran.
-        for (n, network) in found.iter_mut().enumerate() {
+        for (n, (_, network)) in found.iter_mut().enumerate() {
             network.name = format!("Test network {}", n + 1);
         }
     }
@@ -173,7 +239,7 @@ pub fn radios() -> Result<Radios> {
     Ok(Radios {
         wifi: power(&adapters, RadioKind::WiFi),
         bluetooth,
-        networks: networks()?,
+        networks: networks_again()?,
         devices: match bluetooth {
             Power::On => connected()?,
             _ => Vec::new(),
@@ -478,6 +544,19 @@ mod tests {
             assert_eq!(percent((20, value, 220)), p);
         }
         assert_eq!(level((0, 0, 100), 255), 100);
+    }
+
+    #[test]
+    fn the_bar_hears_the_same_about_the_networks_as_the_panel() {
+        let still = |mut all: Vec<Network>| {
+            all.iter_mut().for_each(|n| n.bars = None);
+            all
+        };
+        // The second and the third answer come from the known networks.
+        for _ in 0..3 {
+            let again = networks_again().unwrap();
+            assert_eq!(still(again), still(networks().unwrap()));
+        }
     }
 
     /// Only reads. Prints what this computer answers and how fast.

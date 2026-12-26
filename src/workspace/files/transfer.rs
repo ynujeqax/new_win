@@ -760,7 +760,8 @@ mod tests {
         let y = area.top + (row.top + row.bottom) / 2;
         let start = Instant::now();
         let mut found = false;
-        while !found && start.elapsed() < Duration::from_secs(2) {
+        // Other tests can hold up the first drawing of the words by seconds.
+        while !found && start.elapsed() < Duration::from_secs(20) {
             assert_eq!(over(area.left + 90, y), DROPEFFECT_MOVE);
             for event in win.take_events() {
                 if matches!(event, Event::Dwell(_)) {

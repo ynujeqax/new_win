@@ -9,6 +9,8 @@ mod failures;
 #[cfg(windows)]
 mod ink;
 #[cfg(windows)]
+mod late;
+#[cfg(windows)]
 mod message;
 #[cfg(windows)]
 mod popup;

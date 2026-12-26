@@ -131,7 +131,7 @@ impl Manager {
                 )
                 .into(),
             ),
-            Err(error) => Rights::Failed(error.to_string()),
+            Err(error) => Rights::Failed(win.why(&error)),
         };
         self.layout(win);
     }

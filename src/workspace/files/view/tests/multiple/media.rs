@@ -2,9 +2,15 @@ use super::{
     picture::{canvas, choose, finish},
     *,
 };
-use crate::workspace::controls::picture::Player;
+use crate::workspace::controls::{self, picture::Player};
 use new_win::native::archive::{Format, Level, Writer};
 use std::time::Duration;
+use windows::Win32::{
+    Foundation::{POINT, WPARAM},
+    Graphics::Gdi::ClientToScreen,
+    System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState},
+    UI::WindowsAndMessaging::{MSG, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP},
+};
 
 #[path = "../../../../../../tests/fixtures/media.rs"]
 mod samples;
@@ -34,6 +40,7 @@ fn a_sound_is_played_with_the_keyboard_and_closed_with_the_preview() -> Result<(
     let path = sample.0.join("d.wav");
     fs::write(&path, samples::wav(20))?;
     fs::write(sample.0.join("e.mp3"), "no sound here")?;
+    fs::write(sample.0.join("f.wav"), samples::wav(2))?;
     f.action(&win, REFRESH);
     complete(&mut f, &win);
     show(&mut f, &win, "d.wav");
@@ -81,6 +88,12 @@ fn a_sound_is_played_with_the_keyboard_and_closed_with_the_preview() -> Result<(
     assert!(canvas(&f).player.get().is_none());
     assert!(win.value(PICTURE).contains("cannot play this file"));
     assert!(win.tab_stop(PIC_OPEN) && !win.tab_stop(PIC_PLAY));
+    f.key_with_modifiers(&win, VK_ESCAPE, PICTURE, Modifiers::default());
+    // The next one is as loud as this one was, and as silent.
+    show(&mut f, &win, "f.wav");
+    assert_eq!(win.value(PIC_SOUND), "Volume 0%    M");
+    f.key_with_modifiers(&win, VK_M, PICTURE, Modifiers::default());
+    assert_eq!(win.value(PIC_SOUND), "Volume 95%    M");
     Ok(())
 }
 
@@ -114,7 +127,8 @@ fn a_video_of_unknown_length_and_picture_says_so_and_plays_its_sound() -> Result
 #[test]
 fn a_video_fills_the_screen_and_escape_first_leaves_it() -> Result<()> {
     let (sample, win, mut f) = Sample::open("video")?;
-    fs::write(sample.0.join("d.avi"), samples::avi(64, 48, 40))?;
+    // Long enough not to end by itself while other tests hold the processor.
+    fs::write(sample.0.join("d.avi"), samples::avi(64, 48, 400))?;
     f.action(&win, REFRESH);
     complete(&mut f, &win);
     show(&mut f, &win, "d.avi");
@@ -133,12 +147,49 @@ fn a_video_fills_the_screen_and_escape_first_leaves_it() -> Result<()> {
     });
     press(&mut f, VK_SPACE, PICTURE);
     until(&mut f, &win, "playing", |f| player(f).playing.get());
+    // Windows tells what this thread has asked for until now.
+    let film = ES_CONTINUOUS | ES_DISPLAY_REQUIRED;
+    assert_eq!(unsafe { SetThreadExecutionState(film) }, film);
     press(&mut f, VK_ESCAPE, PIC_FULL);
     assert!(!canvas(&f).layout.get().full && f.preview.is_some());
     assert_eq!(win.size(), size);
     assert!(player(&f).playing.get());
+    let area = canvas(&f).video_area().unwrap();
+    let hwnd = win.child(PICTURE);
+    let mut pt = POINT {
+        x: (area.left + area.right) / 2,
+        y: (area.top + area.bottom) / 2,
+    };
+    assert!(unsafe { ClientToScreen(hwnd, &mut pt) }.as_bool());
+    let click = |f: &mut Files, message, held| {
+        let input = MSG {
+            hwnd,
+            message,
+            wParam: WPARAM(held),
+            pt,
+            ..Default::default()
+        };
+        f.picture_pointer(&win, PICTURE, &input)
+    };
+    // A click pauses, and a double click only fills the screen.
+    click(&mut f, WM_LBUTTONDOWN, 1);
+    click(&mut f, WM_LBUTTONUP, 0);
+    until(&mut f, &win, "paused", |f| !player(f).playing.get());
+    click(&mut f, WM_LBUTTONDBLCLK, 1);
+    until(&mut f, &win, "playing again", |f| player(f).playing.get());
+    // They hide by themselves after a while without the mouse.
+    f.show_controls(&win, true);
+    assert!(win.filled() && !controls::cursor(PICTURE));
+    f.show_controls(&win, false);
+    assert!(controls::cursor(PICTURE) && !win.tab_stop(PIC_PLAY));
+    press(&mut f, VK_ESCAPE, PICTURE);
+    assert!(!win.filled() && !controls::cursor(PICTURE));
     press(&mut f, VK_ESCAPE, PICTURE);
     assert!(f.preview.is_none());
+    assert_eq!(
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) },
+        ES_CONTINUOUS
+    );
     Ok(())
 }
 
@@ -213,7 +264,11 @@ fn details_describe_sounds_videos_and_documents_without_a_preview() -> Result<()
     assert_eq!(shown(&win), [""; 4]);
     f.event(&win, Event::Timer(ABOUT_TIMER))?;
     let token = f.about.as_ref().unwrap().token.clone();
-    f.show_about(&win, &token, Some("Blender".into()), Ok(Default::default()));
+    let beside = preview::Beside {
+        app: Some("Blender".into()),
+        origin: None,
+    };
+    f.show_about(&win, &token, beside, Ok(Default::default()));
     assert_eq!(shown(&win), [""; 4]);
     assert_eq!(win.value(DETAIL_APP), "Blender");
 
@@ -225,7 +280,8 @@ fn details_describe_sounds_videos_and_documents_without_a_preview() -> Result<()
     choose(&mut f, &win, "f.pdf");
     f.event(&win, Event::GalleryViewport)?;
     assert!(cancelled(&old));
-    f.show_about(&win, &old, None, Err(io::ErrorKind::Interrupted.into()));
+    let error = io::ErrorKind::Interrupted.into();
+    f.show_about(&win, &old, Default::default(), Err(error));
     assert_eq!(win.value(DETAIL_PIXELS), "Reading…");
     Ok(())
 }

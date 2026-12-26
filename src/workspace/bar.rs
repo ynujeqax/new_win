@@ -2,6 +2,7 @@
 //! but expose system controls only.
 mod actions;
 mod arrival;
+mod below;
 mod calendar;
 mod desktops;
 mod flyout;
@@ -29,6 +30,7 @@ use super::{
     launch,
     window::{Event, Modifiers, Screen, Window},
 };
+use actions::Wish;
 use new_win::native::tasks::{self, AppKey, Group, Surface, Target, Task};
 use std::{
     collections::HashMap,
@@ -119,6 +121,7 @@ fn run(mut win: Window, stop: Option<Receiver<()>>, writers: Writers) -> Result<
     }
     bar.follow_keys(&win);
     bar.follow_folders(&win);
+    below::listen(&win);
     win.timer(POLL, 400);
     visibility::Visibility::sync_timer(&win);
     bar.tick(&win, true);
@@ -145,6 +148,7 @@ fn run(mut win: Window, stop: Option<Receiver<()>>, writers: Writers) -> Result<
 }
 
 enum Reply {
+    Below(Option<new_win::native::wallpaper::Scene>),
     Inventory(Result<Vec<Task>>),
     Icon(Target, Option<isize>),
     Saved(std::io::Result<()>),
@@ -175,7 +179,7 @@ enum Reply {
     Opener(AppKey, incoming::Opener),
     /// Whether a program was started with the dropped files.
     Opened(bool),
-    Loads(Box<loads::Answer>),
+    Loads(loads::Answer),
 }
 
 enum Overlay {
@@ -232,8 +236,9 @@ struct Bar {
     programs: tray::Icons,
     pins: pins::Programs,
     incoming: incoming::Incoming,
-    /// When the name of the desktop was last asked, and for which window.
-    named: Option<(Instant, usize)>,
+    /// When the name of the desktop was last asked, for which window and after
+    /// how many changes.
+    named: Option<(Instant, (usize, Option<u64>))>,
     hovered: u16,
     last_launch: Option<(AppKey, Instant)>,
     /// When and where a cross of a preview was pressed.
@@ -241,6 +246,7 @@ struct Bar {
     mirrors: monitors::Mirrors,
     stop: Option<Receiver<()>>,
     visibility: visibility::Visibility,
+    below: below::Below,
     arrival: Option<arrival::Arrival>,
 }
 
@@ -344,6 +350,7 @@ impl Bar {
             mirrors: Default::default(),
             stop,
             visibility: Default::default(),
+            below: Default::default(),
             arrival: None,
         })
     }
@@ -407,6 +414,7 @@ impl Bar {
         }
         while let Ok(result) = self.jobs.inbox.try_recv() {
             match result {
+                Reply::Below(scene) => self.looked(win, scene),
                 Reply::Inventory(result) => {
                     self.loading = false;
                     if let Ok(tasks) = result
@@ -479,7 +487,7 @@ impl Bar {
                         self.command_error(win)
                     }
                 }
-                Reply::Loads(answer) => self.loads_ready(win, *answer),
+                Reply::Loads(answer) => self.loads_ready(win, answer),
                 Reply::Place(false) => self.place_missing(win),
                 Reply::Command(true) | Reply::IconSaved(true) => {}
                 Reply::IconSaved(false) => win.error(win.tr(
@@ -530,7 +538,7 @@ impl Bar {
                 win.hide(status::id(prior.role))
             }
         }
-        self.layout = layout;
+        let prior = std::mem::replace(&mut self.layout, layout).slots;
         self.buttons = groups;
         self.pins
             .icons
@@ -641,6 +649,10 @@ impl Bar {
                 self.system_button(win, slot)
             }
             win.place(id, slot.left, 0, slot.width, height);
+            // Its ground depends on the place.
+            if !prior.contains(slot) {
+                win.repaint(id);
+            }
         }
         paint::update(win, &self.layout);
         self.mark_openers();
@@ -695,7 +707,7 @@ impl Bar {
             return;
         };
         self.overlay = None;
-        win.timer(BACK, 10);
+        self.soon(win);
         if (FIRST..LAST).contains(&from) {
             return self.layout(win);
         }
@@ -710,13 +722,21 @@ impl Bar {
             self.front = front;
         }
     }
+    /// `BACK` comes once. The loop of the bar waits while a menu is open, and a
+    /// timer that goes on would wake it a hundred times a second for nothing.
+    fn soon(&self, win: &Window) {
+        unsafe extern "system" fn once(bar: HWND, _: u32, id: usize, _: u32) {
+            let _ = unsafe { KillTimer(Some(bar), id) };
+            super::window::emit(Event::Timer(id));
+        }
+        unsafe { SetTimer(Some(win.handle), BACK, 10, Some(once)) };
+    }
     /// Windows gives the foreground of a closed panel to the bar. After a press
     /// it belongs to the window that had it before.
     fn give_back(&mut self, win: &Window) {
         if self.held.is_some() {
-            return;
+            return self.soon(win);
         }
-        win.stop_timer(BACK);
         if self.overlay.is_none() && unsafe { GetForegroundWindow() } == win.handle {
             bring(self.front);
         }
@@ -802,13 +822,7 @@ impl Bar {
             );
             return;
         }
-        let key = match id {
-            CARD..=214 => id - CARD,
-            CLOSE..=224 => id - CLOSE,
-            240..=244 => id - 240,
-            _ => return,
-        };
-        let Some(&target) = popup.tasks.get(usize::from(key)) else {
+        let Some((key, target)) = popup.card(id) else {
             return;
         };
         if (CLOSE..=224).contains(&id) {
@@ -943,11 +957,16 @@ impl Bar {
         self.opening &= id == DESKTOPS;
         if same {
             if keys::start().is_some() {
-                keys::toggle_start(win, false);
+                keys::toggle_start(win);
             }
             return Ok(());
         }
-        if let Some(group) = self.group(id) {
+        let held = super::window::held;
+        if let Some(wish) = Wish::of(held(VK_CONTROL), held(VK_SHIFT))
+            && self.visible_app(id)
+        {
+            self.grant(win, id, wish);
+        } else if let Some(group) = self.group(id) {
             let first = &group.windows[0];
             // The press itself has already taken the front from the window.
             let minimize = group.windows.len() == 1 && first.active;
@@ -1003,6 +1022,7 @@ impl Screen for Bar {
                 }
                 self.visibility(win, true);
                 self.tick(win, false);
+                self.look_later(win);
             }
             Event::Attention(window) => {
                 // A question of a program flashes for its main window.
@@ -1031,6 +1051,10 @@ impl Screen for Bar {
             }
             Event::Timer(visibility::REVEAL) => self.visibility(win, false),
             Event::Timer(BACK) => self.give_back(win),
+            Event::Timer(below::LOOK) => {
+                win.stop_timer(below::LOOK);
+                self.look(win);
+            }
             Event::WithStart => {
                 self.prepare(win);
             }
@@ -1073,7 +1097,7 @@ impl Screen for Bar {
             Event::Dismiss(hwnd) if hwnd == win.handle => {
                 self.hide_panel(win);
                 if keys::start().is_some() {
-                    keys::toggle_start(win, false);
+                    keys::toggle_start(win);
                 }
             }
             Event::Scroll(hwnd, delta) if self.panel().is_some_and(|p| p.hwnd == hwnd) => {
@@ -1206,6 +1230,14 @@ impl Screen for Bar {
             {
                 self.middle = Some((id, self.target(id)));
                 win.stop_timer(preview::SHOW);
+            }
+            // As in Windows, the middle button closes the window of a preview.
+            WM_MBUTTONDOWN | WM_MBUTTONUP if id >= preview::CARD => {
+                self.middle = None;
+                let down = msg == WM_MBUTTONDOWN;
+                if let Some(n) = self.popup.as_mut().and_then(|p| p.middle(id, down)) {
+                    let _ = self.click(win, preview::CLOSE + n);
+                }
             }
             WM_MBUTTONUP => {
                 if self.middle.take() == Some((id, self.target(id))) && self.visible_app(id) {
@@ -1500,6 +1532,97 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_panel_wakes_the_bar_once_even_under_a_menu() -> Result<()> {
+        let mut win = Window::isolated(Surface::Bar)?;
+        let mut bar = Bar::build(&mut win, None, Writers::new())?;
+        win.resize_hidden(1440, 48)?;
+        bar.layout(&win);
+        // A menu passes messages on, but nobody takes the events of the bar.
+        let menu = || {
+            let (start, mut woken, mut msg) = (Instant::now(), 0, MSG::default());
+            while start.elapsed() < Duration::from_millis(200) {
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    woken += usize::from((msg.message, msg.wParam.0) == (WM_TIMER, BACK));
+                    unsafe { DispatchMessageW(&msg) };
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            woken
+        };
+        bar.jump_panel(&win, FIRST, false)?;
+        bar.hide_panel(&win);
+        assert_eq!(menu(), 1);
+        assert_eq!(menu(), 0);
+        // The button is still down, so it asks once more later.
+        bar.held = Some((FIRST, None));
+        bar.event(&win, Event::Timer(BACK))?;
+        assert_eq!(menu(), 1);
+        bar.held = None;
+        bar.event(&win, Event::Timer(BACK))?;
+        assert_eq!(menu(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_click_with_ctrl_goes_through_the_windows_of_a_program() -> Result<()> {
+        assert_eq!(Wish::of(false, false), None);
+        assert_eq!(Wish::of(false, true), Some(Wish::Another));
+        assert_eq!(Wish::of(true, true), Some(Wish::Elevated));
+        assert_eq!(Wish::of(true, false), Some(Wish::Next));
+        crate::message::tests::unseen(|| {
+            let mut win = Window::isolated(Surface::Bar)?;
+            let mut bar = Bar::build(&mut win, None, Writers::new())?;
+            let (class, style) = (
+                windows::core::w!("STATIC"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MINIMIZE,
+            );
+            let ex = WINDOW_EX_STYLE(0);
+            let mut windows = Vec::new();
+            for _ in 0..3 {
+                windows.push(unsafe {
+                    CreateWindowExW(
+                        ex, class, None, style, 0, 0, 300, 200, None, None, None, None,
+                    )
+                }?);
+            }
+            let task = |n: usize, active| Task {
+                target: Target::capture(windows[n]).unwrap(),
+                app: AppKey::Files,
+                title: "Documents".into(),
+                active,
+            };
+            let restored = || {
+                let mut msg = MSG::default();
+                windows
+                    .iter()
+                    .map(|&w| unsafe {
+                        while PeekMessageW(&mut msg, Some(w), 0, 0, PM_REMOVE).as_bool() {
+                            DispatchMessageW(&msg);
+                        }
+                        !IsIconic(w).as_bool()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // The program is behind another one, so its last window comes.
+            let list = [task(0, false), task(1, false), task(2, false)];
+            bar.inventory.update(list.to_vec());
+            bar.layout(&win);
+            bar.grant(&win, FIRST, Wish::Next);
+            assert_eq!(restored(), [true, false, false]);
+            // It is in front, so the one that was used longest ago comes.
+            let list = [task(0, true), task(1, false), task(2, false)];
+            bar.inventory.update(list.to_vec());
+            bar.layout(&win);
+            bar.grant(&win, FIRST, Wish::Next);
+            assert_eq!(restored(), [true, false, true]);
+            for window in windows {
+                unsafe { DestroyWindow(window) }?;
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn a_double_click_on_a_cross_leaves_the_next_card_alone() -> Result<()> {
         crate::message::tests::unseen(|| {
             let mut win = Window::isolated(Surface::Bar)?;
@@ -1552,9 +1675,18 @@ mod tests {
                 assert_eq!(settle(&mut bar, &mut tasks), 2);
                 assert!(bar.popup.is_some());
             }
-            // A later click and a click beside it are new ones.
+            // A later click and a click beside it are new ones. The middle
+            // button closes too, but only the card that it was pressed on.
             bar.last_cross.as_mut().unwrap().0 -= Duration::from_secs(9);
-            bar.click(&win, preview::CLOSE)?;
+            bar.pointer(&win, preview::BODY + 1, WM_MBUTTONDOWN);
+            bar.pointer(&win, preview::BODY, WM_MBUTTONUP);
+            bar.pointer(&win, preview::BODY, WM_MBUTTONDOWN);
+            bar.pointer(&win, preview::BODY + 1, WM_MOUSEMOVE);
+            bar.pointer(&win, preview::BODY, WM_MOUSEMOVE);
+            bar.pointer(&win, preview::BODY, WM_MBUTTONUP);
+            assert_eq!(settle(&mut bar, &mut tasks), 2);
+            bar.pointer(&win, preview::BODY, WM_MBUTTONDOWN);
+            bar.pointer(&win, preview::CARD, WM_MBUTTONUP);
             assert_eq!(settle(&mut bar, &mut tasks), 1);
             bar.last_cross.as_mut().unwrap().1.x -= 50;
             bar.click(&win, preview::CARD)?;

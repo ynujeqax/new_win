@@ -39,3 +39,24 @@ pub fn jpeg(orientation: Option<u16>) -> Vec<u8> {
     ]);
     bytes
 }
+
+// A moving GIF without compression: codes of 8 bits, and a new table before
+// they would need 9. A picture has its place, its colour from the table of
+// clear, red, green and blue, its time in hundredths and what happens after it.
+pub fn gif((w, h): (u8, u8), parts: &[([u8; 4], u8, u8, u8)]) -> Vec<u8> {
+    let mut bytes = b"GIF89a".to_vec();
+    bytes.extend([w, 0, h, 0, 0xf6, 0, 0]);
+    bytes.extend([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]);
+    bytes.extend([0; (128 - 4) * 3]);
+    for &([x, y, w, h], colour, time, after) in parts {
+        bytes.extend([0x21, 0xf9, 4, after << 2 | 1, time, 0, 0, 0]);
+        bytes.extend([0x2c, x, 0, y, 0, w, 0, h, 0, 0, 7]);
+        for row in vec![colour; usize::from(w) * usize::from(h)].chunks(100) {
+            bytes.extend([row.len() as u8 + 1, 128]);
+            bytes.extend(row);
+        }
+        bytes.extend([1, 129, 0]);
+    }
+    bytes.push(0x3b);
+    bytes
+}

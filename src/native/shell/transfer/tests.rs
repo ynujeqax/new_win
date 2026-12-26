@@ -448,10 +448,19 @@ fn a_link_to_a_folder_is_copied_as_a_link() {
         .output()
         .unwrap();
     assert!(made.status.success());
-    let (outcome, _, status) = p.start(&["from/set"], false).end();
+    let job = p.start(&["from/set"], false);
+    let transfer = job.transfer.clone();
+    let (outcome, _, status) = job.end();
     assert_eq!((outcome, status.count), (Outcome::Done, 3), "{status:?}");
     assert!(p.at("to/set/link").symlink_metadata().unwrap().is_symlink());
     assert_eq!(p.text("to/set/link/three.txt"), "three");
+
+    // The copy of a link leads to the same place, until somebody changes it.
+    let check = || Job::run(Arc::new(transfer.check())).end().2;
+    assert_eq!((check().files, check().count), (3, 3));
+    fs::remove_dir(p.at("to/set/link")).unwrap();
+    fs::create_dir(p.at("to/set/link")).unwrap();
+    assert_eq!((check().files, check().failed.len()), (2, 1));
 }
 
 /// Needs a folder of its own on another volume: NW_OTHER_VOLUME.
@@ -460,6 +469,9 @@ fn a_link_to_a_folder_is_copied_as_a_link() {
 fn a_move_to_another_volume_removes_a_source_only_after_its_copy() {
     let p = Place::new("volumes");
     let other = PathBuf::from(std::env::var_os("NW_OTHER_VOLUME").unwrap());
+    for folder in ["from/set/deep", "from/set"] {
+        date(&p.at(folder), 133_444_736_000_000_000);
+    }
     let busy = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
@@ -485,6 +497,11 @@ fn a_move_to_another_volume_removes_a_source_only_after_its_copy() {
     assert_eq!(outcome, Outcome::Done);
     assert!(!done.incomplete && done.steps.len() == 1);
     assert!(!p.at("from/set").exists());
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for folder in ["set/deep", "set"] {
+        let data = other.join(folder).metadata().unwrap();
+        assert_eq!(data.modified().unwrap(), old, "{folder}");
+    }
     for (name, text) in [
         ("one.txt", "one"),
         ("set/two.txt", "two"),
@@ -582,4 +599,170 @@ fn the_computer_may_sleep_again_after_a_transfer() {
     let transfer = Arc::new(Transfer::new(vec![one], p.at("to"), false));
     transfer.run().0.unwrap();
     assert!(!stay_awake(false).contains(ES_SYSTEM_REQUIRED));
+}
+
+#[test]
+fn a_copy_is_compared_with_its_original() {
+    let p = Place::new("check");
+    let _swept = Swept::new(&p.0);
+    // Longer than one part, and its end is not a whole sector.
+    let long: Vec<u8> = (0..5_000_123u32).map(|n| (n % 251) as u8).collect();
+    fs::write(p.at("from/set/long.bin"), &long).unwrap();
+    fs::write(p.at("from/set/empty.txt"), "").unwrap();
+    let copy = p.start(&["from/one.txt", "from/set"], false);
+    let transfer = copy.transfer.clone();
+    assert_eq!(copy.end().2.files, 5);
+    let check = |transfer: &Transfer| {
+        let job = Job::run(Arc::new(transfer.check()));
+        let transfer = job.transfer.clone();
+        let (outcome, undo, status) = job.end();
+        assert!(undo.is_empty() && !undo.incomplete);
+        (outcome, status, transfer)
+    };
+    let (outcome, status, checked) = check(&transfer);
+    assert_eq!((outcome, status.files, status.count), (Outcome::Done, 5, 5));
+    assert_eq!((status.bytes, status.total), (5_000_134, 5_000_134));
+
+    // The same size, and only the last byte is another one.
+    let mut other = long;
+    *other.last_mut().unwrap() ^= 1;
+    fs::write(p.at("to/set/long.bin"), other).unwrap();
+    fs::write(p.at("to/set/two.txt"), "two and more").unwrap();
+    fs::remove_file(p.at("to/one.txt")).unwrap();
+    let (outcome, status, _) = check(&checked);
+    assert_eq!((outcome, status.files), (Outcome::Partial, 2));
+    let mut failed = status.failed;
+    failed.sort_by_key(|(path, _)| path.clone());
+    let gone = Problem::Os(ERROR_FILE_NOT_FOUND.0 as i32);
+    let expected = [
+        (p.at("from/one.txt"), gone),
+        (p.at("from/set/long.bin"), Problem::Differs),
+        (p.at("from/set/two.txt"), Problem::Differs),
+    ];
+    assert_eq!(failed, expected);
+}
+
+/// Everything below a folder, with the contents of the files.
+fn everything(folder: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let (mut found, mut folders) = (std::collections::BTreeMap::new(), vec![folder.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let inside = (!path.is_dir()).then(|| fs::read(&path).unwrap());
+            if inside.is_none() {
+                folders.push(path.clone());
+            }
+            found.insert(path, inside);
+        }
+    }
+    found
+}
+
+/// NW_CHAINS asks for more of them, each with other changes.
+#[test]
+fn any_changes_are_taken_back_and_made_again_one_by_one() {
+    use super::super::operations::{Change, change, gather};
+    let count = std::env::var("NW_CHAINS").map_or(2, |n| n.parse().unwrap());
+    for chain in 1..=count {
+        let p = Place::new("chain");
+        let _swept = Swept::new(&p.0);
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(chain);
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let (mut states, mut done, mut told) = (vec![everything(&p.0)], Vec::new(), Vec::new());
+        for step in 0..8 {
+            let now = states.last().unwrap();
+            let mut folders: Vec<_> = now.iter().filter(|(_, file)| file.is_none()).collect();
+            // The items of one folder, as they are chosen in a window.
+            let (from, _) = folders[next(folders.len())];
+            let mut items: Vec<_> = now.keys().filter(|p| p.parent() == Some(from)).collect();
+            items.retain(|_| next(3) > 0);
+            folders.retain(|(to, _)| !items.iter().any(|item| to.starts_with(item)));
+            let (to, _) = folders[next(folders.len())];
+            if items.is_empty() {
+                continue;
+            }
+            let sources = || items.iter().map(|p| Source::Named(p.to_path_buf()));
+            let what = next(6);
+            told.push(format!("{what} {items:?} {to:?}"));
+            let undo = match what {
+                0..=2 => {
+                    let transfer = Transfer::new(sources().collect(), to.clone(), what > 0);
+                    let job = Job::run(Arc::new(transfer));
+                    loop {
+                        let ready = |p: &Phase| matches!(p, Phase::Ended | Phase::Asking(_));
+                        if job.until(ready).phase == Phase::Ended {
+                            break job.end().1;
+                        }
+                        job.choose(Choice::Both, true);
+                    }
+                }
+                3 => {
+                    change(
+                        &[sources().next().unwrap()],
+                        &Change::Rename(format!("{step}")),
+                    )
+                    .1
+                }
+                4 => change(&sources().collect::<Vec<_>>(), &Change::Recycle).1,
+                _ => gather(&sources().collect::<Vec<_>>(), from, "new").2,
+            };
+            assert!(!undo.incomplete, "{told:#?}");
+            if !undo.is_empty() {
+                done.push(undo);
+                states.push(everything(&p.0));
+            }
+        }
+        // Back, there and back again. Each way gives what the next one takes.
+        for way in 0..3 {
+            let mut taken = Vec::new();
+            states.reverse();
+            for (n, change) in done.iter().rev().enumerate() {
+                let (result, back) = undo(change);
+                let seen = format!("chain {chain}, way {way}, {n} from its end: {told:#?}");
+                assert_eq!(result.unwrap(), Outcome::Done, "{seen}");
+                assert!(everything(&p.0) == states[n + 1], "{seen}");
+                taken.push(back);
+            }
+            done = taken;
+        }
+    }
+}
+
+#[test]
+fn a_copied_folder_keeps_its_date_and_no_neighbour_is_copied_by_mistake() {
+    let p = Place::new("dates");
+    let date = |path: &str| p.at(path).metadata().unwrap().modified().unwrap();
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for folder in ["from/set/deep", "from/set"] {
+        super::date(&p.at(folder), 133_444_736_000_000_000);
+        assert_eq!(date(folder), old);
+    }
+    assert_eq!(p.start(&["from/set"], false).end().0, Outcome::Done);
+    assert_eq!((date("to/set"), date("to/set/deep")), (old, old));
+
+    // Windows opens the file without the dot when it is asked for the other.
+    let exact = |path: &str| PathBuf::from(format!(r"\\?\{}", p.at(path).display()));
+    fs::create_dir_all(exact("from/odd/folder.")).unwrap();
+    for name in ["folder./in", "file.", "file ", "file"] {
+        fs::write(exact(&format!("from/odd/{name}")), name).unwrap();
+    }
+    fs::create_dir(p.at("from/odd/folder")).unwrap();
+    let (outcome, _, status) = p.start(&["from/odd"], false).end();
+    assert_eq!((outcome, status.files), (Outcome::Partial, 1));
+    assert!(status.failed.iter().all(|(_, p)| *p == Problem::Name));
+    assert_eq!(status.failed.len(), 3, "{status:?}");
+    assert_eq!(p.text("to/odd/file"), "file");
+    // In one volume the folder moves as it is.
+    fs::remove_dir_all(p.at("to/odd")).unwrap();
+    assert_eq!(p.start(&["from/odd"], true).end().0, Outcome::Done);
+    assert_eq!(
+        fs::read_to_string(exact("to/odd/folder./in")).unwrap(),
+        "folder./in"
+    );
+    fs::remove_dir_all(exact("to/odd")).unwrap();
 }

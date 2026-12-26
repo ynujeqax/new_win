@@ -116,7 +116,7 @@ pub(super) fn widths(width: i32) -> Vec<i32> {
     let end = if controls::high_contrast() { 134 } else { 54 };
     // A narrow window leaves place for two facts.
     let most = (width - end - 2 * FACT).max(width * 45 / 100);
-    let name = (width / 4).clamp(346, 396).min(most);
+    let name = (width * 3 / 10).clamp(346, 440).min(most);
     let room = width - name - end;
     let shown = (room / FACT).clamp(1, FACTS as i32);
     let mut widths = vec![0; FACTS + 2];
@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(slower[1].cells[1], Cell::Text("Speed: 4800 MT/s".into()));
         // People type another space than the one that keeps a unit in its line.
         slower[1].cells[1] = Cell::Text("Обсяг: 32\u{a0}ГБ".into());
-        assert!(slower[1].found(Hardware, "32 гб", &HashMap::new()));
+        assert!(slower[1].found(Hardware, "32 гб", &Model::default()));
         for line in &lines {
             assert_eq!(line.cells.len(), Hardware.columns().0.len());
             assert!(line.cells.iter().all(|cell| cell.shown() != "—"));

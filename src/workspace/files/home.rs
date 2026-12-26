@@ -3,7 +3,7 @@
 //! a worker, to tell how much is there and what is new.
 use super::labels::Label;
 use super::*;
-use new_win::files::{Location, bookmarks::Link};
+use new_win::files::{Location, Wanted, bookmarks::Link};
 use std::{borrow::Cow, time::SystemTime};
 mod cards;
 mod folders;
@@ -67,9 +67,8 @@ impl Row {
         matches!(self.target, Target::Recent(_))
     }
 
-    /// The filter is in lowercase already.
-    fn matches(&self, filter: &str) -> bool {
-        filter.is_empty() || self.name.to_lowercase().contains(filter)
+    fn matches(&self, filter: &Wanted) -> bool {
+        filter.is_in(&self.name.to_lowercase())
     }
 
     pub(super) fn is_drive(&self) -> bool {
@@ -83,7 +82,9 @@ impl Row {
     pub(super) fn glyph(&self) -> &'static str {
         match &self.target {
             Target::Drive(_) => "\u{eda2}",
-            Target::Link(item) if item.is_directory() => "\u{e8b7}",
+            Target::Link(item) if item.is_directory() => {
+                item.standard().map_or("\u{e8b7}", |folder| folder.glyph())
+            }
             Target::Link(_) | Target::Recent(_) => "\u{e7c3}",
         }
     }
@@ -180,7 +181,7 @@ impl Files {
         } else {
             win.first_row(self.list())
         };
-        win.turn_page();
+        win.turn_softly();
         let p = self.pane_mut();
         p.top = top;
         let Some(restore) = p.location.visit_page(movement, page, p.position()) else {
@@ -287,7 +288,7 @@ impl Files {
             if only.is_some_and(|i| index != i) {
                 continue;
             }
-            let filter = p.filter.trim().to_lowercase();
+            let filter = Wanted::new(&p.filter);
             let drives = self
                 .places
                 .iter()
@@ -312,7 +313,7 @@ impl Files {
                         Target::Link(link) | Target::Recent(link) => {
                             saved::view::link_name(win, link)
                         }
-                        Target::Drive(path) => path.to_string_lossy().into_owned(),
+                        Target::Drive(path) => self.drives.title(win, path),
                     };
                     let kind = match target {
                         Target::Link(_) if page == CollectionPage::Home => {
@@ -395,7 +396,11 @@ impl Files {
             .map(|v| v.target.path().to_string_lossy())
             .unwrap_or_default();
         let name = row.map_or(pane.page_title(win), |v| v.name.as_str());
-        let kind = row.map_or(win.tr("Select a location", "Виберіть місце"), |v| v.kind);
+        let kind = match row {
+            Some(row) => row.kind,
+            None if pane.view.links.is_empty() => "",
+            None => win.tr("Select a location", "Виберіть місце"),
+        };
         for (id, text) in (INFO..TAB).zip([name, kind, path.as_ref(), "", "", ""]) {
             win.text(id, text);
         }

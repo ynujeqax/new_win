@@ -1,7 +1,7 @@
 //! A Files window that could not remove a file, because a program uses it,
 //! says so with a property. Task Manager then knows where to return to. Only
 //! that window knows the operation, and only the user repeats it there.
-use super::{Surface, each_window, foreground, own_image};
+use super::{Surface, each_window, foreground};
 use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, WPARAM},
@@ -41,7 +41,7 @@ pub fn publish(window: HWND, file: Option<&FILE_ID_INFO>) {
 /// The Files window that waits for this file.
 pub fn holder(file: &FILE_ID_INFO) -> Option<HWND> {
     let key = key(file);
-    each_window(Surface::Files.class(), &own_image()?, |window| {
+    each_window(Surface::Files.class(), |window| {
         unsafe { GetPropW(window, NAME) }.0 as isize == key
     })
 }

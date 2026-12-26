@@ -1,0 +1,145 @@
+<p align="center"><b>English</b> &nbsp; <a href="CHANGELOG.uk.md">Українська</a></p>
+
+# What is new
+
+## 2.1.0
+
+26 December 2026. Everything is compared with 2.0.0. The installer updates an installed new_win and keeps your settings.
+
+[Files](#files) &nbsp; [Quick look](#quick-look) &nbsp; [Task Manager](#task-manager) &nbsp; [Taskbar and Start](#taskbar-and-start) &nbsp; [Motion](#motion) &nbsp; [Fixed](#fixed) &nbsp; [Less work for the computer](#less-work-for-the-computer) &nbsp; [Not tested yet](#not-tested-yet)
+
+### Files
+
+| New | How to use it |
+|---|---|
+| **All commands in one window.** Type a word or the keys of a command and start it, also with the wrong keyboard layout | <kbd>F1</kbd> or <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd> |
+| **Search inside files,** also Word, Excel, PowerPoint and EPUB. It says how many files could not be read | The filter button beside the search, *Search inside files* |
+| **Search by several words and a pattern** | `report 2026 *.pdf` |
+| **Only files with copies.** All copies but one can be selected at once | The same filter button, then *Select extra copies* in the menu of the empty space |
+| **Copied text or a copied picture becomes a file** | <kbd>Ctrl</kbd> <kbd>V</kbd> in a folder |
+| **Closed tabs come back.** In a new window the tabs of the last one | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> |
+| **The address knows names, programs and `..`** | `Downloads`, `cmd`, `code .`, `C:/a/../b/` |
+| **Copy or move to the other pane** | <kbd>Ctrl</kbd> <kbd>F5</kbd>, <kbd>Ctrl</kbd> <kbd>F6</kbd> |
+| **Select what differs from the other pane** | The menu of the empty space, with two panes open |
+| **Select all but these** | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> |
+| **Move the selected files to a new folder** | The menu of several files |
+| **Redo** what was undone | <kbd>Ctrl</kbd> <kbd>Y</kbd> |
+| **Where a file was downloaded from, and its SHA-256.** The warning of Windows about it can be removed | <kbd>Alt</kbd> <kbd>Enter</kbd>, *Checksum* and *Unblock* |
+| **Every folder remembers its order and view,** together with the folders in it | Nothing to do |
+| **The column *Created*,** and sorting by it | Right-click the names of the columns |
+| **Compare a finished copy with its original,** both read from the disks themselves | *Transfers*, the button beside a finished copy |
+
+Dates also say *Yesterday*. A copied folder keeps its date, also on another disk.
+
+### Quick look
+
+Press <kbd>Space</kbd> on a file.
+
+| New | |
+|---|---|
+| **Documents** | The words of Word, Excel, PowerPoint, OpenDocument and EPUB files |
+| **Archives** | The names and sizes of what is inside. A protected or damaged archive is called so |
+| **Code with colours** | Rust, C, C#, JavaScript, Python, JSON, HTML, PowerShell and more |
+| **WebP and SVG,** also as thumbnails | A WebP photo is turned the way the camera was held. Animated GIF and WebP move |
+| **Delete and go on** | <kbd>Delete</kbd> sends the shown file to the Recycle Bin and shows the next one, <kbd>Ctrl</kbd> <kbd>Z</kbd> brings it back |
+| **Video and music** | The volume stays for the next file. The pointer hides in full screen, and the screen stays on while a video plays |
+
+### Task Manager
+
+| New | How to use it |
+|---|---|
+| **The page *Windows settings*:** 13 switches in one place. They change only your account, and the same switch puts back what was there before | The menu on the left |
+| **The list stands still** | Hold <kbd>Ctrl</kbd> |
+| **Search by several words, a command, a publisher or a port** | <kbd>Ctrl</kbd> <kbd>F</kbd>, for example `:8080` |
+| **Processes as a tree** | *Details*, *Select columns*, *Show as a tree* |
+| **Find the process of a window** | Drag the aim beside the search to the window, or press it and choose from a list |
+| **End several processes** after one question | Choose them with <kbd>Ctrl</kbd> or <kbd>Shift</kbd>, then <kbd>Delete</kbd> |
+| **Scheduled tasks that start at sign-in** | *Startup* |
+
+The 13 switches: dark apps, transparency, animation, mouse acceleration, Sticky Keys, Game Mode, background recording, file name extensions, hidden files, Explorer begins with This PC, tips and suggestions, advertising ID, personal offers.
+
+### Taskbar and Start
+
+| New | With the mouse | With the keyboard |
+|---|---|---|
+| **One more window of an app** | <kbd>Shift</kbd> and a click | <kbd>Win</kbd> <kbd>Shift</kbd> and a digit |
+| **Its last window, then the next one** | <kbd>Ctrl</kbd> and a click | <kbd>Win</kbd> <kbd>Ctrl</kbd> and a digit |
+| **The app as administrator** | <kbd>Ctrl</kbd> <kbd>Shift</kbd> and a click | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> and a digit |
+| **The menu of the app** | Right-click | <kbd>Win</kbd> <kbd>Alt</kbd> and a digit |
+| **Close a window from its preview** | The middle button | |
+
+- An app that does not respond can be ended from the menu of its button. If it has come back to life in the meantime, it is left alone.
+- Among similar apps, Start puts the one you open more often first.
+
+### Motion
+
+- Lists scroll smoothly instead of in jumps.
+- Pages, menus, panels and Start appear and change softly.
+- *Animation* on the page *Windows settings* turns all of it off, together with the animation of Windows.
+
+### Fixed
+
+| Where | What was wrong in 2.0.0 | Now |
+|---|---|---|
+| Safety | `new_win.exe` started from *Downloads* could load a library of the same name as one of Windows that lay beside it (17 names) | Libraries come only from the system folder |
+| Shutdown with an open window | The size of the window and up to 5 minutes of history were lost | Both are saved, and the tabs too |
+| Paths over 260 characters | The list did not refresh, programs had no name, <kbd>Ctrl</kbd> <kbd>Z</kbd> did not work | All of this works. The Recycle Bin does not take such paths, so Windows asks its usual question |
+| Names with a dot or a space at the end | The file beside it, without the dot, could be copied instead | You are told that the file was not copied, and the other one is left alone |
+| A damaged settings file | It was deleted | It stays beside the new one as `.damaged` |
+| Colour labels | They could disappear until a restart when reading failed once | They are read again |
+| System info | Two failures of the computer within 10 minutes had the same time | Each has its own |
+| Quick look in full screen | It did not follow a change of the monitor, and a double click paused the video | It always fills the monitor, and a double click only opens full screen |
+| Lists | A list could jump back after a click near its edge, and an empty row could appear in the middle | It stays where you scrolled to, and it is always drawn completely |
+| Start | It opened with a white frame around the search | It opens without a mark, and the first letter goes to the search |
+| Glass of the bar, Start and the panels | It showed the wallpaper even over a program | It shows what is really below |
+| A folder that does not open | General advice about the disk | The real reason |
+
+### Less work for the computer
+
+Fewer cycles mean less work for the processor, less heat and more battery.
+
+| | 2.0.0 | 2.1.0 |
+|---|---:|---:|
+| Task Manager at rest, *Performance* | 237 million cycles per second | **56 million** |
+| Task Manager at rest, *Processes* | 65 million | **29 million** |
+| Task Manager at rest, *Storage* | 109 million | **17 million** |
+| Task Manager at rest, *Network* | 110 million | **18 million** |
+| The taskbar at rest | 6.5 million | **1.3 million** |
+| Task Manager, the first 3 seconds | 4.3 billion cycles | **0.9 billion** |
+| Memory of Task Manager, *Processes* | 52 MB | **27 MB** |
+| Memory of Files, a folder with 1,000 files | 42 MB | **20 MB** |
+| Memory of Files, a folder with 200,000 files | 104 MB | **64 MB** |
+| Open a window with 1,000 files | 317 ms | **157 ms** |
+| Open a window with 50,000 files | 317 ms | **175 ms** |
+| Open a window with 200,000 files | 317 ms | **270 ms** |
+| One step of the wheel in a gallery | **188 million cycles** | 273 million |
+
+The last row got worse: a smooth movement needs more pictures than a jump. A step in a list costs the same as before (27 million), and so do sorting and going into another folder.
+
+Measured by the author on 26 December 2026, not by anyone independent: AMD Ryzen 7 9700X, 32 GB of memory, 2560 × 1440 at 240 Hz, Windows 11 LTSC 2024 (build 26100), both versions in turn on a desktop that is not shown. Times run until the picture of the window no longer changes, middle value of 6 openings. The other rows are from one run of each version. Your numbers will be different.
+
+
+### Not tested yet
+
+These things are built, but have not been checked under real conditions:
+
+- The switches of *Windows settings* were tested on a separate branch of the registry and not on the real settings of Windows. The same switch puts everything back.
+- <kbd>Win</kbd> and a digit together with <kbd>Shift</kbd>, <kbd>Ctrl</kbd> or <kbd>Alt</kbd>, and starting as administrator with the real question of Windows.
+- After a copy that took longer than 10 seconds, the button of Files should flash on the bar.
+- A second monitor with another scale, monitors with 60 Hz and graphics cards from NVIDIA.
+- High contrast and Narrator of a real Windows.
+- Disks with FAT32 and exFAT.
+- An open window at midnight, when *Today* becomes *Yesterday*.
+- A whole film in full screen, and a real shutdown with open windows. Only short videos and the messages of Windows for a shutdown were tried.
+- Glass over many different programs, and the motion of the panels beside the bar. Both were looked at on a hidden desktop.
+
+### Good to know
+
+- Glass is drawn by new_win itself. Start and the panels take the picture below them when they open, so a video under them stands still. The bar renews it every 1 to 4 seconds and when windows change.
+- Animated PNG files do not move. GIF and WebP with frames over 4 million pixels stay on the first frame.
+- The quick look shows the first 64 KB of a text, and the names in an archive as far as the first 64 KB of its list go.
+- If you go back to 2.0.0, it does not read the saved order and view of folders. Hide the column *Created* first, or 2.0.0 loses the widths of the columns too.
+
+## 2.0.0
+
+25 December 2026. The first release of the new program: [taskbar, Start, Files and Task Manager](https://github.com/ynujeqax/new_win/releases/tag/v2.0.0). It is a new program and not an update of NewWin 1.x, whose code stays in the branch [`v1`](https://github.com/ynujeqax/new_win/tree/v1).

@@ -40,7 +40,7 @@ struct Command {
 }
 
 /// The first two are the ones that a low window has room for.
-const COMMANDS: [Command; 4] = [
+const COMMANDS: [Command; 5] = [
     Command {
         id: PIC_WITH,
         glyph: "\u{e8ad}",
@@ -61,6 +61,11 @@ const COMMANDS: [Command; 4] = [
         glyph: "\u{e71b}",
         name: ("Copy path", "Копіювати шлях"),
     },
+    Command {
+        id: PIC_BIN,
+        glyph: "\u{e74d}",
+        name: ("To the Recycle Bin", "До Кошика"),
+    },
 ];
 
 pub(in crate::workspace::files) struct State {
@@ -78,6 +83,9 @@ pub(in crate::workspace::files) struct State {
     pub(super) letters: i32,
     /// The button that has just put something on the clipboard.
     copied: Option<u16>,
+    /// About the file that was on show before. The reason why there is no
+    /// content goes first.
+    pub(super) remark: Option<Caption>,
     pending: Option<Token>,
     details: bool,
     drag: Option<Drag>,
@@ -88,6 +96,7 @@ pub(in crate::workspace::files) struct State {
     /// The bars of a sound that are being read.
     pub(super) wave: Option<Token>,
     pub(super) moved: Option<Instant>,
+    pub(super) film: Option<super::film::Film>,
     pointer: Option<(i32, i32)>,
 }
 
@@ -111,6 +120,7 @@ impl State {
             current: 0,
             letters: 100,
             copied: None,
+            remark: None,
             pending: None,
             details: false,
             drag: None,
@@ -118,6 +128,7 @@ impl State {
             turning: None,
             wave: None,
             moved: None,
+            film: None,
             pointer: None,
         }
     }
@@ -158,6 +169,9 @@ fn facts(picture: &Picture) -> Facts {
         ("Alpha channel", "Альфа-канал"),
         alpha.map(Into::into),
     ));
+    if let Some(film) = &picture.film {
+        rows.push(Fact::plain(("Frames", "Кадри"), film.count.to_string()));
+    }
     Facts {
         brief: size(),
         rows,
@@ -216,6 +230,16 @@ impl Files {
         Preview::Picture(Box::new(state))
     }
 
+    /// Nothing was deleted after all.
+    pub(in crate::workspace::files) fn forget_remark(&mut self, win: &Window) {
+        if let Some(Preview::Picture(state)) = &mut self.preview
+            && let Some(remark) = state.remark.take()
+            && state.canvas.notice.get() == Some(remark)
+        {
+            state.tell(win, None);
+        }
+    }
+
     /// The card stays and says why it is empty.
     pub(super) fn refuse(&mut self, win: &Window, why: (&'static str, &'static str)) {
         if let Some(Preview::Picture(state)) = &mut self.preview {
@@ -241,19 +265,28 @@ impl Files {
         if !self.finish_preview_job(win, &token) {
             return;
         }
+        let foreign = matches!(&data, Err(e) if e.kind() == io::ErrorKind::Unsupported);
         let Some((item, picture)) = data
             .ok()
             .filter(|(item, _)| self.preview_item().as_ref() == Some(item))
         else {
-            let why = (
-                "Image unavailable. If the file changed, refresh the list with F5.",
-                "Зображення недоступне. Якщо файл змінився, оновіть список клавішею F5.",
-            );
+            let why = if foreign {
+                (
+                    "Files cannot show this picture. Open it in another program.",
+                    "Провідник не вміє показати це зображення. Відкрийте його в іншій програмі.",
+                )
+            } else {
+                (
+                    "Image unavailable. If the file changed, refresh the list with F5.",
+                    "Зображення недоступне. Якщо файл змінився, оновіть список клавішею F5.",
+                )
+            };
             return self.refuse(win, why);
         };
         let facts = facts(&picture);
         let version = (picture.bytes, picture.modified);
         self.open_card(win, item, Some(picture), facts, version, None);
+        self.begin_film(win);
     }
 
     /// `page` is the number of the first page on show and of all pages.
@@ -277,6 +310,8 @@ impl Files {
             state.canvas.program.swap(&old.canvas.program);
             state.details = old.details;
             state.letters = old.letters;
+            state.remark = old.remark;
+            state.canvas.notice.set(old.remark);
         }
         self.preview = Some(Preview::Picture(Box::new(state)));
         self.number_page(win);
@@ -557,6 +592,9 @@ impl State {
                 )
                 .into(),
             );
+        }
+        if let Some((en, uk)) = self.remark.filter(|_| self.canvas.alive()) {
+            parts.insert(1, win.tr(en, uk).into());
         }
         parts.retain(|part| !part.is_empty());
         win.draw_button(

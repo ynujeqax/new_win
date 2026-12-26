@@ -465,14 +465,12 @@ pub(super) struct Performance {
 
 fn read(
     known: Option<(Monitor, Instant)>,
+    engines: engines::Shared,
     devices: Option<Devices>,
     live: bool,
-) -> Result<Box<Sample>> {
+) -> Box<Sample> {
     let fresh = known.is_none();
-    let (mut monitor, mut at) = match known {
-        Some(known) => known,
-        None => (Monitor::open()?, Instant::now()),
-    };
+    let (mut monitor, mut at) = known.unwrap_or_else(|| (Monitor::beside(engines), Instant::now()));
     let age = at.elapsed();
     let mut taken = Vec::new();
     let mut take = |monitor: &mut Monitor| {
@@ -495,7 +493,7 @@ fn read(
         std::thread::sleep(reading::SPAN);
     }
     let at = take(&mut monitor);
-    Ok(Box::new(Sample {
+    Box::new(Sample {
         devices: devices.unwrap_or_else(|| {
             let machine = machine::read();
             Devices {
@@ -509,7 +507,7 @@ fn read(
         live,
         taken,
         monitor,
-    }))
+    })
 }
 
 pub(super) fn create(win: &mut Window) -> Result<()> {
@@ -1421,10 +1419,10 @@ impl Manager {
         }
         let known = page.monitor.take().zip(page.at);
         let known = known.filter(|(_, at)| at.elapsed() < SLEEP);
-        let devices = page.devices.clone();
+        let (engines, devices) = (self.engines.clone(), page.devices.clone());
         page.reading = self
             .jobs
-            .submit(move || Reply::Performance(read(known, devices, live)));
+            .submit(move || Reply::Performance(read(known, engines, devices, live)));
         if !page.reading && live {
             page.error = Some(
                 win.tr(
@@ -1439,40 +1437,41 @@ impl Manager {
         }
     }
 
-    pub(super) fn performance_read(&mut self, win: &Window, sample: Result<Box<Sample>>) {
+    pub(super) fn performance_read(&mut self, win: &Window, mut sample: Box<Sample>) {
         let page = &mut self.performance;
         page.reading = false;
-        let mut step = None;
-        match sample {
-            Ok(mut sample) => {
-                step = page.at.map(|at| sample.at.saturating_duration_since(at));
-                if !self.history.paused() {
-                    for one in &sample.taken {
-                        let values = Resource::ALL.map(|r| r.load(&one.reading));
-                        self.timeline.record(one.end, one.seconds, values);
-                    }
-                }
-                // Longer readings would look like an exact moment.
-                if sample.live
-                    && let Some(last) = sample.taken.pop()
-                {
-                    page.recent.push(sample.at, last.reading);
-                }
-                if scene::on() {
-                    page.recent = scene::minute(sample.at);
-                    sample.devices.pretend();
-                }
-                page.note_engines();
-                page.follow_leaders();
-                page.monitor = Some(sample.monitor);
-                page.devices = Some(sample.devices);
-                page.at = Some(sample.at);
-                page.error = None;
+        let step = page.at.map(|at| sample.at.saturating_duration_since(at));
+        if !self.history.paused() {
+            for one in &sample.taken {
+                let values = Resource::ALL.map(|r| r.load(&one.reading));
+                self.timeline.record(one.end, one.seconds, values);
             }
-            Err(error) => page.error = Some(error.message()),
         }
+        // Longer readings would look like an exact moment.
+        if sample.live
+            && let Some(last) = sample.taken.pop()
+        {
+            page.recent.push(sample.at, last.reading);
+        }
+        if scene::on() {
+            page.recent = scene::minute(sample.at);
+            sample.devices.pretend();
+        }
+        page.note_engines();
+        page.follow_leaders();
+        page.monitor = Some(sample.monitor);
+        page.devices = Some(sample.devices);
+        page.at = Some(sample.at);
+        page.error = None;
         self.save_timeline();
         self.start_glide(win, step);
+        if !sight::unseen(win) {
+            self.show_reading(win);
+        }
+    }
+
+    /// Draws the charts of the open page.
+    pub(super) fn show_reading(&mut self, win: &Window) {
         match self.sections.shown {
             Some(Section::Performance) => {
                 self.look_away();
@@ -1553,7 +1552,7 @@ impl Manager {
         self.performance.board.release();
         // It names more programs, or fewer, and begins in their exact order.
         self.side.sort();
-        self.follow_programs();
+        self.follow_programs(&self.model.programs());
         self.layout(win);
         self.render_performance(win);
     }
@@ -1895,7 +1894,7 @@ mod tests {
         m.performance.recent.push(Instant::now(), reading);
         assert!(m.performance.strip(&win).is_none());
         // The real numbers of this computer add up.
-        m.performance_read(&win, read(None, None, true));
+        m.performance_read(&win, read(None, Default::default(), None, true));
         let now = m.performance.recent.latest().unwrap().memory.unwrap();
         assert!(now.free.is_some_and(|free| free <= now.available));
         println!("{}", win.value(FIRST));
@@ -1906,7 +1905,7 @@ mod tests {
     fn a_page_that_opens_right_after_a_reading_takes_no_other_one() -> Result<()> {
         let mut win = Window::isolated(Surface::Manager)?;
         let mut m = Manager::new(&mut win)?;
-        m.performance_read(&win, read(None, None, true));
+        m.performance_read(&win, read(None, Default::default(), None, true));
         m.open_section(&win, Section::Performance);
         assert!(!m.performance.reading);
         std::thread::sleep(SHORT);
@@ -1947,7 +1946,7 @@ mod tests {
         // A pause of the app history stops this one as well.
         m.show_period(&win, None);
         m.toggle_recording();
-        m.performance_read(&win, read(None, None, true));
+        m.performance_read(&win, read(None, Default::default(), None, true));
         let line = m.timeline.line(Period::Day, 0);
         assert!((line.covered - 10.0).abs() < 0.01);
         Ok(())
@@ -1974,7 +1973,7 @@ mod tests {
         for width in [1584, 700] {
             win.resize_hidden(width, 700)?;
             m.open_section(&win, Section::Performance);
-            m.performance_read(&win, read(None, None, true));
+            m.performance_read(&win, read(None, Default::default(), None, true));
             assert!(m.performance.recent.latest().is_some());
             assert!(!win.tab_stop(TABLE));
             assert!(!win.tab_stop(ACTION) && win.tab_stop(*PERIODS.end()));

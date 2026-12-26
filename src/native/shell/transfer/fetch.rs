@@ -38,8 +38,13 @@ impl Transfer {
             written += n as u64;
             self.shared().status.bytes = base + written;
         }
-        // A phone that went away can look like the end of the file.
-        if item.size.is_some_and(|size| written < size) {
+        // A phone that went away can look like the end of the file. Without a
+        // size only the phone itself can tell.
+        let cut = match item.size {
+            Some(size) => written < size,
+            None => phone::open(&item.id).is_err(),
+        };
+        if cut {
             return Err(Halt::Failed(Problem::Changed));
         }
         if let Some(time) = item.modified {
@@ -64,6 +69,7 @@ impl Node {
             state: State::Waiting,
             to: None,
             fresh: false,
+            written: 0,
             renamed: false,
             noted: false,
             away: Some(item),

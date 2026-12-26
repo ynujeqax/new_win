@@ -141,6 +141,8 @@ impl Files {
             for (n, row) in self.visible_drives() {
                 self.draw_card(win, n, row);
             }
+        } else {
+            self.refresh_page_rows(win);
         }
     }
 

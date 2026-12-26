@@ -208,7 +208,7 @@ pub(super) fn processes() -> Sample {
     });
     Sample {
         rows: apps().flat_map(|a| members(&a, seconds)).collect(),
-        graphics: Load::from_counters(graphics, |_| true),
+        graphics: Load::from_counters(graphics),
         system: system(seconds),
         at,
     }
@@ -234,6 +234,7 @@ fn details() -> sections::Data {
                 "svchost.exe" => vec!["DCOM Server Process Launcher".into(), "Power".into()],
                 _ => Vec::new(),
             },
+            parent: None,
             process,
         }
     };
@@ -251,6 +252,7 @@ pub(super) fn transfers() -> (Vec<Transfer>, Instant) {
         cpu_ticks: p.cpu_ticks,
         bytes: p.bytes,
         paused: false,
+        session: None,
     };
     (sample.rows.into_iter().map(transfer).collect(), sample.at)
 }
@@ -278,6 +280,7 @@ fn startup() -> sections::Data {
             _ => command.split(' ').next().unwrap_or(command),
         })),
         enabled,
+        more: false,
     };
     sections::Data::Startup(entries.map(entry).into(), 0)
 }
@@ -401,6 +404,7 @@ fn connections() -> sections::Data {
     let around = Around {
         adapter: Adapter {
             id: String::new(),
+            luid: 0,
             name: "Wi-Fi".into(),
             addresses: vec![[192, 0, 2, 7].into()],
             gateways: vec![[192, 0, 2, 1].into()],

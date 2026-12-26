@@ -207,6 +207,7 @@ impl State {
                 Column::Size => 2,
                 Column::Modified => 3,
                 Column::Label => 4,
+                Column::Created => 5,
             };
             w.0.extend([
                 column,
@@ -327,6 +328,7 @@ impl State {
                 [2] => Column::Size,
                 [3] => Column::Modified,
                 [4] => Column::Label,
+                [5] => Column::Created,
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             };
             let sort = Sort {

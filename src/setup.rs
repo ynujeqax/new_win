@@ -25,7 +25,6 @@ use std::{
     rc::Rc,
     sync::mpsc::{Receiver, Sender, channel},
 };
-use surface::Surface;
 use theme::{Theme, corner, rgb, rgba, shade, sign, size};
 use windows::{
     Win32::{
@@ -199,12 +198,10 @@ fn marked(window: HWND) -> bool {
 }
 
 /// Draws a child aside, so that no half of it is ever seen.
-fn buffered(dc: HDC, size: (i32, i32), paint: impl FnOnce(HDC, RECT)) {
+fn buffered(dc: HDC, size: (i32, i32), paint: impl Fn(HDC, RECT)) {
     let whole = rect([0, 0, size.0, size.1]);
-    if let Some(mut buffer) = Surface::new(size.0, size.1) {
-        let paint = |dc| ink::together(dc, whole, || paint(dc, whole));
-        buffer.draw(dc, size, paint, |_, _| {});
-    }
+    let paint = |dc| ink::together(dc, whole, || paint(dc, whole));
+    surface::unseen(dc, size, paint);
 }
 
 impl App<'_> {

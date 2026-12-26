@@ -108,6 +108,8 @@ mod tests {
             colors: Vec::new(),
             light: Vec::new(),
             alpha: None,
+            film: None,
+            turns: 0,
             encoding: Encoding::default(),
         };
         assert_eq!(image.raster(2, 1).width, 3);

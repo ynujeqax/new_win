@@ -87,6 +87,7 @@ impl Progress {
         let verb = match (one.task, one.moving) {
             (Work::Extract, _) => win.tr("Extracting", "Розпакування"),
             (Work::Pack, _) => win.tr("Archiving", "Архівація"),
+            (Work::Check, _) => win.tr("Comparing", "Порівняння"),
             (Work::Files | Work::Phone, false) => win.tr("Copying", "Копіювання"),
             (Work::Files | Work::Phone, true) => win.tr("Moving", "Переміщення"),
         };
@@ -351,6 +352,7 @@ mod tests {
         for (task, title) in [
             (Work::Extract, "Extracting 6 items"),
             (Work::Pack, "Archiving 6 items"),
+            (Work::Check, "Comparing 6 items"),
         ] {
             let archive = Detail {
                 task,
@@ -373,7 +375,7 @@ mod tests {
         win.test_language(new_win::start::settings::Language::Ukrainian);
         let theme = crate::theme::Theme::new(96);
         let base = Progress::of([signal(1, 6_400)].into_iter()).unwrap();
-        for task in [Work::Files, Work::Extract, Work::Pack] {
+        for task in [Work::Files, Work::Extract, Work::Pack, Work::Check] {
             for (moving, asking) in [(false, true), (true, true), (true, false)] {
                 let one = Detail {
                     task,

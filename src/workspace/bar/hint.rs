@@ -36,10 +36,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let len = GetWindowTextW(hwnd, &mut raw) as usize;
                 let text = String::from_utf16_lossy(&raw[..len]);
                 if GetClientRect(hwnd, &mut r).is_ok() {
-                    let part = FileOverlay::Name(&text);
                     let dpi = crate::theme::dpi(hwnd);
                     crate::message::buffered(dc, (r.right, r.bottom), |dc| {
-                        chrome::file_overlay(dc, r, dpi, part)
+                        chrome::file_overlay(dc, r, dpi, FileOverlay::Name(&text))
                     });
                 }
                 let _ = EndPaint(hwnd, &ps);

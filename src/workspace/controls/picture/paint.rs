@@ -156,7 +156,7 @@ impl Canvas {
             self.paint_track(info, t, player, focus && !mouse);
             return;
         }
-        if self.paint_picture(info.hDC) {
+        if self.paint_picture(info.hDC) || self.paint_film(info.hDC, t) {
             return;
         }
         if !focus {
@@ -176,6 +176,33 @@ impl Canvas {
         {
             draw(info.hDC);
         }
+    }
+
+    /// Only the next picture of a film, without the card around it.
+    fn paint_film(&self, dc: HDC, t: &Theme) -> bool {
+        let area = self.image_area();
+        let mut clip = RECT::default();
+        if !self.film.get()
+            || self.notice.get().is_some()
+            || unsafe { GetClipBox(dc, &mut clip) } == RGN_ERROR
+            || !player::inside(area, clip)
+        {
+            return false;
+        }
+        let (scratch, picture) = (self.scratch.borrow(), self.picture.borrow());
+        let (Some(scratch), Some(picture)) = (scratch.as_ref(), picture.as_ref()) else {
+            return false;
+        };
+        let from = scratch.destination();
+        block(from, area, 0, if t.contrast { t.bg } else { rgb(STAGE) });
+        if !self.image(from, t, picture) {
+            return false;
+        }
+        crate::ink::settle(from);
+        crate::ink::settle(dc);
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        let (x, y) = (area.left, area.top);
+        unsafe { BitBlt(dc, x, y, w, h, Some(from), x, y, SRCCOPY) }.is_ok()
     }
 
     fn tr(&self, en: &'static str, uk: &'static str) -> &'static str {
@@ -257,27 +284,14 @@ impl Canvas {
         let layout = self.layout.get();
         let r = |x, y, w, h| layout.rect(x, y, w, h);
         let p = |v| pixels(v, layout.dpi);
-        let ground = if t.contrast { t.bg } else { rgb(STAGE) };
         if let Some(player) = self.player.get() {
             self.paint_stage(dc, t, player);
             return;
         }
         if let Some(picture) = picture {
-            let view = self.view();
-            let dest = view.image(self.zoom.get());
-            let (width, height) = (dest.right - dest.left, dest.bottom - dest.top);
-            let image = picture.raster(width as u32, height as u32);
-            if blit(dc, image, dest, view.area) {
-                let mut shown = RECT::default();
-                let _ = unsafe { IntersectRect(&mut shown, &dest, &view.area) };
-                // A page keeps its corners, as paper does.
-                if self.page.get().is_none() {
-                    let side = (shown.right - shown.left).min(shown.bottom - shown.top);
-                    round(dc, shown, p(14).min(side), ground);
-                }
-            } else {
+            if !self.image(dc, t, picture) {
                 let text = self.tr("Image unavailable", "Зображення недоступне");
-                label(dc, view.area, text, t.body, t.text, DT_CENTER);
+                label(dc, layout.viewport(), text, t.body, t.text, DT_CENTER);
             }
         } else if !self.text() {
             self.absent(dc, layout.viewport(), t);
@@ -320,6 +334,27 @@ impl Canvas {
                 label(dc, r(at, y, room, h), &text, t.note, tint, DT_LEFT);
             }
         }
+    }
+
+    fn image(&self, dc: HDC, t: &Theme, picture: &Picture) -> bool {
+        let view = self.view();
+        let dest = view.image(self.zoom.get());
+        let (width, height) = (dest.right - dest.left, dest.bottom - dest.top);
+        let image = picture.raster(width as u32, height as u32);
+        let drawn = blit(dc, image, dest, view.area);
+        // A page keeps its corners, as paper does.
+        if drawn && self.page.get().is_none() {
+            let shown = self.image_area();
+            let side = (shown.right - shown.left).min(shown.bottom - shown.top);
+            let ground = if t.contrast { t.bg } else { rgb(STAGE) };
+            round(
+                dc,
+                shown,
+                pixels(14, self.layout.get().dpi).min(side),
+                ground,
+            );
+        }
+        drawn
     }
 
     /// The reason stands where the content would be.

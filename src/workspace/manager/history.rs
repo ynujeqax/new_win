@@ -78,7 +78,7 @@ pub(super) fn unsaved(win: &Window, (error, since): (io::Error, Option<u64>)) ->
         PermissionDenied | ReadOnlyFilesystem => win
             .tr("the file cannot be written", "файл недоступний для запису")
             .into(),
-        _ => error.to_string(),
+        _ => win.why(&error),
     };
     let mut text = format!(
         "{}: {}. ",
@@ -98,7 +98,7 @@ pub(super) fn unsaved(win: &Window, (error, since): (io::Error, Option<u64>)) ->
 fn own_programs() -> io::Result<Vec<details::Transfer>> {
     let session = sessions::of_process(std::process::id());
     let mut found = details::transfers()?;
-    found.retain(|t| sessions::of_process(t.pid) == session);
+    found.retain(|t| t.session == session);
     Ok(found)
 }
 
@@ -246,9 +246,10 @@ impl Recorder {
     }
 }
 
-impl Drop for Recorder {
-    fn drop(&mut self) {
-        let Some(store) = self.store.take() else {
+impl Recorder {
+    /// Waits for the disk, because nothing comes after this.
+    pub(super) fn keep(&mut self) {
+        let Some(store) = self.store.clone() else {
             return;
         };
         if self.recording() {
@@ -260,6 +261,12 @@ impl Drop for Recorder {
             // The window is gone, there is nobody left to tell.
             let _ = store.save(data);
         }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.keep();
     }
 }
 
@@ -327,7 +334,7 @@ impl Manager {
                 self.expire_records();
             }
             // Without the old sums nothing is recorded and nothing overwritten.
-            Err(error) => self.history.error = Some(error.to_string()),
+            Err(error) => self.history.error = Some(win.why(&error)),
         }
         // The graphs have the same owner, so they wait for it too.
         self.start_timeline(win);
@@ -686,7 +693,7 @@ impl Manager {
                 "Could not clear the history.",
                 "Не вдалося очистити історію.",
             );
-            win.error(&format!("{note}\n\n{error}"));
+            win.error(&format!("{note}\n\n{}", win.why(&error)));
         }
     }
 }

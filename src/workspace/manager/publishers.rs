@@ -1,5 +1,5 @@
 //! Who signed the programs that start at sign-in. The list itself comes first,
-//! the signatures follow one by one: each check reads a whole file.
+//! the signatures follow: each check reads a whole file.
 use super::*;
 use new_win::native::signature::{Signature, Trust};
 use std::collections::HashMap;
@@ -9,11 +9,16 @@ pub(super) fn vouched(name: &str) -> bool {
     name == "Microsoft Windows Hardware Compatibility Publisher"
 }
 
+/// So many files are checked at the same time.
+const WORKERS: usize = 4;
+
 #[derive(Default)]
 pub(super) struct Publishers {
     known: HashMap<PathBuf, Signature>,
     waiting: Vec<PathBuf>,
-    checking: bool,
+    checking: Vec<PathBuf>,
+    /// An answer that the page does not show yet.
+    news: bool,
 }
 
 impl Publishers {
@@ -40,15 +45,16 @@ impl Publishers {
 
     /// A name for the list is still on its way.
     pub(super) fn wanting(&self) -> bool {
-        self.checking && self.waiting.iter().any(|p| !self.known.contains_key(p))
+        let mut open = self.waiting.iter().chain(&self.checking);
+        open.any(|p| !self.known.contains_key(p))
     }
 
-    /// A file can change, so every reading of the list checks it again. The
+    /// A file can change, so every reading of the list asks about it again. The
     /// last answer stays visible meanwhile.
     fn ask(&mut self, programs: Vec<PathBuf>) {
         self.waiting.clear();
         for program in programs {
-            if !self.waiting.contains(&program) {
+            if !self.waiting.contains(&program) && !self.checking.contains(&program) {
                 self.waiting.push(program);
             }
         }
@@ -59,41 +65,52 @@ impl Publishers {
 impl Manager {
     pub(super) fn ask_publishers(&mut self, programs: Vec<PathBuf>) {
         self.sections.publishers.ask(programs);
-        self.check_publisher();
+        self.check_publishers();
     }
 
     /// One more program. What is already known stays.
     pub(super) fn ask_publisher(&mut self, program: PathBuf) {
         let publishers = &mut self.sections.publishers;
-        if !publishers.known.contains_key(&program) && !publishers.waiting.contains(&program) {
+        if !publishers.known.contains_key(&program)
+            && !publishers.waiting.contains(&program)
+            && !publishers.checking.contains(&program)
+        {
             publishers.waiting.push(program);
-            self.check_publisher();
+            self.check_publishers();
         }
     }
 
-    fn check_publisher(&mut self) {
+    fn check_publishers(&mut self) {
         let publishers = &mut self.sections.publishers;
-        if publishers.checking {
-            return;
+        while publishers.checking.len() < WORKERS
+            && let Some(program) = publishers.waiting.pop()
+        {
+            let path = program.clone();
+            let check = move || {
+                let found = scene::signature(&path);
+                Reply::Publisher(path, found)
+            };
+            if !self.jobs.submit(check) {
+                return;
+            }
+            publishers.checking.push(program);
         }
-        let Some(program) = publishers.waiting.pop() else {
-            return;
-        };
-        publishers.checking = self.jobs.submit(move || {
-            let found = scene::signature(&program);
-            Reply::Publisher(program, found)
-        });
     }
 
-    pub(super) fn publisher_known(&mut self, win: &Window, program: PathBuf, found: Signature) {
+    pub(super) fn publisher_known(&mut self, program: PathBuf, found: Signature) {
         let publishers = &mut self.sections.publishers;
-        publishers.checking = false;
+        publishers.checking.retain(|p| *p != program);
         let before = publishers.known.insert(program, found.clone());
-        if before != Some(found) {
+        publishers.news |= before != Some(found);
+        self.check_publishers();
+    }
+
+    /// Several answers come together, so they are shown together.
+    pub(super) fn show_publishers(&mut self, win: &Window) {
+        if std::mem::take(&mut self.sections.publishers.news) {
             self.show_launch(win);
             self.user_detail(win);
         }
-        self.check_publisher();
     }
 }
 

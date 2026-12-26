@@ -6,7 +6,11 @@ use crate::workspace::{
     controls::Button,
 };
 use new_win::files::bookmarks::{Collection, Link};
-use std::{collections::HashMap, sync::Weak, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Weak,
+    time::Duration,
+};
 use windows::Win32::{
     Foundation::POINT,
     Graphics::Gdi::ScreenToClient,
@@ -142,10 +146,10 @@ fn names(listing: &Listing) -> impl Iterator<Item = &std::ffi::OsStr> {
         descending: false,
     };
     listing
-        .view("", false, sort)
+        .filtered_view("", KindFilter::Folders, false, sort, |_| None)
         .into_iter()
         .map(|i| &listing.entries[i])
-        .filter(|entry| entry.folder && !entry.link)
+        .filter(|entry| !entry.link)
         .map(|entry| entry.name.as_os_str())
 }
 
@@ -281,14 +285,15 @@ impl Files {
                 continue;
             }
             branch.seen = Arc::downgrade(listing);
+            let leaves: HashSet<_> = old
+                .iter()
+                .filter(|child| child.leaf)
+                .filter_map(|child| child.path.file_name())
+                .collect();
             let children = names(listing)
-                .map(|name| {
-                    let path = path.join(name);
-                    let known = old.iter().find(|child| child.path == path);
-                    Child {
-                        leaf: known.is_some_and(|child| child.leaf),
-                        path,
-                    }
+                .map(|name| Child {
+                    path: path.join(name),
+                    leaf: leaves.contains(name),
                 })
                 .collect();
             *old = children;
@@ -373,6 +378,7 @@ impl Files {
     fn toggle_group(&mut self, win: &Window, group: Group) {
         let closed = &mut self.sidebar.closed[group as usize];
         *closed = !*closed;
+        win.turn_softly();
         self.layout(win);
     }
 

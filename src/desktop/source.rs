@@ -44,6 +44,18 @@ impl Ui {
         }
     }
 
+    /// Whether this reply can change the picture. What it says about programs
+    /// that are not selected is only kept.
+    pub(super) fn shows(&self, reply: &Reply) -> bool {
+        let Reply::Sources(found) = reply else {
+            return true;
+        };
+        let Some(Slot::App { app, .. }) = self.menu.selected() else {
+            return false;
+        };
+        found.iter().any(|(id, _)| *id == app.id)
+    }
+
     /// The commands of the selected program beside the list. Until Windows has
     /// answered there are none, so that they do not change places.
     pub(super) fn place_source(&self, frame: &mut Frame) {
@@ -108,12 +120,18 @@ impl Ui {
 
     fn launch_elevated(&mut self, app: App) {
         let owner = self.window.handle.0 as usize;
+        let store = self.store.clone();
         self.submit_launch(move || match shell::launch_elevated(owner, &app) {
             Err(error) if new_win::native::run::refused(&error) => Reply::Declined,
-            result => Reply::Launched {
-                accepted: result.is_ok(),
-                history_failed: false,
-            },
+            result => {
+                if let (Ok(()), Some(store)) = (&result, store) {
+                    let _ = often::record(&store.0, &app);
+                }
+                Reply::Launched {
+                    accepted: result.is_ok(),
+                    history_failed: false,
+                }
+            }
         });
         self.window.hold(self.launching);
     }
@@ -184,6 +202,26 @@ mod tests {
             assert_eq!(actions(&ui), expected, "{file:?}");
         }
         assert!(!ui.launching);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_file_of_the_selected_program_changes_the_picture() -> Result<()> {
+        let mut ui = Ui::new()?;
+        let apps = ["warp", "warp two"].map(|id| App {
+            id: id.into(),
+            name: id.into(),
+        });
+        ui.menu.replace_catalog(Index::new(apps.into()));
+        let reply =
+            |ids: &[&str]| Reply::Sources(ids.iter().map(|&id| (id.into(), None)).collect());
+        assert!(!ui.shows(&reply(&["warp"])));
+        ui.icon_request = true;
+        ui.window.set_query("warp")?;
+        ui.drain()?;
+        assert!(ui.shows(&reply(&["warp two", "warp"])));
+        assert!(!ui.shows(&reply(&["warp two"])));
+        assert!(ui.shows(&Reply::Icons(0, Vec::new())));
         Ok(())
     }
 

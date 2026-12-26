@@ -344,7 +344,7 @@ fn home_and_favorites_keep_distinct_filters_and_tab_local_rows_after_transfer() 
     f.tabs[1] = Tab::restore(restored, "Folder");
     f.show_tab(&win);
     assert_eq!(f.tab().panes[0].view.value(0, 0), "Проєкт-2");
-    assert_eq!(f.tab().panes[1].view.value(0, 0), r"Q:\");
+    assert_eq!(f.tab().panes[1].view.value(0, 0), "Drive (Q:)");
     win.test_language(Language::Ukrainian);
     f.activate_pane(&win, 0);
     f.event(&win, Event::Preferences)?;

@@ -118,6 +118,7 @@ struct Saved {
     sources: Vec<(Mark, PathBuf)>,
     known: Known,
     shown: bool,
+    emptied: HashSet<PathBuf>,
 }
 
 const TASKS: [(Task, &str); 4] = [
@@ -150,6 +151,7 @@ impl Saved {
             sources: paths.collect::<Option<_>>()?,
             known: Known::new(),
             shown: false,
+            emptied: HashSet::new(),
         };
         // Only what is on a phone has no real path.
         let real = |(_, path): &(Mark, PathBuf)| path.is_absolute();
@@ -159,6 +161,9 @@ impl Saved {
         for text in &texts[start + 1..] {
             match text.split('\t').collect::<Vec<_>>()[..] {
                 ["shown"] => saved.shown = true,
+                ["emptied", folder] => {
+                    saved.emptied.insert(folder.into());
+                }
                 [how, from, to] => {
                     let to = (PathBuf::from(to), how == "new");
                     saved.known.insert(from.into(), to);
@@ -206,6 +211,7 @@ impl Transfer {
         plan.awaited = saved.sources;
         plan.known = saved.known;
         plan.shown = saved.shown;
+        plan.emptied = saved.emptied;
         plan.record = Some(record);
         // What was done before is not in the hands of this one.
         plan.incomplete = true;
@@ -370,34 +376,6 @@ impl Transfer {
         }
         Ok(())
     }
-
-    /// The size and the date of a copy can be on the disk without its contents.
-    pub(super) fn same_contents(&self, from: &Path, to: &Path) -> Result<bool, Halt> {
-        let base = self.shared().status.bytes;
-        let (mut from, mut to) = (File::open(from)?, File::open(to)?);
-        let (mut one, mut two) = (vec![0; 1024 * 1024], vec![0; 1024 * 1024]);
-        let mut done = 0;
-        let same = loop {
-            self.gate().map_err(|_| Halt::Stopped)?;
-            let size = from.read(&mut one)?;
-            if size == 0 {
-                break to.read(&mut two)? == 0;
-            }
-            match to.read_exact(&mut two[..size]) {
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break false,
-                result => result?,
-            }
-            if one[..size] != two[..size] {
-                break false;
-            }
-            done += size as u64;
-            self.shared().status.bytes = base + done;
-        };
-        if !same {
-            self.shared().status.bytes = base;
-        }
-        Ok(same)
-    }
 }
 
 impl Plan {
@@ -423,8 +401,18 @@ impl Plan {
         }
     }
 
+    /// When it is gone after this, it was removed and not lost.
+    pub(super) fn emptied(&mut self, folder: &Path) {
+        if let Some(record) = &mut self.record
+            && let Some(folder) = folder.to_str()
+        {
+            let _ = record.add(&format!("emptied\t{folder}"));
+        }
+    }
+
     /// A moved file keeps its number on one disk, and its size and time on
-    /// another. FAT32 counts time in steps of two seconds.
+    /// another. FAT32 counts time in steps of two seconds. A folder whose
+    /// contents went into another one keeps nothing.
     fn arrived(&self, source: &Path, home: &Mark) -> Option<Metadata> {
         let usual = || self.folder.join(source.file_name().unwrap_or_default());
         let known = self.known.get(source).map(|(to, _)| to.clone());
@@ -433,7 +421,8 @@ impl Plan {
         let copied = data.is_file()
             && now.size == home.size
             && now.written.abs_diff(home.written) <= 20_000_000;
-        (now.same(home) || copied).then_some(data)
+        let emptied = self.emptied.contains(source) && data.is_dir();
+        (now.same(home) || copied || emptied).then_some(data)
     }
 }
 

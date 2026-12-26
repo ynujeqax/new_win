@@ -59,6 +59,6 @@ impl Files {
                 "Windows не змогла відкрити вікно «Поділитися».",
             ),
         };
-        win.error(&format!("{text}\n\n{}", crate::message::reason(&error)));
+        win.error(&format!("{text}\n\n{}", win.why(error)));
     }
 }

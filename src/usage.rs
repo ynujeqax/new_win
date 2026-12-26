@@ -8,6 +8,7 @@ use std::{
     io,
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -47,8 +48,9 @@ impl Totals {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct History {
     pub paused: bool,
-    /// Hours since 1970 and the path of the program.
-    hours: BTreeMap<(u64, PathBuf), Totals>,
+    /// Hours since 1970 and the path of the program. A month has thousands of
+    /// rows with a few paths, so all rows and copies of the history share them.
+    hours: BTreeMap<(u64, Arc<Path>), Totals>,
     /// The last place of every program that moves with its version: the hour,
     /// the version and the path, by the path without the version.
     places: HashMap<String, (u64, Vec<u64>, PathBuf)>,
@@ -116,10 +118,15 @@ impl History {
         if self.paused || more == Totals::default() {
             return;
         }
-        self.hours
-            .entry((hour, program.to_owned()))
-            .or_default()
-            .add(more);
+        let mut key = (hour, Arc::from(program));
+        if !self.hours.contains_key(&key) {
+            // Mostly it was in use an hour ago as well.
+            let known = self.hours.keys().rev().find(|(_, path)| *path == key.1);
+            if let Some((_, path)) = known {
+                key.1 = path.clone();
+            }
+        }
+        self.hours.entry(key).or_default().add(more);
         self.place(hour, program.as_os_str());
     }
 
@@ -168,7 +175,7 @@ impl History {
         // A month has tens of thousands of rows, and to compare paths part by
         // part takes ten times as long as this.
         let mut sums: HashMap<&OsStr, Totals> = HashMap::new();
-        let edge = |hour| (hour, PathBuf::new());
+        let edge = |hour| (hour, Arc::from(Path::new("")));
         let rows = self.hours.range(edge(hours.start)..edge(hours.end));
         for ((_, program), totals) in rows {
             sums.entry(program.as_os_str()).or_default().add(*totals);
@@ -229,6 +236,7 @@ fn decode(bytes: &[u8]) -> io::Result<History> {
             paused,
             ..Default::default()
         };
+        let mut paths: HashMap<&str, Arc<Path>> = HashMap::new();
         for line in lines {
             let mut parts = line.splitn(6, '\t');
             let mut number = || parts.next()?.parse::<u64>().ok();
@@ -239,8 +247,10 @@ fn decode(bytes: &[u8]) -> io::Result<History> {
                 read: number()?,
                 written: number()?,
             };
-            let program = PathBuf::from(parts.next()?);
-            if !program.is_absolute() || data.hours.insert((hour, program), totals).is_some() {
+            let text = parts.next()?;
+            let program = paths.entry(text).or_insert_with(|| Path::new(text).into());
+            let key = (hour, program.clone());
+            if !program.is_absolute() || data.hours.insert(key, totals).is_some() {
                 return None;
             }
         }
@@ -439,6 +449,7 @@ mod tests {
             cpu_ticks: Some(ticks),
             bytes: Some([0, written]),
             paused: false,
+            session: None,
         };
         let mut tracker = Tracker::default();
         assert!(

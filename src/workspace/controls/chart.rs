@@ -62,6 +62,18 @@ pub struct Tip {
     pub note: Option<&'static str>,
 }
 
+/// Whether the curve lies `h` pixels high as a line from one edge to the other,
+/// also when it is so late. A tenth of a pixel cannot be seen.
+fn level(plot: &Plot, h: i32, late: f32) -> bool {
+    let [run] = &plot.runs[..] else {
+        return false;
+    };
+    let ends = run.first().zip(run.last());
+    let highs = || run.iter().map(|p| p.1.clamp(0.0, 1.0));
+    let far = highs().fold(0.0, f32::max) - highs().fold(1.0, f32::min);
+    ends.is_some_and(|(a, b)| a.0 <= -late && b.0 >= 1.0) && far * (h as f32) < 0.1
+}
+
 /// The height of a curve at a place of the time axis, unless there is a gap.
 pub fn height_at(runs: &Runs, at: f32) -> Option<f32> {
     const NEAR: f32 = 1e-5;
@@ -69,18 +81,26 @@ pub fn height_at(runs: &Runs, at: f32) -> Option<f32> {
         let ends = run.first().zip(run.last());
         ends.is_some_and(|(a, b)| (a.0 - NEAR..=b.0 + NEAR).contains(&at))
     })?;
-    ink::height(run, at)
+    // It depends on the two points around the place and on their neighbours.
+    let next = run.partition_point(|p| p.0 < at);
+    ink::height(&run[next.saturating_sub(2)..run.len().min(next + 2)], at)
 }
 
 /// The last `long` parts of the axis before `now`, with a point in every half of
-/// a pixel. The other run is out of sight and keeps the colours of the fill.
-fn end_of(runs: &Runs, now: f32, (long, half): (f32, f32)) -> Runs {
+/// a pixel.
+fn end_of(runs: &Runs, now: f32, (long, half): (f32, f32)) -> Vec<(f32, f32)> {
     let points = (0..=(long / half).ceil() as i32).map(|n| now - n as f32 * half);
     let points = points.map_while(|at| Some((at, height_at(runs, at)?)));
     let mut last: Vec<_> = points.collect();
     last.reverse();
+    last
+}
+
+/// A run out of sight, as high as the highest point. It gives the end of a curve
+/// the colours of the whole fill.
+fn high_of(runs: &Runs) -> Vec<(f32, f32)> {
     let high = runs.iter().flatten().map(|p| p.1).fold(0.0, f32::max);
-    vec![vec![(-1.0, high), (-0.99, high)], last]
+    vec![(-1.0, high), (-0.99, high)]
 }
 
 /// A whole that is drawn as one strip of parts.
@@ -160,24 +180,91 @@ pub struct Chart {
     pub look: Look,
 }
 
+/// Something that stands around the curves.
+#[derive(PartialEq)]
+struct Word(RECT, Shape);
+
+#[derive(PartialEq)]
+enum Shape {
+    /// The diameter of its corners, the fill and the edge.
+    Frame(i32, COLORREF, COLORREF),
+    Text(String, HFONT, COLORREF, DRAW_TEXT_FORMAT),
+    Mark(String, (HFONT, i32), COLORREF, DRAW_TEXT_FORMAT),
+    /// The diameter of its corners and its width.
+    Ring(i32, i32, COLORREF),
+}
+
+impl Word {
+    fn draw(&self, dc: HDC) {
+        let r = self.0;
+        match &self.1 {
+            Shape::Frame(diameter, fill, edge) => ink::framed(dc, r, *diameter, *fill, *edge),
+            Shape::Text(text, font, color, align) => label(dc, r, text, *font, *color, *align),
+            Shape::Mark(glyph, look, color, align) => {
+                ink::mark(dc, r, glyph, *look, *color, *align)
+            }
+            Shape::Ring(diameter, width, color) => ink::ring(dc, r, *diameter, *width, *color),
+        }
+    }
+}
+
+fn meet(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+fn both(a: RECT, b: RECT) -> RECT {
+    RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+
+/// Where the words are other ones than before. No two of these places meet.
+fn differ(before: &[Word], now: &[Word]) -> Vec<RECT> {
+    let gone = before.iter().filter(|word| !now.contains(word));
+    let new = now.iter().filter(|word| !before.contains(word));
+    let mut places: Vec<RECT> = Vec::new();
+    for Word(r, _) in gone.chain(new) {
+        let mut place = *r;
+        while let Some(n) = places.iter().position(|other| meet(other, &place)) {
+            place = both(place, places.swap_remove(n));
+        }
+        places.push(place);
+    }
+    places
+}
+
 /// The parts of a chart that stay the same while its curves move.
 pub struct Still {
-    /// Where the picture of the whole chart is put together.
-    stage: Surface,
+    /// What it was drawn for.
     look: [i64; 7],
-    /// Everything but the curves.
-    back: Surface,
+    /// A new reading has other curves and takes only the picture. Most of the
+    /// words are the same.
+    old: bool,
+    words: Vec<Word>,
+    /// Everything but the curves, and the curves below it.
+    picture: Surface,
     beds: Vec<Bed>,
     places: Vec<Place>,
 }
 
 /// A curve with its scale. It is wider than its place, so that another part of
-/// it is shown every time.
+/// it is shown every time. Right of it are its ends for every place that it has
+/// on its way.
 struct Bed {
+    /// Which of the places it is for.
+    place: usize,
     area: RECT,
     /// So many pixels of it are left of the time axis.
     before: i32,
-    whole: Surface,
+    /// So many rows above the curves stay as they are.
+    quiet: i32,
+    /// The curves are straight lines, which look the same all the way.
+    level: bool,
+    /// Where it begins in the picture.
+    top: i32,
 }
 
 /// The place of one plot and of its curve, if there is room for one.
@@ -252,6 +339,18 @@ fn columns(count: usize, w: i32, h: i32) -> usize {
     columns
 }
 
+/// So wide is the end of a curve that is drawn for every place on its way. The
+/// next one is so far that the lines do not touch.
+const END: i32 = 3;
+const NEXT: i32 = END + 4;
+/// The dot at the end with its ring.
+const DOT: i32 = 8;
+
+type Stamp = ((COLORREF, COLORREF, i32), Rc<Surface>);
+thread_local! {
+    static STAMPS: RefCell<Vec<Stamp>> = const { RefCell::new(Vec::new()) };
+}
+
 type Curve<'a> = (&'a Plot, COLORREF);
 
 struct Pen<'a> {
@@ -262,6 +361,8 @@ struct Pen<'a> {
     /// The width of the longest name of a scale, so that the curves of one page
     /// begin at one line.
     scale: i32,
+    /// Takes the words that are to be drawn later.
+    words: Option<&'a RefCell<Vec<Word>>>,
 }
 
 /// The nearest pixel to so many parts of a length.
@@ -272,6 +373,37 @@ fn part_of(length: i32, part: i32, all: i32) -> i32 {
 impl Pen<'_> {
     fn px(&self, v: i32) -> i32 {
         pixels(v, self.dpi)
+    }
+
+    fn put(&self, r: RECT, shape: Shape) {
+        let word = Word(r, shape);
+        match self.words {
+            Some(words) => words.borrow_mut().push(word),
+            None => word.draw(self.dc),
+        }
+    }
+
+    fn label(&self, r: RECT, text: &str, font: HFONT, color: COLORREF, align: DRAW_TEXT_FORMAT) {
+        self.put(r, Shape::Text(text.into(), font, color, align));
+    }
+
+    fn mark(
+        &self,
+        r: RECT,
+        glyph: &str,
+        look: (HFONT, i32),
+        color: COLORREF,
+        align: DRAW_TEXT_FORMAT,
+    ) {
+        self.put(r, Shape::Mark(glyph.into(), look, color, align));
+    }
+
+    fn framed(&self, r: RECT, diameter: i32, fill: COLORREF, edge: COLORREF) {
+        self.put(r, Shape::Frame(diameter, fill, edge));
+    }
+
+    fn block(&self, r: RECT, diameter: i32, color: COLORREF) {
+        self.framed(r, diameter, color, color);
     }
 
     fn muted(&self) -> COLORREF {
@@ -315,13 +447,42 @@ impl Pen<'_> {
     }
 
     /// A dot on a curve with the ring that parts it from the line.
-    fn dot(&self, x: i32, y: i32) {
-        let ring = if self.t.contrast {
+    fn ring(&self) -> COLORREF {
+        if self.t.contrast {
             self.t.bg
         } else {
             rgb(0x191919)
+        }
+    }
+
+    /// The same dot without Direct2D, from a picture that stays.
+    fn stamp(&self, x: i32, y: i32) {
+        let half = self.px(DOT) / 2;
+        let look = (self.color, self.ring(), half);
+        let known = STAMPS.with_borrow(|all| {
+            let found = all.iter().find(|(l, _)| *l == look);
+            found.map(|(_, stamp)| stamp.clone())
+        });
+        let stamp = known.or_else(|| {
+            let paint = |dc| Pen { dc, ..*self }.dot(half, half);
+            let stamp = Rc::new(Surface::lifted((2 * half, 2 * half), paint)?);
+            STAMPS.with_borrow_mut(|all| all.push((look, stamp.clone())));
+            Some(stamp)
+        });
+        let area = RECT {
+            left: x - half,
+            top: y - half,
+            right: x + half,
+            bottom: y + half,
         };
-        for (size, color) in [(8, ring), (4, self.color)] {
+        if !stamp.is_some_and(|stamp| stamp.blend_fit(self.dc, area)) {
+            self.dot(x, y);
+        }
+    }
+
+    fn dot(&self, x: i32, y: i32) {
+        let ring = self.ring();
+        for (size, color) in [(DOT, ring), (4, self.color)] {
             let half = self.px(size) / 2;
             let dot = RECT {
                 left: x - half,
@@ -329,7 +490,7 @@ impl Pen<'_> {
                 right: x + half,
                 bottom: y + half,
             };
-            block(self.dc, dot, 2 * half, color);
+            self.block(dot, 2 * half, color);
         }
     }
 
@@ -373,7 +534,7 @@ impl Pen<'_> {
     fn title(&self, r: RECT, plot: &Plot, chart: &Chart, look: Look, hot: bool) {
         let (t, px) = (self.t, |v| self.px(v));
         let (fill, edge) = (t.fill(shade::CARD), t.edge(shade::CARD_EDGE));
-        ink::framed(self.dc, r, px(corner::CARD), fill, edge);
+        self.framed(r, px(corner::CARD), fill, edge);
         let edge = px(size::INNER);
         let top = r.top + self.pad(r);
         let line = |n: i32| RECT {
@@ -390,12 +551,12 @@ impl Pen<'_> {
         let width = |font, text: &str| ink::measure(font, text).map_or(0, |(w, _)| w + 2);
         let roomy = r.right - r.left >= px(NARROW);
         let mut first = line(0);
-        label(self.dc, first, &plot.value, t.figure, t.text, DT_RIGHT);
+        self.label(first, &plot.value, t.figure, t.text, DT_RIGHT);
         first.right -= width(t.figure, &plot.value) + px(12);
         if let Look::Block(icon) = look {
             let mark = icon.encode_utf8(&mut [0; 4]).to_owned();
             let look = (t.symbol, px(16));
-            ink::mark(self.dc, first, &mark, look, self.color, DT_LEFT);
+            self.mark(first, &mark, look, self.color, DT_LEFT);
             first.left += px(26);
         }
         let name = width(t.heading, &plot.name);
@@ -409,11 +570,11 @@ impl Pen<'_> {
                     right: first.right + px(12 - 8),
                     ..first
                 };
-                label(self.dc, place, now, t.note, t.faint, DT_RIGHT);
+                self.label(place, now, t.note, t.faint, DT_RIGHT);
                 first.right -= wide;
             }
         }
-        label(self.dc, first, &plot.name, t.heading, t.text, DT_LEFT);
+        self.label(first, &plot.name, t.heading, t.text, DT_LEFT);
         first.left += name + px(3);
         let opens = matches!(look, Look::Block(_));
         // This answers the mouse where a click opens the resource.
@@ -424,7 +585,7 @@ impl Pen<'_> {
                 right: first.left + px(14),
                 ..first
             };
-            ink::mark(self.dc, place, "\u{e76c}", look, sign, DT_LEFT);
+            self.mark(place, "\u{e76c}", look, sign, DT_LEFT);
             first.left += px(14);
         }
         first.left += px(size::GAP);
@@ -441,7 +602,7 @@ impl Pen<'_> {
                 if n > 0 && place.left + wide > place.right {
                     break;
                 }
-                label(self.dc, place, text, font, color, DT_LEFT);
+                self.label(place, text, font, color, DT_LEFT);
                 place.left += wide + gap;
             }
         };
@@ -466,7 +627,7 @@ impl Pen<'_> {
                 let starts = starts.iter().filter(|_| lines > 2);
                 for (part, (text, font, color)) in starts.zip(facts) {
                     place.left = place.left.max(start + wide * part / 100);
-                    label(self.dc, place, text, font, color, DT_LEFT);
+                    self.label(place, text, font, color, DT_LEFT);
                     place.left += width(font, text) + px(8);
                 }
             }
@@ -528,7 +689,7 @@ impl Pen<'_> {
                 bottom: r.top + y + 1,
                 ..r
             };
-            block(self.dc, rule, 0, color);
+            self.block(rule, 0, color);
         }
         let axis = RECT {
             left: r.left + start,
@@ -546,16 +707,44 @@ impl Pen<'_> {
             let end = now.map(|now| {
                 let half = 0.5 / (length - 1).max(1) as f32;
                 let long = 2.0 * half * (r.right - r.left + self.px(2)) as f32;
-                end_of(&plot.runs, now, (long, half))
+                vec![high_of(&plot.runs), end_of(&plot.runs, now, (long, half))]
             });
             let runs = end.as_ref().unwrap_or(&plot.runs);
             ink::plot(self.dc, r, (start, length), runs, *color, width);
         }
     }
 
-    /// What stays in its place over a moving curve: the lines of the time and
-    /// the dot where a curve has reached the present.
-    fn over(&self, area: RECT, curves: &[Curve], place: &Place, (marks, late): (usize, f32)) {
+    /// The ends of the curves for so many places on their way, side by side in
+    /// `r`. As one shape they cost Direct2D little more than a single one. False
+    /// when a curve has a gap there.
+    fn ends(&self, r: RECT, length: i32, count: i32, curves: &[Curve], place: &Place) -> bool {
+        let last = (length - 1).max(1) as f32;
+        let ways = || (0..count).map(|behind| (behind, 1.0 - behind as f32 / last));
+        let known = |(plot, _): &Curve| ways().all(|(_, now)| height_at(&plot.runs, now).is_some());
+        if !curves.iter().all(known) {
+            return false;
+        }
+        self.bed(r, (0, 0), &[], place, None);
+        let (wide, next) = (self.px(END), self.px(NEXT));
+        let across = r.right - r.left;
+        let long = (wide + self.px(1)) as f32 / last;
+        let width = self.px(15) as f32 / 10.0;
+        for (plot, color) in curves {
+            let ends = ways().map(|(behind, now)| {
+                // Each one stops in the last column of its place.
+                let edge = (behind * next + wide - 1) as f32;
+                let end = end_of(&plot.runs, now, (long, 0.5 / last));
+                let place = |(at, high)| ((edge + (at - now) * last) / (across - 1) as f32, high);
+                end.into_iter().map(place).collect()
+            });
+            let runs: Runs = [high_of(&plot.runs)].into_iter().chain(ends).collect();
+            ink::plot(self.dc, r, (0, across), &runs, *color, width);
+        }
+        true
+    }
+
+    /// The lines of the time, which stay in their places over a moving curve.
+    fn rules(&self, area: RECT, place: &Place, marks: usize) -> (Vec<RECT>, COLORREF) {
         let length = area.right - area.left;
         let count = marks as i32 + 1;
         let wide = place.cell.right - place.cell.left >= self.px(LONG);
@@ -566,23 +755,30 @@ impl Pen<'_> {
             Some(_) if wide => ((1..count).map(at).collect(), self.rule(shade::HOVER)),
             Some(_) => (Vec::new(), self.veil(0)),
         };
-        for x in lines {
-            let rule = RECT {
-                left: area.left + x,
-                right: area.left + x + 1,
-                ..area
-            };
-            block(self.dc, rule, 0, color);
-        }
-        for &(plot, color) in curves.iter().filter(|_| place.look.is_some()) {
-            let last = plot.runs.last().and_then(|run| run.last());
-            if last.is_some_and(|p| p.0 > 0.99)
-                && let Some(height) = height_at(&plot.runs, 1.0 - late)
-            {
-                let (x, y) = self.point(area, 1.0, height);
-                Pen { color, ..*self }.dot(x, y);
-            }
-        }
+        let rule = |x| RECT {
+            left: area.left + x,
+            right: area.left + x + 1,
+            ..area
+        };
+        (lines.into_iter().map(rule).collect(), color)
+    }
+
+    /// The dots where the curves have reached the present.
+    fn dots(
+        &self,
+        area: RECT,
+        curves: &[Curve],
+        place: &Place,
+        now: f32,
+    ) -> Vec<(i32, i32, COLORREF)> {
+        let shown = curves.iter().filter(|_| place.look.is_some());
+        let dots = shown.filter_map(|&(plot, color)| {
+            let last = plot.runs.last()?.last()?;
+            let height = height_at(&plot.runs, now).filter(|_| last.0 > 0.99)?;
+            let (x, y) = self.point(area, 1.0, height);
+            Some((x, y, color))
+        });
+        dots.collect()
     }
 
     /// The names of the scale and of the time beside the curve of a card. A
@@ -607,7 +803,7 @@ impl Pen<'_> {
                 top: y - px(9),
                 bottom: y + px(9),
             };
-            label(self.dc, name, text, self.t.tiny, self.t.faint, DT_RIGHT);
+            self.label(name, text, self.t.tiny, self.t.faint, DT_RIGHT);
         }
         if !self.low(r) {
             self.times(area, ends, marks, 6);
@@ -666,7 +862,7 @@ impl Pen<'_> {
             right: x + 1,
             ..area
         };
-        block(self.dc, line, 0, tint(0xc7c7c7, 153));
+        self.block(line, 0, tint(0xc7c7c7, 153));
         for &(plot, color) in curves {
             if let Some(height) = height_at(&plot.runs, hint.at) {
                 let (x, y) = self.point(area, at, height);
@@ -713,16 +909,16 @@ impl Pen<'_> {
         } else {
             (rgb(0x2c2c2c), ink::blend(rgb(0x2c2c2c), self.t.text, 39))
         };
-        ink::framed(self.dc, tile, px(20), fill, border);
+        self.framed(tile, px(20), fill, border);
         let line = |middle: i32| RECT {
             left: left + px(13),
             right: tile.right - px(13),
             top: top + px(middle - 11),
             bottom: top + px(middle + 11),
         };
-        label(self.dc, line(18), &tip.title, strong, self.t.text, DT_LEFT);
+        self.label(line(18), &tip.title, strong, self.t.text, DT_LEFT);
         if let Some(note) = tip.note {
-            label(self.dc, line(44), note, small, self.muted(), DT_LEFT);
+            self.label(line(44), note, small, self.muted(), DT_LEFT);
         }
         for (n, (color, name, value)) in shown.iter().enumerate() {
             let row = line(44 + 22 * n as i32);
@@ -736,20 +932,20 @@ impl Pen<'_> {
             // The curves of one place differ in high contrast as well.
             let own = curves.get(n).filter(|_| self.t.contrast);
             let color = own.map_or(tint(*color, 255), |curve| curve.1);
-            block(self.dc, dot, px(6), color);
+            self.block(dot, px(6), color);
             let name_area = RECT {
                 left: row.left + px(13),
                 ..row
             };
             let quiet = tint(0xc0c0c0, 255);
-            label(self.dc, name_area, name, small, quiet, DT_LEFT);
-            label(self.dc, row, value, strong, self.t.text, DT_RIGHT);
+            self.label(name_area, name, small, quiet, DT_LEFT);
+            self.label(row, value, strong, self.t.text, DT_RIGHT);
         }
     }
 
     /// Over the curves stands what each one is, with its value now, so the
     /// numbers need no other place.
-    fn legend(&self, r: RECT, area: RECT, curves: &[Curve]) {
+    fn legend(&self, r: RECT, curves: &[Curve]) {
         let px = |v| self.px(v);
         let width = |font, text: &str| ink::measure(font, text).map_or(0, |(w, _)| w + 2);
         // The next name stays in its place while the numbers change.
@@ -757,13 +953,7 @@ impl Pen<'_> {
             let value = width(self.t.strong, &plot.value).max(px(76));
             (width(self.t.note, &plot.name), value)
         };
-        let all = curves.iter().map(|(plot, _)| words(plot));
-        let all: i32 = all
-            .map(|(name, value)| name + value + px(19 + 7 + 20))
-            .sum();
-        // Over a small chart the words begin above the scale.
-        let small = area.right - area.left < all - px(20);
-        let mut left = if small { r.left } else { area.left };
+        let mut left = r.left;
         for (plot, color) in curves {
             let line = |left: i32, wide: i32| RECT {
                 left,
@@ -778,28 +968,14 @@ impl Pen<'_> {
                 top: middle - px(1),
                 bottom: middle - px(1) + px(3),
             };
-            block(self.dc, sign, px(3), *color);
+            self.block(sign, px(3), *color);
             left += px(19);
             let (wide, value) = words(plot);
             let name = line(left, wide);
-            label(
-                self.dc,
-                name,
-                &plot.name,
-                self.t.note,
-                self.muted(),
-                DT_LEFT,
-            );
+            self.label(name, &plot.name, self.t.note, self.muted(), DT_LEFT);
             left += wide + px(7);
             let now = line(left, value);
-            label(
-                self.dc,
-                now,
-                &plot.value,
-                self.t.strong,
-                self.t.text,
-                DT_LEFT,
-            );
+            self.label(now, &plot.value, self.t.strong, self.t.text, DT_LEFT);
             left += value + px(20);
         }
     }
@@ -811,7 +987,7 @@ impl Pen<'_> {
             return;
         };
         let area = self.field(r, plot, Some(look));
-        self.legend(r, area, curves);
+        self.legend(r, curves);
         if area.bottom - area.top < px(20) || area.right <= area.left {
             return;
         }
@@ -832,7 +1008,7 @@ impl Pen<'_> {
                 top: y - px(9),
                 bottom: y + px(9),
             };
-            label(self.dc, scale, text, self.t.hint, self.t.faint, DT_RIGHT);
+            self.label(scale, text, self.t.hint, self.t.faint, DT_RIGHT);
         }
         if !self.low(r) {
             self.times(area, ends, marks, 11);
@@ -856,7 +1032,7 @@ impl Pen<'_> {
             ends = ends.map(|text| text.split(',').next().unwrap_or(text));
         }
         for (text, align) in ends.into_iter().zip([DT_LEFT, DT_RIGHT]) {
-            label(self.dc, below, text, self.t.hint, self.muted(), align);
+            self.label(below, text, self.t.hint, self.muted(), align);
         }
         // Where the names would touch, the ends are enough.
         let mut free = area.left + width(ends[0]) + px(12);
@@ -873,7 +1049,7 @@ impl Pen<'_> {
                 right: x + half + 3,
                 ..below
             };
-            label(self.dc, name, text, self.t.hint, self.muted(), DT_LEFT);
+            self.label(name, text, self.t.hint, self.muted(), DT_LEFT);
         }
     }
 
@@ -892,14 +1068,14 @@ impl Pen<'_> {
         if band.right - band.left < wide + px(16) || band.bottom - band.top < px(56) {
             return;
         }
-        block(self.dc, band, 0, self.fill(4));
+        self.block(band, 0, self.fill(4));
         for left in [band.left, band.right] {
             let edge = RECT {
                 left,
                 right: left + 1,
                 ..band
             };
-            block(self.dc, edge, 0, self.faint(30));
+            self.block(edge, 0, self.faint(30));
         }
         let middle = (band.top + band.bottom) / 2;
         let line = |top: i32, bottom: i32| RECT {
@@ -925,14 +1101,14 @@ impl Pen<'_> {
         for (text, place, font, color) in
             [mark, name, length].into_iter().skip(usize::from(!signed))
         {
-            label(self.dc, place, text, font, color, DT_CENTER);
+            self.label(place, text, font, color, DT_CENTER);
         }
     }
 
     fn small(&self, r: RECT, plot: &Plot) {
         let px = |v| self.px(v);
         let (fill, edge) = (self.t.fill(shade::CARD), self.t.edge(shade::CARD_EDGE));
-        ink::framed(self.dc, r, px(corner::FIELD), fill, edge);
+        self.framed(r, px(corner::FIELD), fill, edge);
         // Without a curve the words stand in the middle.
         let top = px(10).min((r.bottom - r.top - px(20)) / 2);
         let line = RECT {
@@ -942,7 +1118,7 @@ impl Pen<'_> {
             bottom: r.top + top + px(20),
         };
         let value = self.t.value;
-        label(self.dc, line, &plot.value, value, self.t.text, DT_RIGHT);
+        self.label(line, &plot.value, value, self.t.text, DT_RIGHT);
         let used = ink::measure(value, &plot.value).map_or(0, |(w, _)| w);
         let name = RECT {
             right: line.right - used - px(8),
@@ -952,14 +1128,7 @@ impl Pen<'_> {
         // name says nothing.
         let wide = ink::measure(self.t.small, &plot.name).map_or(0, |(w, _)| w);
         if wide <= name.right - name.left || top == px(10) {
-            label(
-                self.dc,
-                name,
-                &plot.name,
-                self.t.small,
-                self.muted(),
-                DT_LEFT,
-            );
+            self.label(name, &plot.name, self.t.small, self.muted(), DT_LEFT);
         }
         if !plot.note.is_empty() {
             let note = RECT {
@@ -967,14 +1136,7 @@ impl Pen<'_> {
                 bottom: line.bottom + px(16),
                 ..line
             };
-            label(
-                self.dc,
-                note,
-                &plot.note,
-                self.t.hint,
-                self.t.faint,
-                DT_LEFT,
-            );
+            self.label(note, &plot.note, self.t.hint, self.t.faint, DT_LEFT);
         }
     }
 
@@ -992,14 +1154,7 @@ impl Pen<'_> {
             bottom: top + px(head + 11),
             ..r
         };
-        label(
-            self.dc,
-            title,
-            strip.title,
-            self.t.bold,
-            self.t.text,
-            DT_LEFT,
-        );
+        self.label(title, strip.title, self.t.bold, self.t.text, DT_LEFT);
         let sizes: Vec<_> = strip.parts.iter().map(|p| p.size).collect();
         let places = shares(&sizes, (r.left, r.right), px(2));
         let fill = |n: usize| match n {
@@ -1020,7 +1175,7 @@ impl Pen<'_> {
             } else {
                 fill(n)
             };
-            ink::framed(self.dc, part, px(12), fill(n), edge);
+            self.framed(part, px(12), fill(n), edge);
         }
         let text = |p: &Part| format!("{}   {}", p.name, p.value);
         let width = |p: &Part| ink::measure(self.t.note, &text(p)).map_or(0, |(w, _)| w + 2);
@@ -1050,7 +1205,7 @@ impl Pen<'_> {
             } else {
                 fill(n)
             };
-            ink::framed(self.dc, dot, px(7), fill(n), edge);
+            self.framed(dot, px(7), fill(n), edge);
             let name = RECT {
                 left: left + px(16),
                 ..line
@@ -1060,7 +1215,7 @@ impl Pen<'_> {
             } else {
                 self.t.soft
             };
-            label(self.dc, name, &text(part), self.t.note, color, DT_LEFT);
+            self.label(name, &text(part), self.t.note, color, DT_LEFT);
         }
     }
 
@@ -1092,9 +1247,9 @@ impl Pen<'_> {
                 break;
             }
             let cell = line(left, left + step - px(16), middle);
-            label(self.dc, cell, name, self.t.note, self.t.faint, DT_LEFT);
+            self.label(cell, name, self.t.note, self.t.faint, DT_LEFT);
             let cell = line(left, left + step - px(16), middle + px(down));
-            label(self.dc, cell, value, font, self.t.text, DT_LEFT);
+            self.label(cell, value, font, self.t.text, DT_LEFT);
         }
     }
 
@@ -1136,12 +1291,35 @@ impl Chart {
         if moving && self.moved(info.hDC, r, (t, dpi), hot, focus) {
             return;
         }
-        let draw = |dc| ink::together(dc, r, || self.compose(dc, r, t, dpi, hot, focus));
-        let drawn =
-            Surface::new(w, h).is_some_and(|mut s| s.draw(info.hDC, (w, h), draw, |_, _| {}));
-        if !drawn {
-            draw(info.hDC);
+        crate::surface::unseen(info.hDC, (w, h), |dc| {
+            ink::together(dc, r, || self.compose(dc, r, t, dpi, hot, focus));
+        });
+    }
+
+    /// The next reading of the same chart. Its pictures have the same sizes.
+    pub(super) fn follow(&self, last: &Self) {
+        if self.late.get() > 0.0
+            && let Some(mut still) = last.still.take()
+        {
+            still.old = true;
+            self.still.replace(Some(still));
         }
+    }
+
+    /// The part of the time axis that the curves go until one of them stands on
+    /// another pixel.
+    pub(super) fn step(&self) -> Option<f32> {
+        let late = self.late.get();
+        let still = self.still.borrow();
+        // The point under the mouse goes on along a line, too.
+        let hint = self.hint.borrow().is_some();
+        let moving = still.as_ref()?.beds.iter().filter(|bed| hint || !bed.level);
+        let steps = moving.filter_map(|bed| {
+            let last = (bed.area.right - bed.area.left - 1).max(1) as f32;
+            let to = (last * late).round() - 0.5;
+            (to > 0.0).then_some(late - to / last)
+        });
+        steps.reduce(f32::min)
     }
 
     fn compose(&self, dc: HDC, r: RECT, t: &Theme, dpi: u32, hot: bool, focus: bool) {
@@ -1158,7 +1336,8 @@ impl Chart {
                 pen.bed(all, (start, length), &self.curves(&pen, n), place, None);
             }
         }
-        self.front(&pen, r, &places);
+        self.front(&pen, &places);
+        self.told(&pen, r, &places);
     }
 
     /// The curves that share a place, each with its colour.
@@ -1193,20 +1372,38 @@ impl Chart {
         ((length - 1) as f32 * self.late.get()).round() as i32
     }
 
+    /// The place on the time axis that is at its right edge. The curves move by
+    /// whole pixels, and so do their ends.
+    fn now(&self, length: i32) -> f32 {
+        1.0 - self.behind(length) as f32 / (length - 1).max(1) as f32
+    }
+
     /// The last pixels of a place where the curve is late. A steep one would go
     /// on beside its dot there, so it is drawn to the dot every time.
     fn end(&self, pen: &Pen, area: RECT) -> RECT {
         let late = self.late.get() > 0.0;
         RECT {
-            left: area.right - if late { pen.px(3) } else { 0 },
+            left: area.right - if late { pen.px(END) } else { 0 },
             ..area
         }
     }
 
+    fn places(&self, pen: &Pen, r: RECT) -> Vec<Place> {
+        let cells = self.cells(pen, r).into_iter().zip(&self.plots);
+        let places = cells.map(|((cell, look), plot)| {
+            let area = pen.field(cell, plot, look);
+            let least = pen.px(if look.is_some() { 20 } else { 12 });
+            let room = area.bottom - area.top >= least && area.right > area.left;
+            let area = room.then_some(area);
+            Place { cell, look, area }
+        });
+        places.collect()
+    }
+
     /// Everything but the curves.
     fn back(&self, pen: &Pen, r: RECT, hot: bool, focus: bool) -> Vec<Place> {
-        let (dc, t) = (pen.dc, pen.t);
-        block(dc, r, 0, panel(t));
+        let t = pen.t;
+        pen.block(r, 0, panel(t));
         let round = if let Look::Block(_) = self.look {
             corner::CARD
         } else {
@@ -1221,8 +1418,8 @@ impl Chart {
         };
         // Over the curve a click does something else than on the name.
         let over = hot && self.hint.borrow().is_none();
-        let cells = self.cells(pen, r).into_iter().zip(&self.plots);
-        let places = cells.map(|((cell, look), plot)| {
+        let places = self.places(pen, r);
+        for (&Place { cell, look, .. }, plot) in places.iter().zip(&self.plots) {
             match look {
                 Some(look @ Look::Band(_)) => {
                     let curves = self.curves(pen, 0);
@@ -1234,34 +1431,38 @@ impl Chart {
                 }
                 None => pen.small(cell, plot),
             }
-            let area = pen.field(cell, plot, look);
-            let least = pen.px(if look.is_some() { 20 } else { 12 });
-            let room = area.bottom - area.top >= least && area.right > area.left;
-            let area = room.then_some(area);
-            Place { cell, look, area }
-        });
-        let places = places.collect();
+        }
         if focus {
-            ink::ring(dc, r, pen.px(round), pen.px(2), t.accent);
+            pen.put(r, Shape::Ring(pen.px(round), pen.px(2), t.accent));
         }
         places
     }
 
     /// What stands over the curves.
-    fn front(&self, pen: &Pen, r: RECT, places: &[Place]) {
-        let late = self.late.get();
+    fn front(&self, pen: &Pen, places: &[Place]) {
         for (n, place) in places.iter().enumerate() {
             if let Some(area) = place.area {
                 let curves = self.curves(pen, n);
-                let end = self.end(pen, area);
+                let length = area.right - area.left;
+                let (end, now) = (self.end(pen, area), self.now(length));
                 if end.left < end.right {
-                    let length = area.right - area.left;
                     let start = area.left - end.left + self.behind(length);
-                    pen.bed(end, (start, length), &curves, place, Some(1.0 - late));
+                    pen.bed(end, (start, length), &curves, place, Some(now));
                 }
-                pen.over(area, &curves, place, (self.marks.len(), late));
+                let (rules, color) = pen.rules(area, place, self.marks.len());
+                for rule in rules {
+                    block(pen.dc, rule, 0, color);
+                }
+                for (x, y, color) in pen.dots(area, &curves, place, now) {
+                    Pen { color, ..*pen }.dot(x, y);
+                }
             }
         }
+    }
+
+    /// The point under the mouse.
+    fn told(&self, pen: &Pen, r: RECT, places: &[Place]) {
+        let late = self.late.get();
         if let Some(hint) = &*self.hint.borrow()
             && let Some(place) = places.get(hint.plot)
             && let Some(area) = place.area
@@ -1284,20 +1485,20 @@ impl Chart {
             i64::from(t.accent.0) << 1 | i64::from(t.contrast),
         ];
         let mut still = self.still.borrow_mut();
-        let same = |s: &Still| s.look == look && s.beds.iter().all(|b| self.fits(b));
+        let same = |s: &Still| !s.old && s.look == look && s.beds.iter().all(|b| self.fits(b));
         if !still.as_ref().is_some_and(same) {
-            *still = self.stand_still(r, (t, dpi), hot, focus, look);
+            let last = still.take();
+            *still = self.stand_still(r, (t, dpi), hot, focus, look, last);
         }
-        let Some(still) = &mut *still else {
-            return false;
-        };
-        let Still {
-            stage,
-            back,
+        let Some(Still {
+            picture,
             beds,
             places,
             ..
-        } = still;
+        }) = &*still
+        else {
+            return false;
+        };
         // Windows asks only for a part of the chart.
         let mut part = RECT::default();
         unsafe {
@@ -1307,25 +1508,41 @@ impl Chart {
                 part = r;
             }
         }
-        let copy = |dc, place: RECT, from: &Surface, (x, y): (i32, i32)| unsafe {
+        let copy = |dc, place: RECT, (x, y): (i32, i32)| unsafe {
             let (w, h) = (place.right - place.left, place.bottom - place.top);
-            let from = Some(from.destination());
+            let from = Some(picture.destination());
             let _ = BitBlt(dc, place.left, place.top, w, h, from, x, y, SRCCOPY);
         };
-        let draw = |dc| {
-            copy(dc, part, back, (part.left, part.top));
+        crate::surface::unseen(to, (r.right, r.bottom), |dc| {
+            copy(dc, part, (part.left, part.top));
             let pen = self.pen(dc, t, dpi);
-            for bed in &*beds {
-                let start = bed.before - self.behind(bed.area.right - bed.area.left);
+            for bed in beds {
+                let length = bed.area.right - bed.area.left;
+                let (behind, end) = (self.behind(length), self.end(&pen, bed.area));
                 let all = RECT {
-                    right: self.end(&pen, bed.area).left,
+                    right: end.left,
                     ..bed.area
                 };
-                copy(dc, all, &bed.whole, (start, 0));
+                copy(dc, all, (bed.before - behind, bed.top));
+                let ends = bed.before + length + behind * pen.px(NEXT);
+                copy(dc, end, (ends, bed.top));
+                // Direct2D takes the pixels out and brings them back, which is
+                // too much for a few lines and dots many times in a second.
+                let place = &places[bed.place];
+                let (rules, color) = pen.rules(bed.area, place, self.marks.len());
+                for rule in rules.into_iter().filter(|r| r.left < end.left) {
+                    ink::veil(dc, rule, color);
+                }
+                let curves = self.curves(&pen, bed.place);
+                for (x, y, color) in pen.dots(bed.area, &curves, place, self.now(length)) {
+                    Pen { color, ..pen }.stamp(x, y);
+                }
             }
-            ink::together(dc, r, || self.front(&pen, r, places));
-        };
-        stage.draw(to, (r.right, r.bottom), draw, |_, _| {})
+            if self.hint.borrow().is_some() {
+                ink::together(dc, r, || self.told(&pen, r, places));
+            }
+        });
+        true
     }
 
     fn fits(&self, bed: &Bed) -> bool {
@@ -1339,45 +1556,133 @@ impl Chart {
         hot: bool,
         focus: bool,
         look: [i64; 7],
+        last: Option<Still>,
     ) -> Option<Still> {
-        let back = Surface::new(r.right, r.bottom)?;
-        let dc = back.destination();
-        let pen = self.pen(dc, t, dpi);
-        let places = ink::together(dc, r, || self.back(&pen, r, hot, focus));
+        let pen = self.pen(HDC::default(), t, dpi);
+        let places = self.places(&pen, r);
+        let (mut width, mut height) = (r.right, r.bottom);
         let shown = places.iter().enumerate();
-        let shown = shown.filter_map(|(n, place)| Some((n, place.area?, place)));
-        let beds = shown.map(|(n, area, place)| {
+        let shown = shown.filter_map(|(n, place)| Some((n, place.area?)));
+        let beds = shown.map(|(n, area)| {
             let length = area.right - area.left;
-            let before = self.behind(length);
-            let whole = Surface::new(before + length, area.bottom - area.top)?;
-            let pen = self.pen(whole.destination(), t, dpi);
-            let bed = RECT {
-                right: before + length,
-                bottom: area.bottom - area.top,
-                ..Default::default()
-            };
-            ink::together(pen.dc, bed, || {
-                block(pen.dc, bed, 0, panel(t));
-                if !matches!(place.look, Some(Look::Band(_))) {
-                    block(pen.dc, bed, 0, t.fill(shade::CARD));
-                }
-                let curves = self.curves(&pen, n);
-                pen.bed(bed, (before, length), &curves, place, None);
-            });
-            Some(Bed {
+            let (before, top, h) = (self.behind(length), height, area.bottom - area.top);
+            width = width.max(before + length + before * pen.px(NEXT) + pen.px(END));
+            height += h;
+            let curves = self.curves(&pen, n);
+            let still = curves.iter().all(|(plot, _)| plot.gaps.is_empty());
+            let points = curves
+                .iter()
+                .flat_map(|(plot, _)| plot.runs.iter().flatten());
+            let high = points.map(|p| p.1).fold(0.0, f32::max).min(1.0);
+            let quiet = ((h - 1) as f32 * (1.0 - high)) as i32 - pen.px(2);
+            let late = self.late.get();
+            let level = still && curves.iter().all(|(plot, _)| level(plot, h, late));
+            Bed {
+                place: n,
                 area,
                 before,
-                whole,
-            })
+                quiet: if still { quiet.max(0) } else { 0 },
+                level,
+                top,
+            }
         });
-        let beds = beds.collect::<Option<_>>()?;
+        let beds: Vec<_> = beds.collect();
+        let words = RefCell::new(Vec::new());
+        let words_of = Pen {
+            words: Some(&words),
+            ..pen
+        };
+        self.back(&words_of, r, hot, focus);
+        let words = words.into_inner();
+        // The next reading has a picture of the same size.
+        let last = last.filter(|last| last.picture.fits(width, height));
+        let (last, before) = last.map_or((None, None), |last| {
+            // A font of another scale could have the same handle.
+            let alike = last.look[..3] == look[..3];
+            (Some(last.picture), alike.then_some(last.words))
+        });
+        let changed = before.map_or_else(|| vec![r], |before| differ(&before, &words));
+        let picture = last.or_else(|| Surface::new(ink::roomy(width), ink::roomy(height)))?;
+        let curves = RECT {
+            top: r.bottom,
+            right: width,
+            bottom: height,
+            ..Default::default()
+        };
+        let all = changed.iter().copied().fold(curves, both);
+        let pen = Pen {
+            dc: picture.destination(),
+            ..pen
+        };
+        let draw = || {
+            for part in changed {
+                let words = words.iter().filter(|word| meet(&word.0, &part));
+                ink::together(pen.dc, part, || words.for_each(|word| word.draw(pen.dc)));
+            }
+            for bed in &beds {
+                self.lay(&pen, bed, &places[bed.place]);
+            }
+        };
+        ink::together(pen.dc, all, draw);
         Some(Still {
-            stage: Surface::new(r.right, r.bottom)?,
             look,
-            back,
+            old: false,
+            words,
+            picture,
             beds,
             places,
         })
+    }
+
+    /// Draws a curve and its ends into the picture.
+    fn lay(&self, pen: &Pen, bed: &Bed, place: &Place) {
+        let (wide, next) = (pen.px(END), pen.px(NEXT));
+        let curves = self.curves(pen, bed.place);
+        let area = bed.area;
+        let length = area.right - area.left;
+        let ground = RECT {
+            left: 0,
+            top: bed.top,
+            right: bed.before + length,
+            bottom: bed.top + area.bottom - area.top,
+        };
+        let all = RECT {
+            right: ground.right + bed.before * next + wide,
+            ..ground
+        };
+        block(pen.dc, all, 0, panel(pen.t));
+        if !matches!(place.look, Some(Look::Band(_))) {
+            block(pen.dc, all, 0, pen.t.fill(shade::CARD));
+        }
+        pen.bed(ground, (bed.before, length), &curves, place, None);
+        let ends = RECT {
+            left: ground.right,
+            ..all
+        };
+        let done = pen.ends(ends, length, bed.before + 1, &curves, place);
+        for behind in 0..=bed.before {
+            let left = ground.right + behind * next;
+            let end = RECT {
+                left,
+                right: left + wide,
+                ..ground
+            };
+            if !done {
+                let now = 1.0 - behind as f32 / (length - 1).max(1) as f32;
+                let start = wide - length + behind;
+                pen.bed(end, (start, length), &curves, place, Some(now));
+            }
+            let (rules, color) = pen.rules(area, place, self.marks.len());
+            for rule in rules.iter().filter(|r| r.left >= area.right - wide) {
+                let left = end.right + rule.left - area.right;
+                let rule = RECT {
+                    left,
+                    right: left + 1,
+                    ..ground
+                };
+                block(pen.dc, rule, 0, color);
+            }
+        }
     }
 
     /// The parts of the control that look different than when the curves were so
@@ -1387,12 +1692,13 @@ impl Chart {
             return None;
         }
         let still = self.still.borrow();
-        let parts = still.as_ref()?.beds.iter().filter_map(|bed| {
+        let moving = still.as_ref()?.beds.iter().filter(|bed| !bed.level);
+        let parts = moving.filter_map(|bed| {
             let last = (bed.area.right - bed.area.left - 1) as f32;
             // The dot at the end is wider than the curve.
             let around = pixels(5, dpi);
             let place = RECT {
-                top: bed.area.top - around,
+                top: bed.area.top + bed.quiet - around,
                 right: bed.area.right + around,
                 bottom: bed.area.bottom + around,
                 ..bed.area
@@ -1413,6 +1719,7 @@ impl Chart {
             dpi,
             color,
             scale: widths.max().unwrap_or(0),
+            words: None,
         }
     }
 
@@ -1508,22 +1815,76 @@ mod tests {
         assert_eq!(height_at(&runs, 0.5), Some(0.9));
         assert_eq!(height_at(&runs, 0.3), None);
         assert_eq!(height_at(&Vec::new(), 0.3), None);
+        // A part of the run is enough for the same number.
+        let wave = |n| (n as f32 / 20.0, 0.5 + 0.4 * (n as f32 * 1.7).sin());
+        let runs = vec![(0..=20).map(wave).collect::<Vec<_>>()];
+        for at in (0..=200).map(|n| n as f32 / 200.0) {
+            assert_eq!(height_at(&runs, at), ink::height(&runs[0], at), "{at}");
+        }
+    }
+
+    #[test]
+    fn only_a_line_that_goes_from_edge_to_edge_stands_still() {
+        let line = |first: f32, last: f32, high: f32| Plot {
+            name: String::new(),
+            note: String::new(),
+            value: String::new(),
+            scale: Vec::new(),
+            runs: vec![vec![(first, 0.4), (0.5, high), (last, 0.4)]],
+            full: 1.0,
+            read: |_, _| String::new(),
+            longest: Vec::new(),
+            gaps: Vec::new(),
+        };
+        assert!(level(&line(-0.02, 1.0, 0.4005), 100, 0.016));
+        // It is higher somewhere, has just begun, or ends before the edge.
+        assert!(!level(&line(-0.02, 1.0, 0.402), 100, 0.016));
+        assert!(!level(&line(-0.01, 1.0, 0.4), 100, 0.016));
+        assert!(!level(&line(-0.02, 0.98, 0.4), 100, 0.016));
+        let mut broken = line(-0.02, 1.0, 0.4);
+        broken.runs.push(vec![(0.7, 0.4)]);
+        assert!(!level(&broken, 100, 0.016));
+        broken.runs.clear();
+        assert!(!level(&broken, 100, 0.016));
     }
 
     #[test]
     fn a_late_curve_ends_at_its_dot() {
         let runs = vec![vec![(0.9, 0.0), (0.95, 0.1), (1.0, 0.9)]];
         let end = end_of(&runs, 0.98, (0.02, 0.005));
-        assert_eq!(end[1].len(), 5);
-        assert!((end[1][0].0 - 0.96).abs() < 1e-5);
+        assert_eq!(end.len(), 5);
+        assert!((end[0].0 - 0.96).abs() < 1e-5);
         assert_eq!(
-            end[1].last(),
+            end.last(),
             height_at(&runs, 0.98).map(|h| (0.98, h)).as_ref()
         );
-        assert!(end[1].is_sorted_by(|a, b| a.0 < b.0 && a.1 < b.1));
+        assert!(end.is_sorted_by(|a, b| a.0 < b.0 && a.1 < b.1));
         // The fill keeps its colours, and nothing goes on into a gap.
-        assert_eq!(end[0][0], (-1.0, 0.9));
-        assert_eq!(end_of(&runs, 0.91, (0.05, 0.004))[1].len(), 3);
+        assert_eq!(high_of(&runs)[0], (-1.0, 0.9));
+        assert_eq!(end_of(&runs, 0.91, (0.05, 0.004)).len(), 3);
+    }
+
+    #[test]
+    fn only_the_places_of_changed_words_are_drawn_again() {
+        let word = |left: i32, text: &str| {
+            let r = RECT {
+                left,
+                right: left + 10,
+                top: 0,
+                bottom: 10,
+            };
+            let font = HFONT::default();
+            Word(r, Shape::Text(text.into(), font, COLORREF(0), DT_LEFT))
+        };
+        let before = [word(0, "a"), word(20, "b"), word(40, "c")];
+        assert_eq!(differ(&before, &before), []);
+        let now = [word(0, "a"), word(22, "b"), word(60, "d")];
+        let places: Vec<_> = differ(&before, &now)
+            .iter()
+            .map(|r| (r.left, r.right))
+            .collect();
+        // Where a word was before, there is nothing now.
+        assert_eq!(places, [(40, 50), (20, 32), (60, 70)]);
     }
 
     #[test]
@@ -1553,6 +1914,7 @@ mod tests {
             dpi: 96,
             color: theme.text,
             scale: 0,
+            words: None,
         };
         let below = |height| {
             let r = RECT {
@@ -1588,6 +1950,7 @@ mod tests {
             dpi: 96,
             color: theme.text,
             scale: 0,
+            words: None,
         };
         // 80 is what the smallest window leaves for the processor.
         for height in [80, 90, 109, 110, 149, 150, 300] {
@@ -1670,14 +2033,17 @@ mod tests {
     fn a_moving_curve_looks_the_same_as_one_drawn_there_at_once() {
         crate::ink::prepare();
         let theme = Theme::new(96);
-        let plot = |name: &str| Plot {
+        let plot = |name: &str, now: i32| Plot {
             name: name.into(),
             note: String::new(),
-            value: "40 %".into(),
+            value: format!("{now} %"),
             scale: ["100", "75", "50", "25", "0"].map(Into::into).into(),
             runs: vec![
                 (-2..=60)
-                    .map(|n| (n as f32 / 60.0, 0.5 + 0.4 * (n as f32 * 0.7).sin()))
+                    .map(|n| {
+                        let high = 0.4 * ((n + now) as f32 * 0.7).sin();
+                        (n as f32 / 60.0, 0.5 + high)
+                    })
                     .collect(),
             ],
             full: 1.0,
@@ -1696,22 +2062,40 @@ mod tests {
             (Look::Band(0x9f93ff), 2),
             (Look::Page, 16),
         ] {
-            let chart = Chart {
+            let next = |now| Chart {
                 now: None,
                 hint: Default::default(),
                 late: Default::default(),
                 still: Default::default(),
                 color: 0x9f93ff,
-                plots: (0..count).map(|n| plot(&n.to_string())).collect(),
-                facts: Vec::new(),
+                plots: (0..count).map(|n| plot(&n.to_string(), now)).collect(),
+                facts: vec![
+                    ("Power".into(), format!("{now} W")),
+                    ("Clock".into(), "4 GHz".into()),
+                ],
                 strip: None,
                 ends: ["60 s".into(), "Now".into()],
                 marks: vec!["40 s".into(), "20 s".into()],
                 look,
             };
-            // The first one makes the pictures, the others only move them.
-            for late in [1.0 / 60.0, 0.4 / 60.0, 0.0] {
+            let (mut chart, mut shown) = (next(40), 40);
+            // The first one makes the pictures, the others only move them. The
+            // next readings draw only the words that they have changed.
+            for (now, late) in [
+                (40, 1.0 / 60.0),
+                (40, 0.4 / 60.0),
+                (40, 0.0),
+                (100, 1.0 / 60.0),
+                (7, 1.0 / 60.0),
+                (7, 0.0),
+            ] {
+                let last = (shown != now).then(|| std::mem::replace(&mut chart, next(now)));
+                shown = now;
                 chart.late.set(late);
+                if let Some(last) = last {
+                    chart.follow(&last);
+                    assert!(chart.still.borrow().as_ref().is_some_and(|s| s.old));
+                }
                 let direct = Surface::new(700, 300).unwrap();
                 let dc = direct.destination();
                 ink::together(dc, r, || chart.compose(dc, r, &theme, 96, false, false));
@@ -1724,8 +2108,16 @@ mod tests {
                     away.into_iter().max().unwrap_or(0)
                 };
                 let (one, other) = (direct.pixels().0, moved.pixels().0);
+                // Direct2D rounds a steep curve at another place in another way.
                 let most = one.iter().zip(other).map(far).max().unwrap();
-                assert!(most <= 6, "{look:?} {count} {late}: {most}");
+                assert!(most <= 16, "{look:?} {count} {now} {late}: {most}");
+                // What stays from the last reading leaves no trace.
+                let fresh = next(now);
+                fresh.late.set(late);
+                let anew = Surface::new(700, 300).unwrap();
+                assert!(fresh.moved(anew.destination(), r, look_like, false, false));
+                let most = anew.pixels().0.iter().zip(other).map(far).max().unwrap();
+                assert_eq!(most, 0, "{look:?} {count} {now} {late}");
                 assert!(one.iter().any(|p| p & 0xffffff != one[0] & 0xffffff));
             }
         }

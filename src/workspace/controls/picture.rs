@@ -1,6 +1,6 @@
 //! Presentation state for a single local image or a page of a document.
 use super::*;
-use new_win::native::local::image::Picture;
+use new_win::native::local::image::{Frame, Picture};
 use std::cell::{Cell, OnceCell};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 mod geometry;
@@ -77,7 +77,9 @@ pub(in crate::workspace) struct Canvas {
     /// The focus has been on another control. It starts here, where it needs
     /// no mark.
     left: Cell<bool>,
+    /// What the last whole drawing left. A film changes only its own place.
     scratch: RefCell<Option<crate::surface::Surface>>,
+    film: Cell<bool>,
     track_scratch: RefCell<Option<crate::surface::Surface>>,
     /// The file is closed together with the canvas.
     pub player: OnceCell<Player>,
@@ -149,6 +151,7 @@ impl Canvas {
             behind: RefCell::default(),
             left: Cell::new(false),
             scratch: RefCell::default(),
+            film: Cell::new(false),
             track_scratch: RefCell::default(),
             player: OnceCell::new(),
         }
@@ -204,6 +207,28 @@ impl Canvas {
             self.zoom.set(Zoom::Fit);
         }
         turned
+    }
+
+    /// The pictures that follow the first one, when there are any.
+    pub fn play(&self) -> Option<std::sync::mpsc::Receiver<Frame>> {
+        let film = self.picture.borrow_mut().as_mut()?.film.take()?;
+        let frames = film.play();
+        self.film.set(frames.is_some());
+        frames
+    }
+
+    /// The next picture of the film. False when nothing can show it.
+    pub fn advance(&self, frame: Frame) -> bool {
+        let mut picture = self.picture.borrow_mut();
+        picture.as_mut().is_some_and(|p| p.show(frame).is_ok())
+    }
+
+    /// The part of the picture that is on show.
+    pub fn image_area(&self) -> RECT {
+        let view = self.view();
+        let mut shown = RECT::default();
+        let _ = unsafe { IntersectRect(&mut shown, &view.image(self.zoom.get()), &view.area) };
+        shown
     }
 
     /// The image for other programs, see `Picture::dib`.

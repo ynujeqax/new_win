@@ -139,7 +139,7 @@ impl Bar {
                 false => format!("Could not start “{name}”"),
                 true => format!("Не вдалося запустити «{name}»"),
             };
-            win.error(&format!("{title}\n{}", error.message()));
+            win.error(&format!("{title}\n{}", win.why(&error.into())));
         }
     }
 

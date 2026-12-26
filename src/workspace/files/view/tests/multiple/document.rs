@@ -67,6 +67,83 @@ fn a_text_shows_its_encoding_and_a_guess_can_be_corrected() -> Result<()> {
 }
 
 #[test]
+fn an_archive_shows_its_names_and_other_files_say_why_not() -> Result<()> {
+    use new_win::native::archive::{Format, Level, Writer};
+    let (sample, win, mut f) = Sample::open("archive-card")?;
+    for (name, files) in [("d.zip", &["x/two.txt", "one.txt"][..]), ("e.zip", &[])] {
+        let path = sample.0.join(name);
+        let mut zip = Writer::create(&path, Format::Zip, Level::Standard, None).unwrap();
+        for file in files {
+            zip.add(file, false, 3, None).unwrap();
+            zip.write(b"abc").unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    fs::write(sample.0.join("f.7z"), "not an archive")?;
+    fs::write(sample.0.join("g.exe"), b"MZ\0\0")?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    choose(&mut f, &win, "d.zip");
+    f.preview(&win);
+    finish(&mut f, &win);
+    let shown = win.value(PREVIEW);
+    let names: Vec<_> = shown.split_whitespace().collect();
+    assert_eq!(names, ["3", "B", "one.txt", "3", "B", "x\\two.txt"]);
+    assert_eq!(canvas(&f).brief(), "2");
+    for words in ["archive is empty", "damaged", "not a text file"] {
+        f.step_preview(&win, true);
+        finish(&mut f, &win);
+        assert!(!canvas(&f).text() && !win.tab_stop(PREVIEW));
+        let said = win.value(PICTURE);
+        assert!(said.contains(words), "{said}");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_column_of_a_wide_sheet_is_on_the_page() -> Result<()> {
+    use controls::reader::{self, Look};
+    use windows::Win32::{
+        Foundation::POINT,
+        UI::Controls::{EM_POSFROMCHAR, EM_SETSEL},
+    };
+    let (_sample, win, _f) = Sample::open("wide-sheet")?;
+    let field = win.child(PREVIEW);
+    // The last row makes the columns wider than most of their values.
+    let cells: Vec<_> = (1000..1040).map(|n| n.to_string()).collect();
+    let sheet = format!("{}\n{}", cells.join("\t"), ["123456"; 40].join("\t"));
+    let place = |at: usize| {
+        let mut place = POINT::default();
+        controls::send(field, EM_POSFROMCHAR, &raw mut place as usize, at as isize);
+        place
+    };
+    for width in (300..900).step_by(20) {
+        win.place(PREVIEW, 0, 0, width, 600);
+        reader::show(field, &sheet, Look::Table);
+        let shown = win.value(PREVIEW);
+
+        let mut before = POINT::default();
+        for cell in &cells {
+            let at = shown.find(cell.as_str()).unwrap();
+            let (from, to) = (place(at), place(at + 3));
+            // Whole, inside of the page and apart from the one before it.
+            let right = (width - 10) * win.dpi() as i32 / 96;
+            assert!(from.y == to.y && to.x < right, "{width}: {cell} {to:?}");
+            let apart = from.y > before.y || from.x >= before.x + 12;
+            assert!(apart, "{width}: {cell} {from:?}");
+            before = to;
+        }
+    }
+    // A copy has only what is in the sheet.
+    controls::send(field, EM_SETSEL, 0, -1);
+    assert_eq!(
+        reader::selected(field).trim_end(),
+        sheet.replace('\n', "\r\n")
+    );
+    Ok(())
+}
+
+#[test]
 fn words_are_found_in_a_text_and_its_letters_can_grow() -> Result<()> {
     let (sample, win, mut f) = Sample::open("text-find")?;
     fs::write(

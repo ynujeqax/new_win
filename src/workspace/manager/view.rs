@@ -33,10 +33,11 @@ pub(super) fn create(win: &mut Window) -> Result<()> {
         }
         win.button(id, "")?;
     }
-    win.edit(SEARCH, sections::PROGRAMS_CUE, false)?;
+    win.edit(SEARCH, sections::PROCESSES_CUE, false)?;
     for id in [
         CLEAR_SEARCH,
         NEW_TASK,
+        FIND,
         FILE,
         EFFICIENT,
         RESUME,
@@ -66,13 +67,16 @@ pub(super) fn create(win: &mut Window) -> Result<()> {
     for id in [BROWSE, DISMISS, SHOW_FILE, COPY_FILE, RECHECK] {
         win.button(id, "")?;
     }
-    win.list(USERS, &[("App", "Програма"), ("PID", "PID")], &[])?;
-    let users = (
-        "Apps that may be using the file",
-        "Програми, які, можливо, використовують файл",
-    );
-    win.name_table(USERS, users);
-    win.card_rows(USERS);
+    win.later(USERS, |win| {
+        win.list(USERS, &[("App", "Програма"), ("PID", "PID")], &[])?;
+        let users = (
+            "Apps that may be using the file",
+            "Програми, які, можливо, використовують файл",
+        );
+        win.name_table(USERS, users);
+        win.card_rows(USERS);
+        Ok(())
+    });
     for id in [
         OWNER_PROPERTIES,
         REVIEW,
@@ -109,21 +113,24 @@ pub(super) fn create(win: &mut Window) -> Result<()> {
 
 /// From here the process table has the columns of the whole page.
 const WHOLE: i32 = 1330;
+/// And from here they can be wide without a cut in a name.
+const ROOMY: i32 = 1600;
 
 /// The widths of the process table beside the name. The whole page has all of
-/// them, a narrower one has closer numbers and then only the mark of the state.
+/// them, one below `ROOMY` has closer numbers and only the mark of the state.
 /// The name keeps about 200 pixels before another column appears.
 fn columns(width: i32) -> [(usize, i32); 9] {
     let from = |room, wide| if width >= room { wide } else { 0 };
-    let (pid, number, threads) = if width >= WHOLE {
+    let (pid, number, threads) = if width >= ROOMY {
         (82, 142, 151)
     } else {
         (72, 128, 140)
     };
     let state = match width {
-        1134.. => 129,
-        // High contrast has the words in place of the mark.
+        ROOMY.. => 129,
         1006.. if !controls::high_contrast() => 71,
+        // High contrast has the words in place of the mark.
+        1134.. => 129,
         _ => 0,
     };
     [
@@ -146,7 +153,7 @@ fn part(id: u16) -> u16 {
     match id {
         PROCS | GROUP..=GROUPS_END | NAV..ACTION => PROCS,
         CLEAR_SEARCH | NEW_TASK => SEARCH,
-        FILE | EFFICIENT | RESUME | CHOOSE | MORE | ALL_PROCESSES => ACTION,
+        FIND | FILE | EFFICIENT | RESUME | CHOOSE | MORE | ALL_PROCESSES => ACTION,
         PROPERTY_BACK | OPEN_LOCATION | ACTION..LIST => ACTION,
         properties::TAB..=properties::END | properties::RETURN => ACTION,
         _ if performance::PERIODS.contains(&id) => ACTION,
@@ -198,7 +205,7 @@ impl Manager {
             }
         }
         if self.sections.shown.is_some() || self.properties.is_some() {
-            for id in [RESUME, MORE, EFFICIENT] {
+            for id in [FIND, RESUME, MORE, EFFICIENT] {
                 win.hide(id);
             }
         }
@@ -245,8 +252,10 @@ impl Manager {
         let x = ((w - search) / 2 - 27).max(left).min(w - search - 195);
         let bounds = [x, 11, search, 32];
         let (en, uk) = match self.sections.shown {
+            // The longer words have no room there.
+            None | Some(Section::Details) if search < 390 => sections::PROGRAMS_CUE,
             Some(section) => section.cue(),
-            None => sections::PROGRAMS_CUE,
+            None => sections::PROCESSES_CUE,
         };
         let cue = windows::core::HSTRING::from(win.tr(en, uk));
         controls::send(win.child(SEARCH), EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
@@ -282,25 +291,28 @@ impl Manager {
         };
         let end = w - 10 - right;
         let width = a.width - right;
+        // Beside the panel of a file the numbers stand next to the title, in
+        // line with that panel.
+        let line = if self.file_page { 122 } else { 139 };
         win.frame(
             a,
             Parts {
                 right,
                 side_y: 55,
-                separator: if self.file_page { 0 } else { 122 },
+                separator: if self.file_page { 0 } else { line },
                 bottom: 0,
                 status: !only,
             },
         );
         if self.file_page && !only {
             // The panel has its own lines.
-            win.rule([a.x + 1, 122, width - 1, 1]);
+            win.rule([a.x + 1, line, width - 1, 1]);
         }
         let title = win.tr("Processes", "Процеси");
         let name = win.tr("Who uses a file", "Хто використовує файл");
         if a.rail {
             win.tool(PROCS, Face::Nav, "\u{e81e}", title, true);
-            win.place(PROCS, 9, 59, 198, 34);
+            win.place(PROCS, 9, 59, 198, Self::navigation_step(win) - 3);
         } else {
             win.hide(PROCS)
         }
@@ -311,6 +323,7 @@ impl Manager {
                 TITLE,
                 SEARCH,
                 CLEAR_SEARCH,
+                FIND,
                 FILE,
                 EFFICIENT,
                 RESUME,
@@ -357,7 +370,9 @@ impl Manager {
             let saving = win.tr("Efficiency mode", "Ефективність");
             let held = self.can_resume(win);
             let mode = foot::command_width(win, if held { resume } else { saving }, true);
-            if held || x - 2 * gap - mode - button_w - 14 - left >= 180 {
+            let find = gap + aiming::SIDE;
+            let words = if self.file_page { 180 } else { 0 };
+            if held || x - 2 * gap - mode - button_w - find - 14 - left >= words {
                 x -= gap + mode;
                 win.place(if held { RESUME } else { EFFICIENT }, x, 72, mode, 32);
             } else {
@@ -376,19 +391,22 @@ impl Manager {
             let file_x = x - gap - button_w;
             win.tool(FILE, Face::Tool, "\u{e9f9}", name, self.file_page);
             win.place(FILE, file_x, 72, button_w, 32);
-            let room = file_x - 14 - left;
-            if room >= 60 {
+            aiming::place(win, file_x - gap);
+            let room = file_x - find - 14 - left;
+            if !self.file_page {
+                win.place(SUMMARY, a.x + 22, 104, end - 18 - a.x - 22, 20);
+            } else if room >= 60 {
                 win.place(SUMMARY, left, 79, room, 20);
             } else {
                 win.hide(SUMMARY);
             }
-            let top = 123;
-            let look = (self.scoped(), width < WHOLE);
+            let top = line + 1;
+            let look = (self.scoped(), width < ROOMY);
             if self.dressed.replace(look) != look {
                 scope::dress(win, look.0, look.1);
             }
             if self.scoped() {
-                for id in [FILE, EFFICIENT, RESUME, CHOOSE, MORE] {
+                for id in [FIND, FILE, EFFICIENT, RESUME, CHOOSE, MORE] {
                     win.hide(id);
                 }
                 win.place(SUMMARY, left, 79, end - 210 - left, 20);
@@ -546,7 +564,7 @@ mod tests {
                 win.value(STATUS_FILE),
             )
         };
-        let all = (3, "3".into(), "Only apps with windows".into());
+        let all = (3, "3 processes".into(), "Only apps with windows".into());
         assert_eq!(shown(&m), all);
         assert!(win.value(DETAIL).ends_with("app 2 is not responding"));
         m.selected = m
@@ -584,16 +602,16 @@ mod tests {
         };
         win.resize_hidden(1584, 960)?;
         m.layout(&win);
-        check(&[PROCS, SEARCH, FILE, TABLE, STATUS_FILE]);
+        check(&[PROCS, SEARCH, FIND, TABLE, STATUS_FILE]);
         assert_eq!(section_target(&win, MORE, false), TABLE);
         (m.file_page, m.inspecting) = (true, true);
         m.file = Some(Request::Path("file".into()));
         m.layout(&win);
-        check(&[PROCS, SEARCH, FILE, TABLE, BROWSE, USERS, STATUS_FILE]);
+        check(&[PROCS, SEARCH, FIND, TABLE, BROWSE, USERS, STATUS_FILE]);
         assert_eq!(section_target(&win, RECHECK, true), TABLE);
         win.navigation.set(false);
         m.layout(&win);
-        check(&[SEARCH, FILE, TABLE, BROWSE, USERS, STATUS_FILE]);
+        check(&[SEARCH, FIND, TABLE, BROWSE, USERS, STATUS_FILE]);
         win.resize_hidden(800, 520)?;
         m.layout(&win);
         check(&[NEW_TASK, BROWSE, USERS]);
@@ -602,12 +620,12 @@ mod tests {
         assert_eq!(section_target(&win, 0, true), USERS);
         m.file_page = false;
         m.layout(&win);
-        check(&[SEARCH, FILE, TABLE, STATUS_FILE]);
+        check(&[SEARCH, FIND, TABLE, STATUS_FILE]);
         Ok(())
     }
 
     #[test]
-    fn the_columns_beside_the_panel_stand_as_in_the_design() {
+    fn the_columns_leave_the_name_its_place() {
         // From the left edge of the name to the edge of every other column.
         let edges = |width: i32| {
             let all = columns(width);
@@ -623,7 +641,7 @@ mod tests {
         // The state, the numbers and their step, from 216 to 1574 and to 1224.
         assert_eq!(
             [7, 2, 3, 4, 5, 6].map(|n| at(1358, n)),
-            [569, 698, 840, 982, 1124, 1266]
+            [694, 765, 893, 1021, 1149, 1277]
         );
         assert_eq!(
             [7, 2, 3, 4, 5, 6].map(|n| at(1008, n)),
@@ -645,7 +663,7 @@ mod tests {
         m.layout(&win);
         assert_eq!(win.placed(PROCS), Some([9, 59, 198, 34]));
         assert_eq!(win.placed(TITLE), Some([238, 74, 111, 28]));
-        assert_eq!(win.placed(TABLE), Some([217, 123, 1356, 791]));
+        assert_eq!(win.placed(TABLE), Some([217, 140, 1356, 774]));
         assert_eq!(win.placed(USERS), None);
         assert!(!win.value(TITLE).is_empty());
         let data = Rc::new(vec![vec!["Test".to_string()]; 3]);
@@ -707,13 +725,20 @@ mod tests {
         m.layout(&win);
         assert_eq!(win.selection(TABLE), Some(0));
         assert_eq!(win.placed(TABLE), Some([217, 123, 1006, 791]));
+        m.file_page = false;
+        m.layout(&win);
+        assert_eq!(win.placed(SUMMARY).unwrap()[..2], [238, 104]);
         Ok(())
     }
 
     #[test]
     fn a_new_reading_draws_only_the_rows_that_look_different() {
         use crate::workspace::controls::row_bounds;
-        use windows::Win32::Graphics::Gdi::{GetUpdateRect, UpdateWindow};
+        use windows::Win32::{
+            Foundation::WPARAM,
+            Graphics::Gdi::{GetUpdateRect, InvalidateRect, UpdateWindow},
+            UI::WindowsAndMessaging::{SendMessageW, WM_ERASEBKGND},
+        };
         let sample = |second: u64, sizes: [usize; 4], held: Option<u32>| Sample {
             rows: (sizes.into_iter().zip(4..))
                 .map(|(size, pid)| processes::Process {
@@ -775,7 +800,18 @@ mod tests {
             m.selected = Some(Key::Process(4, 1));
             assert!(show(&mut m, 8, [10, 25, 30, 40], None).contains(&0));
             assert_eq!(show(&mut m, 9, [10, 25, 30, 40], None), []);
-            let _ = unsafe { UpdateWindow(table) };
+            // The rows are drawn over the old ones. A list that is cleared
+            // before that would flash.
+            let mut under = crate::surface::Surface::new(40, 400).unwrap();
+            under.pixels_mut().fill(0xff12_3456);
+            let dc = WPARAM(under.destination().0 as usize);
+            unsafe { SendMessageW(table, WM_ERASEBKGND, Some(dc), None) };
+            assert!(under.pixels_mut().iter().all(|&p| p == 0xff12_3456));
+            unsafe {
+                let _ = InvalidateRect(Some(table), None, true);
+                let _ = UpdateWindow(table);
+                assert!(!GetUpdateRect(table, None, false).as_bool());
+            }
         };
         std::thread::spawn(move || crate::message::tests::unseen(work))
             .join()

@@ -192,6 +192,8 @@ struct Stream {
     buffer: Vec<u8>,
     /// Why the file could not be read or written.
     error: Option<Fault>,
+    /// Nothing is read after that.
+    until: Option<Instant>,
 }
 
 type ReadIn = unsafe extern "C" fn(Raw, *mut Stream, *mut *const c_void) -> isize;
@@ -205,6 +207,7 @@ impl Stream {
             file,
             buffer: vec![0; buffer],
             error: None,
+            until: None,
         }))
     }
 
@@ -214,6 +217,9 @@ impl Stream {
 
     unsafe extern "C" fn read(_: Raw, stream: *mut Self, data: *mut *const c_void) -> isize {
         let stream = unsafe { &mut *stream };
+        if stream.until.is_some_and(|until| Instant::now() > until) {
+            return -1;
+        }
         let result = stream.file.read(&mut stream.buffer);
         unsafe { *data = stream.buffer.as_ptr().cast() };
         stream.told(result).map_or(-1, |n| n as isize)
@@ -381,6 +387,14 @@ impl Reader {
         }
     }
 
+    /// To the next name of a packed archive can be gigabytes. The time counts
+    /// from the first one, whatever a slow drive needed until then.
+    fn limit(&mut self, time: Duration) {
+        if self.met == 1 {
+            unsafe { (*self.stream).until = Instant::now().checked_add(time) };
+        }
+    }
+
     fn fault(&self) -> Fault {
         let error = unsafe { (*self.stream).error.clone() };
         error.unwrap_or_else(|| unsafe { self.library.fault(self.raw) })
@@ -502,10 +516,13 @@ pub struct Summary {
 pub fn inspect(path: &Path, limit: Duration, stop: impl Fn() -> bool) -> Result<Summary> {
     let mut reader = Reader::open(path, None)?;
     let mut found = Summary::default();
-    let start = Instant::now();
     loop {
         match reader.entry() {
             Ok(Some(entry)) => {
+                // Tar has its names between the contents.
+                if !reader.has_index() {
+                    reader.limit(limit);
+                }
                 found.locked |= entry.locked;
                 if entry.kind == Kind::File {
                     found.files += 1;
@@ -515,11 +532,10 @@ pub fn inspect(path: &Path, limit: Duration, stop: impl Fn() -> bool) -> Result<
             Ok(None) => break,
             // Even the names are protected.
             Err(Fault::Password) => found.locked = true,
-            Err(Fault::Damaged) if found.files > 0 => found.more = true,
+            Err(Fault::Damaged) if reader.met > 0 => found.more = true,
             Err(fault) => return Err(fault),
         }
-        // Tar has its names between the contents.
-        found.more |= !reader.has_index() && start.elapsed() > limit || stop();
+        found.more |= stop();
         if found.more || reader.is_broken() {
             break;
         }
@@ -605,13 +621,36 @@ pub struct List {
     pub sums: bool,
 }
 
-/// All names. Stops early when `go` is false.
-pub fn list(path: &Path, go: impl Fn() -> bool) -> Result<List> {
+impl List {
+    /// Of those files that `takes` lets through.
+    pub fn summary(&self, takes: impl Fn(&Entry) -> bool) -> Summary {
+        let mut found = Summary {
+            more: !self.whole,
+            ..Default::default()
+        };
+        let files = self.entries.iter().filter(|e| e.kind == Kind::File);
+        for entry in files.filter(|e| takes(e)) {
+            found.files += 1;
+            found.size = found.size.saturating_add(entry.size.unwrap_or(0));
+            found.locked |= entry.locked;
+        }
+        found
+    }
+}
+
+/// All names, or those that can be read in such a time. Stops early when `go`
+/// is false.
+pub fn names(path: &Path, limit: Option<Duration>, go: impl Fn() -> bool) -> Result<List> {
     let mut reader = Reader::open(path, None)?;
     let mut found = List::default();
     while go() && found.entries.len() < NAMES {
         match reader.entry() {
-            Ok(Some(entry)) => found.entries.push(entry),
+            Ok(Some(entry)) => {
+                if let Some(limit) = limit {
+                    reader.limit(limit);
+                }
+                found.entries.push(entry);
+            }
             Ok(None) => {
                 found.whole = true;
                 break;
@@ -621,6 +660,12 @@ pub fn list(path: &Path, go: impl Fn() -> bool) -> Result<List> {
         }
     }
     found.sums = reader.has_index();
+    Ok(found)
+}
+
+/// All names, and whether a password opens the contents.
+pub fn list(path: &Path, go: impl Fn() -> bool) -> Result<List> {
+    let mut found = names(path, None, go)?;
     if found.entries.iter().any(|entry| entry.locked) {
         found.lock = match unlock(path, "") {
             Err(Fault::Locked) => Lock::Closed,
@@ -939,6 +984,32 @@ pub(crate) mod tests {
             all.push((entry, data));
         }
         Ok(all)
+    }
+
+    #[test]
+    fn names_behind_a_large_file_are_waited_for_only_so_long() {
+        let folder = folder("archive-limit");
+        let path = folder.join("a.tar.gz");
+        // Nothing that could be packed, more than is read at once.
+        let mut seed = 1u32;
+        let noise = std::iter::repeat_with(|| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        });
+        let data: Vec<_> = noise.take(BLOCK * 4).collect();
+        let mut writer = Writer::create(&path, Format::Tar, Level::Standard, None).unwrap();
+        for (name, data) in [("a.bin", &data[..]), ("b.txt", b"b")] {
+            writer.add(name, false, data.len() as u64, None).unwrap();
+            writer.write(data).unwrap();
+        }
+        writer.finish().unwrap();
+        for (limit, files) in [(Duration::ZERO, 1), (Duration::MAX, 2)] {
+            let found = names(&path, Some(limit), || true).unwrap();
+            assert_eq!((found.entries.len(), found.whole), (files, files == 2));
+            let sum = inspect(&path, limit, || false).unwrap();
+            assert_eq!((sum.files, sum.more), (files, files == 1));
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

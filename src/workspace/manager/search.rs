@@ -1,5 +1,10 @@
 //! Preserve the unfiltered view without keeping a second process snapshot.
-use super::*;
+use super::{sections::Section, *};
+use crate::workspace::process_model::{query_pid, query_port};
+use new_win::native::{
+    connections::{self, Ports},
+    details,
+};
 use std::collections::HashSet;
 
 pub(super) struct Position {
@@ -46,6 +51,7 @@ impl Manager {
         if let Some(exact) = self.model.set_filter(filter) {
             self.selected = Some(exact);
         }
+        self.keep_several(TABLE);
         if self.model.index(self.selected.as_ref()).is_none() {
             self.selected = None;
         }
@@ -59,6 +65,65 @@ impl Manager {
             let index = self.model.index(anchor.as_ref()).unwrap_or(top);
             win.restore_first_row(TABLE, index.min(self.model.rows.len() - 1));
         }
+        self.ask_clues(false);
+    }
+
+    /// What somebody searches for on a page that also looks at commands and ports.
+    fn asked(&self) -> Option<&str> {
+        let page = matches!(self.sections.shown, None | Some(Section::Details));
+        Some(self.query().trim()).filter(|query| page && !query.is_empty())
+    }
+
+    /// Reads the commands and ports that the search needs. Ports come and go, so
+    /// they are read again with every new list of processes.
+    pub(super) fn ask_clues(&mut self, again: bool) {
+        let Some(query) = self.asked() else {
+            self.model.clues = Default::default();
+            return;
+        };
+        let ports = query.split_whitespace().any(|w| query_port(w).is_some())
+            && (again || self.model.clues.ports.is_none());
+        let commands = match query_pid(query) {
+            Some(_) => Vec::new(),
+            None => self.model.unread_commands(),
+        };
+        if self.asking || scene::on() || !ports && commands.is_empty() {
+            return;
+        }
+        self.asking = self.jobs.submit(move || {
+            let mut commands = details::commands(commands);
+            for (_, text) in &mut commands {
+                *text = text.to_lowercase();
+            }
+            // Without an answer of Windows no port is found until the next list.
+            let ports = ports.then(|| connections::ports().unwrap_or_default());
+            Reply::Clues(commands, ports)
+        });
+    }
+
+    pub(super) fn clues_read(
+        &mut self,
+        win: &Window,
+        commands: Vec<((u32, u64), String)>,
+        ports: Option<Ports>,
+    ) {
+        self.asking = false;
+        if self.asked().is_none() {
+            return;
+        }
+        let clues = &mut self.model.clues;
+        let other = !commands.is_empty() || ports.is_some() && clues.ports != ports;
+        clues.commands.extend(commands);
+        clues.ports = ports.or_else(|| clues.ports.take());
+        if other && self.sections.shown.is_some() {
+            self.narrow_details(win);
+        } else if other && !self.holding {
+            self.model.steady = self.pointing(TABLE);
+            self.model.rebuild();
+            self.render(win, false);
+        }
+        // Meanwhile the search can need more.
+        self.ask_clues(false);
     }
 
     pub(super) fn focus_matches(&mut self, win: &Window) {
@@ -128,8 +193,8 @@ mod tests {
                 assert_eq!(2 * x + button_w, 2 * (512 + 506 - 17));
             }
             assert!(win.tab_stop(CLEAR_SEARCH));
-            assert_eq!(view::section_target(&win, CLEAR_SEARCH, false), FILE);
-            assert_eq!(view::section_target(&win, FILE, true), SEARCH);
+            assert_eq!(view::section_target(&win, CLEAR_SEARCH, false), FIND);
+            assert_eq!(view::section_target(&win, FIND, true), SEARCH);
         }
         win.resize_hidden(640, 420)?;
         m.file_page = true;
@@ -142,6 +207,61 @@ mod tests {
         assert!(m.before_search.is_none() && win.value(SEARCH).is_empty());
         assert_eq!(win.placed(SEARCH), Some(empty));
         assert!(!win.tab_stop(CLEAR_SEARCH));
+        Ok(())
+    }
+
+    #[test]
+    fn a_port_finds_its_process_on_both_pages_and_is_forgotten_afterwards() -> Result<()> {
+        use new_win::native::details;
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let own = std::process::id();
+        let mut win = Window::isolated(Surface::Manager)?;
+        let mut m = Manager::new(&mut win)?;
+        win.resize_hidden(1584, 800)?;
+        let answered = |m: &mut Manager| {
+            while m.asking {
+                let reply = m.jobs.inbox.recv_timeout(Duration::from_secs(10));
+                m.receive(&win, reply.unwrap());
+            }
+        };
+        let (rows, system) = processes::read(|pid| pid == own)?;
+        m.model.update(Sample {
+            rows,
+            system,
+            at: Instant::now(),
+            graphics: Default::default(),
+        });
+        let search = |m: &mut Manager, text: &str| {
+            win.text(SEARCH, text);
+            m.event(&win, Event::Change(SEARCH))
+        };
+        search(&mut m, &format!(":{port} new_win"))?;
+        assert!(m.asking);
+        answered(&mut m);
+        assert_eq!(m.model.rows.len(), 1);
+        assert_eq!(m.model.rows[0].pid, Some(own));
+        assert_eq!(m.model.clues.commands.len(), 1);
+        search(&mut m, "")?;
+        assert!(m.model.clues.commands.is_empty() && m.model.clues.ports.is_none());
+
+        m.open_section(&win, Section::Details);
+        let (rows, system) = details::list()?;
+        let other = rows
+            .iter()
+            .find(|d| d.process.pid != own && d.process.started.is_some());
+        let own_row = rows.iter().find(|d| d.process.pid == own).unwrap();
+        let keys = [&own_row.process, &other.unwrap().process]
+            .map(|p| format!("{}\n{:?}", p.pid, p.started));
+        let data = sections::Data::Details(rows, system, Instant::now());
+        m.section_read(&win, Section::Details, Ok(data));
+        search(&mut m, &format!(":{port}"))?;
+        answered(&mut m);
+        let shown = keys.map(|key| {
+            m.choose_line(&win, Section::Details, key);
+            m.chosen_process().is_some()
+        });
+        assert_eq!(shown, [true, false]);
         Ok(())
     }
 

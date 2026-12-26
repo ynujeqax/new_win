@@ -52,6 +52,14 @@ impl<T: Default + PartialEq> PrivateStore<T> {
         }
         replace(&directory.join(self.name), &data)
     }
+
+    /// Puts a file that cannot be read out of the way, so that a new one can
+    /// begin and nothing is lost for good.
+    pub fn set_aside(&self, directory: &Path) -> io::Result<()> {
+        let _lock = acquire(directory, self.lock)?;
+        let aside = directory.join(format!("{}.damaged", self.name));
+        fs::rename(directory.join(self.name), aside)
+    }
 }
 
 /// Data that has one private file of its own.
@@ -78,6 +86,23 @@ impl<T: Saved> Shared<T> {
         let mut state = self.0.0.lock().map_err(|_| ErrorKind::Other)?;
         state.1 = T::FILE.load(&state.0)?;
         Ok(state.1.clone())
+    }
+
+    /// Writes what the file says after `edit`. A damaged one is set aside, but
+    /// not one that another program holds or the disk does not give now.
+    pub fn change(&self, edit: impl FnOnce(&mut T)) -> io::Result<T> {
+        let mut data = match self.load() {
+            Err(e) if damaged(&e) => {
+                let mut state = self.0.0.lock().map_err(|_| ErrorKind::Other)?;
+                T::FILE.set_aside(&state.0)?;
+                state.1 = T::default();
+                T::default()
+            }
+            data => data?,
+        };
+        edit(&mut data);
+        self.save(&data)?;
+        Ok(data)
     }
 
     /// Taken before a worker starts, see `save_in`.
@@ -145,6 +170,21 @@ impl<T: Saved> Shared<T> {
         }
         Ok(next)
     }
+}
+
+/// Whether the same can succeed a moment later: another window writes now, or
+/// Windows denies access to a file or a part of it that is open elsewhere.
+#[cfg(windows)]
+pub(crate) fn in_use(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Whether the file itself has something else than expected, or this user can no
+/// longer decrypt it. Windows gives a number to every failure of a disk.
+#[cfg(windows)]
+pub(crate) fn damaged(error: &io::Error) -> bool {
+    let kinds = [ErrorKind::InvalidData, ErrorKind::Other];
+    kinds.contains(&error.kind()) && error.raw_os_error().is_none()
 }
 
 pub(crate) fn acquire(directory: &Path, name: &str) -> io::Result<File> {

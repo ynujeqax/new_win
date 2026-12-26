@@ -2,6 +2,7 @@
 //! Only a matching view receives a delayed "refresh" hint.
 use super::*;
 use crate::workspace;
+use new_win::{files::bookmarks::Standard, native::run};
 
 impl Files {
     pub(super) fn activate(&mut self, win: &Window) {
@@ -140,6 +141,49 @@ impl Files {
         });
     }
 
+    /// The address takes more than whole paths, as in Explorer. A name from the
+    /// open folder goes there, then come the folders of Windows, such as
+    /// "Downloads". Any other name starts a program in the open folder, such as
+    /// "cmd" or "code .". False leaves the path to the usual reading.
+    pub(super) fn typed_name(&mut self, win: &Window, text: &str, path: &Path) -> bool {
+        use std::path::Component;
+        let folder = self.pane().location.folder().map(Path::to_owned);
+        let first = path.components().next();
+        let here = match first {
+            Some(Component::CurDir | Component::ParentDir) => true,
+            Some(Component::Normal(name)) => {
+                let entries = &self.pane().location.listing.entries;
+                entries.iter().any(|e| e.name.eq_ignore_ascii_case(name))
+            }
+            _ => return false,
+        };
+        if let Some(folder) = folder.as_ref().filter(|_| here) {
+            let Ok(path) = std::path::absolute(folder.join(path)) else {
+                return false;
+            };
+            self.read(win, path, Move::Open);
+            return true;
+        }
+        if let Some(path) = Standard::called(text).and_then(shell::standard) {
+            self.read(win, path, Move::Open);
+            return true;
+        }
+        let Some((program, arguments)) = run::known(text) else {
+            return false;
+        };
+        let folder = folder.or_else(std::env::home_dir).unwrap_or_default();
+        self.submit_open(win, move || {
+            // Tests never start a program.
+            if cfg!(test) {
+                return Ok(());
+            }
+            run::start(&program, &arguments, &folder).map_err(io::Error::other)
+        });
+        self.pane_mut().draft = None;
+        self.sync(win);
+        true
+    }
+
     pub(super) fn submit_open(
         &mut self,
         win: &Window,
@@ -215,7 +259,7 @@ impl Files {
         win.error(&format!(
             "{} {}",
             win.tr("Could not open the item.", "Не вдалося відкрити об’єкт."),
-            crate::message::reason(&e)
+            win.why(&e)
         ));
     }
 

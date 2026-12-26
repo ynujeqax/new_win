@@ -6,18 +6,20 @@ use super::{
     controls::Button,
     window::{Event, Menu, Window, emit},
 };
-pub use glide::{drag, dragged, moved};
+pub use glide::{drag, dragged, moved, relit};
 use new_win::{
     native::tasks::{self, Surface},
     start::menu::pixels,
 };
 pub(crate) use paint::file_caption;
 pub(super) use paint::{
-    Beside, CARD_LINE, Emblem, FileOverlay, PARTS, block, card_size, cast, emblem, empty_tile,
-    file_overlay, kind_tile, label, name_size, panel, still, tab_line,
+    Base, Beside, CARD_LINE, Emblem, FileOverlay, PARTS, Seen, base, block, card_size, cast,
+    emblem, empty_tile, file_overlay, fills, kind_tile, label, name_size, panel, seen_button,
+    seen_text, still, tab_line,
 };
 pub use paint::{
-    background, button, clip, configure, position, reset, reshape, shade, stands, static_text,
+    Pointed, background, button, clip, configure, position, reset, reshape, shade, stands,
+    static_text,
 };
 use windows::{
     Win32::{
@@ -142,7 +144,7 @@ impl Area {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq)]
 pub struct Parts {
     pub right: i32,
     pub bottom: i32,
@@ -192,6 +194,8 @@ pub enum Text {
     Task,
     TaskNote,
     Side,
+    /// The ground of the details when they lie over a list.
+    SideOver,
     SidePath,
     /// The folder of a file whose whole path is the text.
     SideFolder,

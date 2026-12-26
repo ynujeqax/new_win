@@ -18,6 +18,7 @@ mod home;
 #[cfg(test)]
 #[path = "../../../tests/fixtures/images.rs"]
 mod images;
+mod inside;
 mod labels;
 mod model;
 mod navigation;
@@ -30,6 +31,7 @@ mod preview;
 mod queue;
 mod reads;
 mod resize;
+mod same;
 mod saved;
 mod search;
 mod share;
@@ -53,7 +55,7 @@ use super::{
     window::{Event, Modifiers, Screen, Window, held},
 };
 use new_win::{
-    files::{Column, KindFilter, Listing, Move, Page as CollectionPage, Sort},
+    files::{Column, KindFilter, Listing, Move, Page as CollectionPage, Sort, looks},
     native::{local, shell, tasks::Surface},
     start::paths::Item,
 };
@@ -119,7 +121,7 @@ const FIT_WIDTHS: u16 = 19_997;
 const SYSTEM: u16 = 19_989;
 const ELEVATED: u16 = 19_988;
 /// The number of a column is added.
-const SHOW_COLUMN: u16 = 19_990;
+const SHOW_COLUMN: u16 = 19_964;
 const SHOW_COLUMN_END: u16 = SHOW_COLUMN + COLUMNS.len() as u16;
 const PREVIEW_PREV: u16 = HIDDEN + 1;
 const PREVIEW_NEXT: u16 = PREVIEW_PREV + 1;
@@ -215,8 +217,9 @@ const PIC_WITH: u16 = PIC_OPEN + 1;
 const PIC_USAGE: u16 = PIC_WITH + 1;
 const PIC_COPY: u16 = PIC_USAGE + 1;
 const PIC_ROUTE: u16 = PIC_COPY + 1;
+const PIC_BIN: u16 = PIC_ROUTE + 1;
 /// The strongest colours of an image.
-const PIC_COLOR: u16 = PIC_ROUTE + 1;
+const PIC_COLOR: u16 = PIC_BIN + 1;
 const PIC_COLOR_END: u16 = PIC_COLOR + 5;
 /// The tools under an image, and the only one under a page.
 const PIC_LEFT: u16 = PIC_COLOR_END;
@@ -262,8 +265,9 @@ const QUEUE_NAV: u16 = GROUP_END;
 const QUEUE_CLEAR: u16 = QUEUE_NAV + 1;
 /// Captions of the parts of the list.
 const QUEUE_PART: u16 = QUEUE_CLEAR + 1;
-/// Every visible transfer has a card or a row and two buttons over it.
-const QUEUE_MAIN: u16 = QUEUE_PART + 3;
+/// Every visible transfer has a card or a row and up to three buttons over it.
+const QUEUE_CHECK: u16 = QUEUE_PART + 3;
+const QUEUE_MAIN: u16 = QUEUE_CHECK + QUEUE_SLOTS as u16;
 const QUEUE_STOP: u16 = QUEUE_MAIN + QUEUE_SLOTS as u16;
 const QUEUE_ITEM: u16 = QUEUE_STOP + QUEUE_SLOTS as u16;
 const QUEUE_END: u16 = QUEUE_ITEM + QUEUE_SLOTS as u16;
@@ -311,6 +315,11 @@ const PHONE_END: u16 = PHONE_CARD + phone::CARDS as u16;
 /// The phones in the sidebar.
 const PHONE_NAV: u16 = PHONE_END;
 const PHONE_NAV_END: u16 = PHONE_NAV + 4;
+/// It stands beside EMPTY_SEARCH.
+const EMPTY_INSIDE: u16 = PHONE_NAV_END;
+/// Commands of the card with the facts of a file.
+const CARD_SUM: u16 = EMPTY_INSIDE + 1;
+const CARD_TRUST: u16 = CARD_SUM + 1;
 const QUEUE_SLOTS: usize = 16;
 const NEEDS_REFRESH: (&str, &str) = (
     "Item changed or unavailable. Refresh with F5.",
@@ -332,12 +341,14 @@ const OFFER_TIMER: usize = 13;
 const READ_TIMER: usize = 14;
 const CHOICE_TIMER: usize = 15;
 const COPIED_TIMER: usize = 16;
-const COLUMNS: [Column; 5] = [
+const FILM_TIMER: usize = 17;
+const COLUMNS: [Column; 6] = [
     Column::Name,
     Column::Kind,
     Column::Size,
     Column::Modified,
     Column::Label,
+    Column::Created,
 ];
 const COLUMN_LABELS: [(&str, &str); COLUMNS.len()] = [
     ("Name", "Ім’я"),
@@ -345,11 +356,12 @@ const COLUMN_LABELS: [(&str, &str); COLUMNS.len()] = [
     ("Size", "Розмір"),
     ("Modified", "Змінено"),
     ("Label", "Мітка"),
+    ("Created", "Створено"),
 ];
 
 pub fn open(path: Option<PathBuf>, select: Option<OsString>) -> Result<()> {
     let path = match path {
-        Some(input) => std::path::absolute(input).map_err(Error::from)?,
+        Some(input) => usual(&input).map_err(Error::from)?,
         None if select.is_none() => {
             let mut win = Window::new(Surface::Files)?;
             let tab = Tab::new(Pane::home(&win));
@@ -417,6 +429,7 @@ impl Files {
             fitting: false,
             labels: labels::State::default(),
             commands: commands::State::default(),
+            looks: None,
             sharing: None,
             compact_details: false,
             panel: details::Panel::default(),
@@ -433,6 +446,7 @@ impl Files {
             #[cfg(test)]
             search_store: None,
             tabs: vec![tab],
+            closed: Vec::new(),
             active: 0,
             tab_offset: 0,
             tab_drag: None,
@@ -459,6 +473,7 @@ impl Files {
             preview: None,
             behind: None,
             facts: preview::View::default(),
+            loudness: (1., false),
             preview_job: None,
             scan: None,
             size_due: None,
@@ -477,6 +492,7 @@ impl Files {
         state.find_interrupted();
         state.read_widths();
         if !cfg!(test) {
+            state.looks = shell::data_dir().ok().map(looks::Store::new);
             state.watch_phones();
             state.watch_drives();
         }
@@ -488,6 +504,8 @@ enum Reply {
     Thumbnail(Token, io::Result<local::image::Thumbnail>),
     Signs(i32, gallery::Answer),
     Search(Token, io::Result<new_win::files::tree::Tree>),
+    Inside(Token, inside::News),
+    Same(Token, same::News),
     Space(Token, home::Readings),
     /// What is inside a pinned folder.
     Folder(Token, home::Answer),
@@ -531,7 +549,8 @@ enum Reply {
     Picture(Token, io::Result<(Item, local::image::Picture)>),
     Document(Token, io::Result<preview::Document>),
     Media(Token, io::Result<preview::Opened>),
-    About(Token, Option<String>, io::Result<preview::Read>),
+    About(Token, preview::Beside, io::Result<preview::Read>),
+    Sum(Token, preview::News),
     /// The program that opens a file.
     Program(PathBuf, Option<String>),
     /// The player has something new to show.
@@ -543,6 +562,7 @@ enum Reply {
     Size(Token, io::Result<local::Size>),
     /// Loaded, or saved after a choice.
     SizeMode(bool, io::Result<new_win::files::sizes::Mode>),
+    Look,
     Widths(bool, io::Result<new_win::files::columns::Widths>),
     /// Whether a folder was to be added to Start.
     Start(bool, io::Result<()>),
@@ -555,6 +575,8 @@ struct Files {
     fitting: bool,
     labels: labels::State,
     commands: commands::State,
+    /// None in tests that do not ask for it.
+    looks: Option<looks::Store>,
     sharing: Option<shell::share::Session>,
     compact_details: bool,
     panel: details::Panel,
@@ -571,6 +593,8 @@ struct Files {
     #[cfg(test)]
     search_store: Option<new_win::start::scope::Store>,
     tabs: Vec<Tab>,
+    /// Closed ones with their places in the row, the last one at the end.
+    closed: Vec<(usize, Tab)>,
     active: usize,
     tab_offset: usize,
     tab_drag: Option<drag::TabDrag>,
@@ -599,6 +623,8 @@ struct Files {
     /// The folder as it looks under the card of a preview.
     behind: Option<preview::Behind>,
     facts: preview::View,
+    /// How loud the last sound or video was, and whether it was silent.
+    loudness: (f64, bool),
     preview_job: Option<Token>,
     scan: Option<Token>,
     size_due: Option<Instant>,
@@ -748,6 +774,7 @@ impl Files {
             reply,
             Reply::Size(..)
                 | Reply::SizeMode(..)
+                | Reply::Look
                 | Reply::Widths(..)
                 | Reply::Saved(_)
                 | Reply::Links(_)
@@ -775,6 +802,8 @@ impl Files {
             Reply::Thumbnail(token, image) => self.thumbnail_ready(win, &token, image),
             Reply::Signs(side, answer) => self.signs_ready(win, side, answer),
             Reply::Search(token, result) => self.search_ready(win, token, result),
+            Reply::Inside(token, news) => self.inside_ready(win, &token, news),
+            Reply::Same(token, news) => self.same_ready(win, &token, news),
             Reply::Space(token, result) => self.space_ready(win, &token, result),
             Reply::Folder(token, answer) => self.folder_ready(win, &token, answer),
             Reply::CardPicture(token, picture) => self.picture_ready(win, &token, picture),
@@ -809,6 +838,7 @@ impl Files {
             Reply::Discarded(folder, result) => self.discarded(win, &folder, result),
             Reply::Refreshed(path, result) => self.refreshed(win, path, result),
             Reply::Size(token, size) => self.show_size(win, token, size),
+            Reply::Look => {}
             Reply::SizeMode(saving, mode) => self.sizes_ready(win, saving, mode),
             Reply::Widths(saving, widths) => self.widths_ready(win, saving, widths),
             Reply::Start(add, result) => self.start_changed(win, add, result),
@@ -817,7 +847,8 @@ impl Files {
             Reply::Document(token, data) => self.show_document(win, token, data),
             Reply::Media(token, data) => self.show_media(win, token, data),
             Reply::Playing => self.refresh_player(win),
-            Reply::About(token, app, data) => self.show_about(win, &token, app, data),
+            Reply::About(token, beside, data) => self.show_about(win, &token, beside, data),
+            Reply::Sum(token, news) => self.sum_ready(win, &token, news),
             Reply::Wave(token, bars) => self.wave_ready(win, token, bars),
             Reply::Turned(token, page) => self.page_ready(win, token, page),
             Reply::Program(path, name) => self.show_program(win, &path, name),
@@ -886,12 +917,12 @@ impl Files {
             }
             SPLIT => self.tab_mut().split(),
             MERGE => self.tab_mut().close_pane(),
-            CLOSE_TAB => return self.remove_tab(win, self.active),
+            CLOSE_TAB => return self.close_tab(win, self.active),
             NEXT_TAB => self.active = (self.active + 1) % self.tabs.len(),
             PREV_TAB => self.active = (self.active + self.tabs.len() - 1) % self.tabs.len(),
             TAB_X..TAB_X_END => {
                 let i = self.tab_offset + usize::from(id - TAB_X);
-                return self.remove_tab(win, i);
+                return self.close_tab(win, i);
             }
             TAB..TAB_END => {
                 let i = self.tab_offset + (id - TAB) as usize;
@@ -900,6 +931,9 @@ impl Files {
                 }
             }
             _ => return,
+        }
+        if matches!(id, SPLIT | MERGE) {
+            win.turn_softly();
         }
         self.show_tab(win);
         // The pane can be half as high now.
@@ -914,6 +948,8 @@ impl Files {
         self.sync(win);
         self.layout(win);
         self.render_tables(win);
+        // Its files can have come while another tab was open.
+        self.dispatch_inside(win);
         win.focus(self.content_focus());
         self.await_page(win);
     }
@@ -937,7 +973,7 @@ impl Files {
                     return true;
                 }
                 let path = typed_path(&value);
-                if !path.as_os_str().is_empty() {
+                if !path.as_os_str().is_empty() && !self.typed_name(win, &value, &path) {
                     self.read(win, path, Move::Open);
                 }
                 win.focus(self.content_focus());
@@ -1028,7 +1064,7 @@ impl Files {
                 {
                     if let Some(item) = self.pane().search_item() {
                         if let Err(error) = super::diagnose(item) {
-                            win.error(&error.to_string());
+                            win.error(&win.why(&error));
                         }
                     } else if let Some(target) = self.pane().listed() {
                         self.launch_listed(win, target);
@@ -1043,16 +1079,32 @@ impl Files {
                     win.error(&error.message());
                 }
             }
-            operations::CUT..=operations::UNDO => self.change_files(win, id),
+            operations::DIFFERENT => self.select_different(win),
+            operations::EXTRA => self.select_extra(win),
+            operations::CUT..=operations::UNDO
+            | operations::COPY_ACROSS..=operations::GATHER
+            | operations::REDO => self.change_files(win, id),
             _ => self.change(win, id),
         }
     }
 }
 
-/// "%TEMP%\logs" as Windows shows it. An unknown name stays as typed.
 /// A path that was typed or pasted. "Copy as path" puts it in quotes.
 fn typed_path(text: &str) -> PathBuf {
-    with_variables(text.trim_matches(|c: char| c == '"' || c.is_whitespace())).into()
+    let text = text.trim_matches(|c: char| c == '"' || c.is_whitespace());
+    let path = PathBuf::from(with_variables(text));
+    let usual = path.is_absolute().then(|| usual(&path).ok());
+    usual.flatten().unwrap_or(path)
+}
+
+/// The one address of a folder, however it was written. "C:/a/../b/" is
+/// "C:\b", or its order, its view and its place in the tree would be others.
+fn usual(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    Ok(match path.file_name() {
+        Some(_) => path.components().collect(),
+        None => path,
+    })
 }
 
 /// Ctrl+L, Alt+D and F4, as in Explorer.
@@ -1065,6 +1117,7 @@ fn asks_address(key: VIRTUAL_KEY, mods: Modifiers) -> bool {
     }
 }
 
+/// "%TEMP%\logs" as Windows shows it. An unknown name stays as typed.
 fn with_variables(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some((before, tail)) = rest.split_once('%') {
@@ -1185,10 +1238,20 @@ impl Screen for Files {
     }
 
     fn close(&mut self, win: &Window) -> bool {
+        // The second time comes after the last transfer.
+        if !self.queue.closing {
+            self.keep_tabs();
+        }
         self.close_queue(win)
     }
 
     fn event(&mut self, win: &Window, e: Event) -> Result<()> {
+        if matches!(e, Event::SessionEnds) {
+            if !self.queue.closing {
+                self.keep_tabs();
+            }
+            return Ok(());
+        }
         if matches!(e, Event::Change(FIND)) {
             self.find_changed(win);
         }
@@ -1210,6 +1273,7 @@ impl Screen for Files {
                         | QUEUE_TIMER
                         | ARCHIVE_TIMER
                         | PLAY_TIMER
+                        | FILM_TIMER
                         | ABOUT_TIMER
                         | OFFER_TIMER
                         | READ_TIMER
@@ -1329,7 +1393,7 @@ impl Screen for Files {
             Event::Context(SAVED, point) if self.saved_group().is_some() => {
                 self.saved_menu(win, point)?
             }
-            Event::Button(id @ (EMPTY_SEARCH..=EMPTY_RETRY | EMPTY_CREATE)) => {
+            Event::Button(id @ (EMPTY_SEARCH..=EMPTY_RETRY | EMPTY_CREATE | EMPTY_INSIDE)) => {
                 self.empty_action(win, id);
             }
             Event::Button(PATH_MENU) => self.path_menu(win)?,
@@ -1393,8 +1457,11 @@ impl Screen for Files {
             }
             Event::Context(PREVIEW, point) => self.text_menu(win, point)?,
             Event::Timer(PLAY_TIMER) => self.refresh_player(win),
+            Event::Timer(FILM_TIMER) => self.advance_film(win),
             Event::Timer(ARCHIVE_TIMER) => self.browse_timer(win),
-            Event::Button(id @ (QUEUE_CLEAR | QUEUE_MAIN..QUEUE_END)) => self.queue_button(win, id),
+            Event::Button(id @ (QUEUE_CLEAR | QUEUE_CHECK..QUEUE_END)) => {
+                self.queue_button(win, id)
+            }
             Event::Scroll(hwnd, delta) if hwnd == win.handle && self.queue_shown() => {
                 self.queue_wheel(win, delta)
             }
@@ -1411,6 +1478,8 @@ impl Screen for Files {
             }
             Event::Button(PROPERTIES) => {}
             Event::Button(operations::SHOW_ITEM) => self.show_facts_folder(win),
+            Event::Button(CARD_SUM) => self.sum_pressed(win),
+            Event::Button(CARD_TRUST) => self.trust_file(win),
             Event::Button(PIC_ROUTE) if self.facts_shown() => self.copy_facts_path(win),
             Event::Button(id @ PICTURE..PIC_END) => self.picture_button(win, id),
             Event::Blur(PIC_PAGE) => self.number_page(win),
@@ -1524,6 +1593,12 @@ impl Screen for Files {
         if self.resize_key(win, key, id, mods) {
             return true;
         }
+        if key == VK_F1 && mods.plain() || key == VK_P && mods.ctrl && mods.shift && !mods.alt {
+            if let Err(error) = self.all_commands(win) {
+                win.error(&win.why(&error.into()));
+            }
+            return true;
+        }
         if self.cards_visible() && self.card_key(win, key, id, mods) {
             return true;
         }
@@ -1607,6 +1682,7 @@ impl Screen for Files {
         }
         match key {
             VK_A if list && ctrl && !alt && !shift => self.select_all_rows(win, id),
+            VK_A if list && ctrl && !alt => self.invert_rows(win, id),
             VK_2 | VK_6 if list && ctrl && shift && !alt && self.preview.is_none() => {
                 self.switch_view(win, key == VK_2)
             }
@@ -1647,6 +1723,8 @@ impl Screen for Files {
                 if self.pane().kind != KindFilter::All
                     || self.pane().label.is_some()
                     || self.pane().depth.active()
+                    || self.pane().inside.is_some()
+                    || self.pane().same.is_some()
                     || !self.pane().filter.is_empty()
                     || self.filter_pending =>
             {
@@ -1664,18 +1742,15 @@ impl Screen for Files {
             VK_UP if alt => self.action(win, UP),
             VK_DOWN if alt && matches!(id, ADDRESS | PATH_MENU) => {
                 if let Err(error) = self.path_menu(win) {
-                    win.error(&error.to_string());
+                    win.error(&win.why(&error.into()));
                 }
             }
             VK_BACK if list => self.action(win, BACK),
             VK_F5 => self.action(win, REFRESH),
-            VK_F6 => {
-                let rank = self.tab().active_number() % self.tab().panes.len();
-                let index = self.tab().visual_order()[rank];
-                self.activate_pane(win, index);
-            }
+            VK_F6 => self.next_pane(win),
             _ if asks_address(key, mods) => self.edit_field(win, ADDRESS),
             VK_F if ctrl => self.edit_field(win, FIND),
+            VK_T if ctrl && shift => self.reopen_tab(win),
             VK_T if ctrl => self.change(win, ADD_TAB),
             VK_PRIOR | VK_NEXT if ctrl && shift && !alt => {
                 self.shift_tab(win, self.active, key == VK_NEXT);

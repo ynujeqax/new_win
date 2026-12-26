@@ -9,7 +9,7 @@ use crate::workspace::{
 use local::media::{self, Details, Media};
 use picture::State;
 use std::time::Duration;
-use windows::Win32::{Foundation::RECT, Graphics::Gdi::InvalidateRect};
+use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetClientRect};
 
 const STEP: Duration = Duration::from_secs(5);
 /// The buttons on a full screen stay this long after the last movement.
@@ -185,6 +185,8 @@ impl Files {
         };
         match media {
             Ok(media) => {
+                let _ = media.set_volume(self.loudness.0);
+                let _ = media.mute(self.loudness.1);
                 if unseen {
                     s.canvas.notice.set(Some((
                         "Windows cannot show the picture of this video, only play its sound.",
@@ -200,6 +202,7 @@ impl Files {
                     playing: Default::default(),
                     controls: true.into(),
                     track: PIC_TRACK,
+                    shown: Default::default(),
                 });
                 if sound {
                     let token = Token::default();
@@ -248,7 +251,8 @@ impl Files {
             return;
         };
         player.media.listen();
-        if player.media.failed() && s.canvas.notice.get().is_none() {
+        if player.media.failed() && s.canvas.notice.get() == s.remark {
+            s.remark = None;
             s.canvas.notice.set(Some((
                 "Playback stopped. The file may be damaged.",
                 "Відтворення зупинено. Можливо, файл пошкоджено.",
@@ -256,7 +260,8 @@ impl Files {
             win.repaint(PICTURE);
         }
         let playing = player.media.playing();
-        if player.playing.replace(playing) != playing {
+        let changed = player.plays(playing);
+        if changed {
             if playing {
                 win.timer(PLAY_TIMER, 100);
             } else {
@@ -265,15 +270,22 @@ impl Files {
             s.player_buttons(win);
             win.repaint(PICTURE);
         }
-        let areas = [s.canvas.video_area(), s.canvas.times_area()];
-        s.show_position(win, &areas);
+        s.repaint_part(win, s.canvas.video_area());
+        // A video asks for every picture, and its time stays for a second.
+        let mut track = RECT::default();
+        let _ = unsafe { GetClientRect(win.child(PIC_TRACK), &mut track) };
+        let look = Some(player.look(track.right, win.dpi()));
+        if player.shown.get() != look || changed || !playing {
+            s.show_position(win);
+            player.shown.set(look);
+        }
         let resting = s.moved.is_none_or(|at| at.elapsed() > REST);
         if win.filled() && playing && resting && player.controls.get() {
             self.show_controls(win, false);
         }
     }
 
-    pub(super) fn show_controls(&mut self, win: &Window, on: bool) {
+    pub(in crate::workspace::files) fn show_controls(&mut self, win: &Window, on: bool) {
         let Some(Preview::Picture(s)) = &mut self.preview else {
             return;
         };
@@ -289,6 +301,7 @@ impl Files {
                 win.focus(PICTURE);
             }
             self.layout(win);
+            crate::workspace::controls::renew_cursor(win.child(PICTURE));
         }
     }
 
@@ -319,7 +332,7 @@ impl Files {
                 at.saturating_sub(STEP)
             };
             let _ = player.media.seek(to);
-            s.show_position(win, &[s.canvas.times_area()]);
+            s.show_position(win);
         }
     }
 
@@ -329,6 +342,7 @@ impl Files {
         {
             let _ = player.media.set_volume(player.media.volume() + by);
             let _ = player.media.mute(false);
+            self.loudness = (player.media.volume(), false);
             s.player_buttons(win);
         }
     }
@@ -379,7 +393,7 @@ impl Files {
             && let Some(player) = s.canvas.player.get()
         {
             let _ = player.media.seek(to);
-            s.show_position(win, &[s.canvas.times_area()]);
+            s.show_position(win);
         }
     }
 
@@ -396,6 +410,7 @@ impl Files {
             PIC_AHEAD => self.step_preview(win, true),
             PIC_SOUND => {
                 let _ = player.media.mute(!player.media.muted());
+                self.loudness.1 = player.media.muted();
                 s.player_buttons(win);
             }
             PIC_FULL if player.video().is_some() => self.set_full(win, !win.filled()),
@@ -541,10 +556,17 @@ impl State {
         format!("{} {now} / {end}", win.tr("Position", "Позиція"))
     }
 
-    pub(super) fn show_position(&self, win: &Window, areas: &[Option<RECT>]) {
-        for area in areas.iter().flatten() {
-            let _ = unsafe { InvalidateRect(Some(win.child(PICTURE)), Some(area), false) };
+    fn repaint_part(&self, win: &Window, area: Option<RECT>) {
+        if let Some(area) = area {
+            super::repaint(win, area);
         }
+    }
+
+    pub(super) fn show_position(&self, win: &Window) {
+        if let Some(player) = self.canvas.player.get() {
+            player.shown.set(None);
+        }
+        self.repaint_part(win, self.canvas.times_area());
         let name = self.position(win);
         if win.value(PIC_TRACK) != name {
             win.text(PIC_TRACK, &name);

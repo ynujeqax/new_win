@@ -133,7 +133,8 @@ impl Section {
                 ("System info", "Відомості про систему"),
                 Some(System),
             ),
-            Startup | Details | Services | Network | Storage | Sensors | System | Settings => {
+            Startup | Details | Services | Network | Storage | Sensors | System | Tweaks
+            | Settings => {
                 return None;
             }
         })

@@ -135,17 +135,18 @@ impl Files {
         shell::data_dir().ok().map(Store)
     }
 
-    /// Another window may have changed the labels.
-    pub(super) fn check_labels(&mut self) {
+    /// Another window may have changed the labels. False when they have to be
+    /// looked at once more.
+    pub(super) fn check_labels(&mut self) -> bool {
         if self.labels.reading {
-            return;
+            return false;
         }
         let Some(store) = self.label_store() else {
-            return;
+            return false;
         };
         let stamp = store.stamp();
         if stamp == self.labels.seen {
-            return;
+            return true;
         }
         self.labels.reading = self
             .jobs
@@ -153,6 +154,7 @@ impl Files {
         if self.labels.reading {
             self.labels.seen = stamp;
         }
+        self.labels.reading
     }
 
     pub(super) fn labels_ready(&mut self, win: &Window, update: Update) {
@@ -160,14 +162,22 @@ impl Files {
         let labels = match update.labels {
             Ok(labels) => labels,
             Err(error) => {
-                if update.task != Task::Load {
-                    let text = win.tr(
+                let text = if update.task != Task::Load {
+                    win.tr(
                         "Could not save color labels",
                         "Не вдалося зберегти кольорові мітки",
-                    );
-                    win.error(&format!("{text}\n\n{}", crate::message::reason(&error)));
-                }
-                return;
+                    )
+                } else if Store::waits(&error) {
+                    self.labels.seen = None;
+                    self.watch.settings.labels = true;
+                    return;
+                } else {
+                    win.tr(
+                        "Could not read color labels",
+                        "Не вдалося прочитати кольорові мітки",
+                    )
+                };
+                return win.error(&format!("{text}\n\n{}", win.why(&error)));
             }
         };
         let before = used();
@@ -468,15 +478,13 @@ impl Files {
     }
 
     /// Labels stay on this computer, on volumes with stable identities.
-    pub(super) fn accepts_loss(&self, win: &Window, paths: &[PathBuf]) -> bool {
-        let origin = self.pane().location.listing.origin;
+    pub(super) fn accepts_loss(&self, win: &Window, paths: &[PathBuf], to: &Path) -> bool {
         let labels = CURRENT.with_borrow(Arc::clone);
-        if labels.is_empty() || matches!(origin, FolderOrigin::Local(_)) {
-            return true;
-        }
         let marked =
             |path: &PathBuf| labels::key_at(path).is_some_and(|k| labels.get(&k).is_some());
-        !paths.iter().any(marked)
+        labels.is_empty()
+            || !paths.iter().any(marked)
+            || matches!(FolderOrigin::read(to), FolderOrigin::Local(_))
             || win.confirm_action(
                 win.tr(
                     "Move without color labels?\nThis location cannot keep them.",
@@ -490,10 +498,18 @@ impl Files {
     /// Name of the type and label that narrow the list.
     pub(super) fn narrowed_by(win: &Window, pane: &Pane) -> String {
         let label = pane.label.map(|label| name(label, win.uk()));
-        match (pane.kind, label) {
+        let name = match (pane.kind, label) {
             (KindFilter::All, Some(label)) => label.to_owned(),
             (kind, None) => Self::kind_label(win, kind).to_owned(),
             (kind, Some(label)) => format!("{}  ·  {label}", Self::kind_label(win, kind)),
+        };
+        let name = match pane.inside {
+            Some(_) => format!("{name}  ·  {}", win.tr("contents", "вміст")),
+            None => name,
+        };
+        match pane.same {
+            Some(_) => format!("{name}  ·  {}", win.tr("copies", "однакові")),
+            None => name,
         }
     }
 }

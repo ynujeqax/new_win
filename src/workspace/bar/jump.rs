@@ -4,6 +4,7 @@ use super::{
     flyout::{self, Item, Panel, Style},
     *,
 };
+use crate::message::process::{self, Kind, Question};
 use new_win::{
     files::bookmarks::{self, Collection},
     start::paths,
@@ -23,6 +24,7 @@ const PERFORMANCE: u16 = 906;
 const TASK: u16 = 907;
 const ELEVATED: u16 = 908;
 const LOCATION: u16 = 909;
+const END: u16 = 910;
 const WIDTH: i32 = 286;
 const ROW: i32 = crate::theme::size::NAV;
 /// The commands of a program mostly take 40 to 80 ms.
@@ -33,6 +35,7 @@ pub(super) struct View {
     /// The rows keep their windows even when the bar changes behind them.
     group: Group,
     title: String,
+    hung: Option<Hung>,
     pinned: bool,
     movable: bool,
     art: Option<flyout::Art>,
@@ -63,6 +66,62 @@ fn names(places: &[&Path]) -> Vec<String> {
         )
     });
     full.collect()
+}
+
+/// A window that does not answer, with its owner.
+#[derive(Clone)]
+struct Hung {
+    target: Target,
+    image: PathBuf,
+    window: String,
+}
+
+impl Hung {
+    fn of(task: &Task) -> Option<Self> {
+        let (target, image) = task.target.hung()?;
+        Some(Self {
+            target,
+            image,
+            window: task.title.clone(),
+        })
+    }
+
+    /// The same question as in Task Manager.
+    fn agreed(&self, win: &Window, group: &Group, title: &str) -> bool {
+        // The button can belong to the picture that Windows shows instead.
+        let own = matches!(&group.app, AppKey::Image(path) if *path == self.image);
+        let stem = self.image.file_stem().unwrap_or_default().to_string_lossy();
+        let name = if own { title } else { &stem };
+        let question = Question {
+            title: format!("{} {name}?", win.tr("End", "Завершити")),
+            about: win
+                .tr(
+                    "Windows will force this process to close.",
+                    "Windows примусово закриє цей процес.",
+                )
+                .into(),
+            image: Some(&self.image),
+            name,
+            window: self.window.clone(),
+            side: format!("PID {}", self.target.pid()),
+            members: &[],
+            open: false,
+            warning: [
+                win.tr(
+                    "Unsaved changes may be lost.",
+                    "Незбережені зміни може бути втрачено.",
+                ),
+                win.tr(
+                    "If the app is only busy, it will answer again after a while.",
+                    "Якщо програма лише зайнята, згодом вона знову відповість.",
+                ),
+            ],
+            kind: Kind::Danger,
+            action: win.tr("End task", "Завершити"),
+            refuse: None,
+        };
+        process::show(win.handle, win.uk(), &question)
+    }
 }
 
 impl View {
@@ -120,6 +179,11 @@ impl View {
                 }
             };
             rows.push((CLOSE, "\u{e711}", text));
+        }
+        // A request to close waits as long as the window does not answer.
+        if self.hung.is_some() {
+            let text = win.tr("End task (not responding)", "Завершити (не відповідає)");
+            rows.push((END, "\u{e7ba}", text.into()));
         }
         rows
     }
@@ -223,6 +287,7 @@ impl Bar {
         let mut view = View {
             panel: Panel::new(win, id, &title)?,
             title,
+            hung: group.windows.iter().find_map(Hung::of),
             pinned: pin.is_some(),
             // The mouse simply drags the button.
             movable: keyboard && self.layout.visible > 1,
@@ -323,6 +388,7 @@ impl Bar {
         let recent = nth(RECENT).and_then(|n| view.about.recent.get(n)).cloned();
         let recent = recent.zip(view.about.file.clone());
         let (group, pinned, file) = (view.group.clone(), view.pinned, view.file.clone());
+        let (hung, title) = (view.hung.clone(), view.title.clone());
         self.hide_panel(win);
         match id {
             OPEN => self.another(win, &group),
@@ -332,11 +398,7 @@ impl Bar {
             ELEVATED => {
                 let Some(file) = file else { return };
                 let owner = win.handle.0 as usize;
-                self.start_job(win, move || match shell::run_elevated(owner, &file) {
-                    // The answer "No" is not a fault.
-                    Err(error) => new_win::native::run::refused(&error),
-                    Ok(()) => true,
-                });
+                self.start_job(win, move || actions::elevated(owner, &file));
             }
             LOCATION => {
                 let Some(file) = file else { return };
@@ -356,6 +418,16 @@ impl Bar {
             CLOSE => {
                 let all = group.windows.iter().map(|t| t.target).collect();
                 self.close_windows(win, all);
+            }
+            END => {
+                let Some(hung) = hung else { return };
+                if hung.agreed(win, &group, &title) {
+                    // It can have answered again while the question was open,
+                    // and then nothing has to be lost.
+                    self.start_job(win, move || {
+                        hung.target.hung().is_none() || hung.target.end().is_ok()
+                    });
+                }
             }
             _ => {
                 if let Some(offer) = offer {
@@ -497,6 +569,76 @@ mod tests {
         drop(bar);
         fs::remove_dir_all(&root)?;
         Ok(())
+    }
+
+    #[test]
+    fn a_program_that_does_not_answer_is_ended_from_its_menu() -> Result<()> {
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "NEW_WIN_HANGS_CHILD";
+        const NAME: windows::core::PCWSTR = windows::core::w!("new_win hangs for a test");
+        let class = windows::core::w!("STATIC");
+        if std::env::var_os(CHILD).is_some() {
+            let style = WS_OVERLAPPEDWINDOW;
+            let ex = WINDOW_EX_STYLE(0);
+            unsafe { CreateWindowExW(ex, class, NAME, style, 0, 0, 9, 9, None, None, None, None) }?;
+            // Nobody reads the messages of the window. It is never shown.
+            std::thread::sleep(Duration::from_secs(40));
+            return Ok(());
+        }
+        let test =
+            "workspace::bar::jump::tests::a_program_that_does_not_answer_is_ended_from_its_menu";
+        let mut child = Command::new(std::env::current_exe()?)
+            .args(["--exact", test])
+            .env(CHILD, "1")
+            .stdout(Stdio::null())
+            .spawn()?;
+        let start = Instant::now();
+        let target = loop {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            let window = unsafe { FindWindowW(class, NAME) };
+            let target = window.ok().and_then(Target::capture);
+            if let Some(target) = target.filter(|t| t.pid() == child.id()) {
+                break target;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let task = Task {
+            target,
+            app: AppKey::Image(r"C:\new_win-test\one.exe".into()),
+            title: "Document".into(),
+            active: false,
+        };
+        let open = |bar: &mut Bar, win: &Window| -> Result<bool> {
+            let at = bar.buttons.iter().position(|g| g.app == task.app);
+            bar.jump_panel(win, FIRST + at.unwrap() as u16, true)?;
+            Ok(view(bar).order.contains(&END))
+        };
+        crate::message::tests::unseen(|| {
+            let mut win = Window::isolated(Surface::Bar)?;
+            let mut bar = Bar::build(&mut win, None, Writers::new())?;
+            win.resize_hidden(1440, 48)?;
+            let _ = unsafe { ShowWindow(win.handle, SW_SHOWNOACTIVATE) };
+            bar.inventory.update(vec![task.clone()]);
+            bar.layout(&win);
+            assert!(!open(&mut bar, &win)?, "it was busy only for a moment");
+            // Windows waits some seconds before it says so.
+            while target.hung().is_none() {
+                assert!(start.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(open(&mut bar, &win)?);
+            bar.jump_click(&win, END);
+            assert!(child.try_wait()?.is_none(), "nobody agreed");
+            assert!(open(&mut bar, &win)?);
+            let asked = crate::message::tests::agree(|| bar.jump_click(&win, END));
+            // The name comes from the file that really runs.
+            let image = std::env::current_exe()?;
+            let name = image.file_stem().unwrap().to_string_lossy().into_owned();
+            assert_eq!(asked, [format!("End {name}?")]);
+            assert_eq!(child.wait()?.code(), Some(1));
+            assert_eq!(target.hung(), None);
+            Ok(())
+        })
     }
 
     #[test]

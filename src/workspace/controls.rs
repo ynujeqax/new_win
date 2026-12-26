@@ -19,7 +19,9 @@ use windows::{
 };
 
 pub(super) mod chart;
+pub(super) mod drift;
 pub(super) mod gallery;
+pub(super) mod knob;
 pub(super) mod meter;
 pub(super) mod picture;
 pub(super) mod reader;
@@ -27,6 +29,7 @@ mod scroll;
 mod selection;
 pub(super) mod sheet;
 pub(super) mod spec;
+pub(super) mod way;
 pub use selection::{Selection, selected};
 pub(super) use selection::{advance_selection, finish_selection, selection_busy};
 
@@ -34,6 +37,11 @@ pub trait Rows {
     fn len(&self) -> usize;
     fn value(&self, row: usize, column: usize) -> String;
     fn multiple(&self) -> bool {
+        false
+    }
+    /// Ctrl and Shift choose more than one row, as in a list of files. It stays
+    /// a simple list in all else: no frame is drawn with the mouse.
+    fn several(&self) -> bool {
         false
     }
     fn is_folder(&self, _row: usize) -> bool {
@@ -58,7 +66,12 @@ pub trait Rows {
     fn branch(&self, _row: usize) -> Option<Branch> {
         None
     }
-    /// Cut, and waiting to be pasted.
+    /// How many rows of its tree lead to the row. None where the rows below a
+    /// branch are never branches themselves.
+    fn depth(&self, _row: usize) -> Option<usize> {
+        None
+    }
+    /// Cut, and waiting to be pasted. The name is quieter than the others.
     fn cut(&self, _row: usize) -> bool {
         false
     }
@@ -129,6 +142,12 @@ pub enum Branch {
     Open,
     Leaf,
     Child,
+}
+
+/// How far a row of a tree stands to the right. A very deep one goes no further,
+/// or its name would have no room.
+pub fn indent(depth: Option<usize>) -> i32 {
+    16 * depth.unwrap_or(0).min(6) as i32
 }
 
 /// The measures of one table of the design, in logical pixels. A table without
@@ -239,9 +258,17 @@ impl Button {
     fn same(&self, other: &Self) -> bool {
         let plain = |b: &Self| {
             b.picture.strong_count() + b.thumbnail.strong_count() == 0
-                && b.icon.is_none()
-                && b.bar.is_none()
+                && (b.icon.is_none() || b.bar.is_some())
                 && b.chart.is_none()
+        };
+        // An icon of the bar is never drawn over, a new one takes its place.
+        let icons = match (&self.icon, &other.icon) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let bars = match (&self.bar, &other.bar) {
+            (Some(a), Some(b)) => a.same(b),
+            (a, b) => a.is_none() && b.is_none(),
         };
         let sheets = match (&self.sheet, &other.sheet) {
             (Some(a), Some(b)) => a.same(b),
@@ -250,6 +277,8 @@ impl Button {
         let look = |b: &Self| (b.frame, b.dot, b.active, b.count, b.symbol, b.pair);
         plain(self)
             && plain(other)
+            && icons
+            && bars
             && sheets
             && look(self) == look(other)
             && (&self.label, &self.glyph) == (&other.label, &other.glyph)
@@ -828,6 +857,13 @@ unsafe extern "system" fn edit_proc(
     // Ask the edit itself. A sent message would come back to this function.
     let empty = || unsafe { DefSubclassProc(hwnd, WM_GETTEXTLENGTH, WPARAM(0), LPARAM(0)).0 == 0 };
     let before = msg != WM_NCDESTROY && empty();
+    // The cue goes over the whole field, also when only a part of it is asked
+    // for. Its ground must be new, or the words lie over themselves and look bold.
+    if msg == WM_PAINT && before && !composing(control) {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, true);
+        }
+    }
     // The native control commits or cancels the edit before we notify the screen.
     let result = unsafe { DefSubclassProc(hwnd, msg, w, l) };
     if msg != WM_NCDESTROY {
@@ -1065,6 +1101,10 @@ pub(super) fn trail(dc: HDC, r: RECT, text: &str, theme: &Theme, dpi: u32) {
 pub fn button(id: u16, button: Button) -> bool {
     STATE.with_borrow_mut(|s| {
         let changed = !s.buttons.get(&id).is_some_and(|old| old.same(&button));
+        let last = s.buttons.get(&id).and_then(|old| old.chart.as_ref());
+        if let (Some(chart), Some(last)) = (&button.chart, last) {
+            chart.follow(last);
+        }
         s.buttons.insert(id, button);
         changed
     })
@@ -1079,8 +1119,18 @@ pub fn set_button_active(id: u16, active: bool) {
         }
     });
 }
-pub fn divider_cursor(id: u16) -> bool {
-    let face = STATE.with_borrow(|s| s.buttons.get(&id).and_then(|b| b.frame));
+/// Another pointer than the usual one. A film on a full screen has none.
+pub fn cursor(id: u16) -> bool {
+    let (face, film) = STATE.with_borrow(|s| {
+        let button = s.buttons.get(&id);
+        let canvas = button.and_then(|b| b.picture.upgrade());
+        let alone = canvas.is_some_and(|c| c.player.get().is_some_and(|p| !p.controls.get()));
+        (button.and_then(|b| b.frame), alone)
+    });
+    if film {
+        unsafe { SetCursor(None) };
+        return true;
+    }
     let Some(super::chrome::Face::Divider { vertical }) = face else {
         return false;
     };
@@ -1092,6 +1142,18 @@ pub fn divider_cursor(id: u16) -> bool {
         }
     }
     false
+}
+
+/// Windows only asks for the pointer when the mouse moves.
+pub fn renew_cursor(child: HWND) {
+    let mut at = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut at).is_ok() && WindowFromPoint(at) == child {
+            let moved = (WM_MOUSEMOVE << 16 | HTCLIENT) as isize;
+            let own = Some(WPARAM(child.0 as usize));
+            SendMessageW(child, WM_SETCURSOR, own, Some(LPARAM(moved)));
+        }
+    }
 }
 
 pub fn hover(id: u16) -> u16 {
@@ -1126,13 +1188,13 @@ pub fn cut_facts(id: u16, size: (i32, i32)) -> Option<Option<String>> {
     })
 }
 
-/// Has the curves of a chart drawn again that stood so late before.
-pub fn glide(id: u16, hwnd: HWND, before: f32) {
-    let parts = STATE.with_borrow(|s| {
+/// Has the curves of a chart drawn again that stood so late before. Returns the
+/// part of the time axis until they have to be drawn again.
+pub fn glide(id: u16, hwnd: HWND, before: f32) -> Option<f32> {
+    let (parts, step) = STATE.with_borrow(|s| {
         let chart = s.buttons.get(&id)?.chart.as_ref()?;
-        Some(chart.changed(s.dpi, before))
-    });
-    let Some(parts) = parts else { return };
+        Some((chart.changed(s.dpi, before), chart.step()))
+    })?;
     unsafe {
         match parts {
             None => {
@@ -1145,6 +1207,7 @@ pub fn glide(id: u16, hwnd: HWND, before: f32) {
             }
         }
     }
+    step
 }
 
 pub fn hovering(id: u16) -> bool {
@@ -1176,6 +1239,78 @@ pub fn colors(dc: HDC, ground: fn(&Theme) -> COLORREF) -> LRESULT {
     })
 }
 
+fn pointed(s: &State, id: u16) -> super::chrome::Pointed {
+    super::chrome::Pointed {
+        hover: s.hover == id,
+        insertion: s.tab_insertion == Some(id),
+        mouse: s.mouse,
+    }
+}
+
+/// What the display shows of a control.
+#[derive(PartialEq)]
+pub(super) enum Seen {
+    Drawn(super::chrome::Seen),
+    Field(Field),
+}
+
+/// All that a field of one line without the keyboard is drawn from.
+#[derive(PartialEq)]
+pub(super) struct Field {
+    text: String,
+    /// The first letter that is not to the left of the field.
+    first: isize,
+    enabled: bool,
+    cue: Option<String>,
+    /// For the first folder of an address.
+    drives: HashMap<u8, String>,
+    phone: bool,
+}
+
+/// How a control looks when it is drawn now. None where that depends on more
+/// than is known here, as with pictures and lists.
+pub(super) fn seen(child: HWND) -> Option<Seen> {
+    let id = unsafe { GetDlgCtrlID(child) } as u16;
+    if !crate::surface::whole::drawn(child) {
+        return field(child, id).map(Seen::Field);
+    }
+    let seen = STATE.with_borrow(|s| {
+        let Some(b) = s.buttons.get(&id) else {
+            return super::chrome::seen_text(child, id);
+        };
+        let own = b.picture.strong_count() == 0 && b.chart.is_none() && b.sheet.is_none();
+        // The names of the drives in a path are not a part of the button.
+        let face = b
+            .frame
+            .filter(|face| own && *face != super::chrome::Face::Path)?;
+        let state = crate::surface::whole::state(child);
+        super::chrome::seen_button(id, state, b, face, pointed(s, id))
+    });
+    seen.map(Seen::Drawn)
+}
+
+fn field(child: HWND, id: u16) -> Option<Field> {
+    let style = unsafe { GetWindowLongW(child, GWL_STYLE) };
+    let focus = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+    let own = STATE.with_borrow(|s| s.edits.contains(&id));
+    // With high contrast Windows keeps the example text and draws it.
+    if !own || high_contrast() || style & ES_MULTILINE != 0 || focus == child {
+        return None;
+    }
+    let text = super::window::Window::content(child);
+    let first = send(child, EM_GETFIRSTVISIBLELINE, 0, 0);
+    STATE.with_borrow(|s| {
+        (s.composing != Some(id)).then(|| Field {
+            text,
+            first,
+            enabled: style & WS_DISABLED.0 as i32 == 0,
+            cue: s.cues.get(&id).cloned(),
+            drives: s.drives.clone(),
+            phone: s.phone,
+        })
+    })
+}
+
 pub fn paint(info: &DRAWITEMSTRUCT) {
     STATE.with_borrow(|s| {
         let id = info.CtlID as u16;
@@ -1198,15 +1333,7 @@ pub fn paint(info: &DRAWITEMSTRUCT) {
             return;
         }
         if let Some(face) = button.frame {
-            super::chrome::button(
-                info,
-                button,
-                face,
-                (t, s.dpi),
-                s.hover == id,
-                s.tab_insertion == Some(id),
-                s.mouse,
-            );
+            super::chrome::button(info, button, face, (t, s.dpi), pointed(s, id));
             return;
         }
         if let Some(item) = &button.bar {
@@ -1803,8 +1930,10 @@ pub fn visible_anchor(hwnd: HWND, row: Option<usize>, inset: i32) -> Option<POIN
 
 pub fn table(hwnd: HWND, id: u16, rows: Rc<dyn Rows>, selection: &Selection, reveal: bool) {
     let count = rows.len().min(i32::MAX as usize);
-    let multiple = rows.multiple();
+    let (multiple, several) = (rows.multiple(), rows.several());
     let old_count = send(hwnd, LVM_GETITEMCOUNT, 0, 0) as usize;
+    let lone = || selection::next(hwnd, usize::MAX, LVNI_FOCUSED).is_none();
+    let before = lone();
     let room = STATE.with_borrow_mut(|s| {
         s.syncing = true;
         s.batches.retain(|b| b.hwnd != hwnd);
@@ -1815,8 +1944,17 @@ pub fn table(hwnd: HWND, id: u16, rows: Rc<dyn Rows>, selection: &Selection, rev
     if room && gallery::grid(hwnd).is_none() {
         style_table(hwnd);
     }
-    selection.restore(hwnd, count, multiple, reveal);
+    if several {
+        selection.follow(hwnd, count);
+    } else {
+        selection.restore(hwnd, count, multiple);
+    }
+    selection.lead(hwnd, count, reveal);
     STATE.with_borrow_mut(|s| s.syncing = false);
+    // Without a row the header has the mark of the keyboard.
+    if lone() != before {
+        repaint_header(hwnd);
+    }
     if count == old_count && gallery::grid(hwnd).is_none() && !tall_or_cards(id) {
         redraw_changed(hwnd, id, count);
     } else {
@@ -1869,6 +2007,7 @@ fn look(s: &State, list: HWND, id: u16, row: usize, state: (bool, bool)) -> Opti
         rows.plain(row),
     ];
     (flags, rows.branch(row).map(|b| b as u8), rows.suffix(row)).hash(&mut hash);
+    rows.depth(row).hash(&mut hash);
     rows.thumbnail(row)
         .map(|image| Rc::as_ptr(&image))
         .hash(&mut hash);
@@ -1958,6 +2097,25 @@ pub unsafe fn find_row(l: LPARAM) -> LRESULT {
     LRESULT(row.map_or(-1, |n| n as isize))
 }
 
+/// The name of a row for those who do not see its place in a tree. In high
+/// contrast it is also what Windows draws.
+fn placed_name(s: &State, rows: &dyn Rows, row: usize) -> String {
+    let name = rows.value(row, 0);
+    let Some(depth) = rows.depth(row) else {
+        return name;
+    };
+    if s.theme.as_ref().is_some_and(|t| t.contrast) {
+        return "\u{2003}".repeat((indent(Some(depth)) / indent(Some(1))) as usize) + &name;
+    }
+    let tr = |en, uk| if s.uk { uk } else { en };
+    let state = match rows.branch(row) {
+        Some(Branch::Open) => tr(", expanded", ", розгорнуто"),
+        Some(Branch::Closed) => tr(", collapsed", ", згорнуто"),
+        _ => "",
+    };
+    format!("{name}, {} {}{state}", tr("level", "рівень"), depth + 1)
+}
+
 fn first_match(rows: &dyn Rows, typed: &str, start: usize) -> Option<usize> {
     let typed = typed.to_lowercase();
     let len = rows.len();
@@ -1981,10 +2139,13 @@ pub unsafe fn notify(l: LPARAM) {
                     return;
                 }
                 let text = STATE.with_borrow(|s| {
-                    s.tables
-                        .get(&id)
-                        .map(|rows| rows.value(item.iItem as usize, item.iSubItem as usize))
-                        .unwrap_or_default()
+                    let Some(rows) = s.tables.get(&id) else {
+                        return String::new();
+                    };
+                    match (item.iItem as usize, item.iSubItem as usize) {
+                        (row, 0) => placed_name(s, &**rows, row),
+                        (row, column) => rows.value(row, column),
+                    }
                 });
                 let buf = std::slice::from_raw_parts_mut(item.pszText.0, item.cchTextMax as usize);
                 write_text(buf, &text);
@@ -2004,15 +2165,22 @@ pub unsafe fn notify(l: LPARAM) {
                 if changed & LVIS_FOCUSED.0 != 0 && !STATE.with_borrow(|s| s.mouse) {
                     repaint_header(header.hwndFrom);
                 }
+                let many = |r: &Rc<dyn Rows>| r.multiple() || r.several();
                 if changed & LVIS_SELECTED.0 != 0
                     || changed & LVIS_FOCUSED.0 != 0
-                        && STATE.with_borrow(|s| s.tables.get(&id).is_some_and(|r| r.multiple()))
+                        && STATE.with_borrow(|s| s.tables.get(&id).is_some_and(many))
                 {
                     emit(Event::Selection(id));
                 }
             }
-            LVN_BEGINSCROLL => scroll::begins(header.hwndFrom),
-            LVN_ENDSCROLL => scroll::ends(header.hwndFrom),
+            LVN_BEGINSCROLL => {
+                drift::begins(header.hwndFrom);
+                scroll::begins(header.hwndFrom);
+            }
+            LVN_ENDSCROLL => {
+                let by = &*(l.0 as *const NMLVSCROLL);
+                scroll::ends(header.hwndFrom, by.dx != 0);
+            }
             // In a virtual list, Shift selection may report the entire range once.
             LVN_ODSTATECHANGED if !STATE.with_borrow(|s| s.syncing) => {
                 emit(Event::Selection(id));
@@ -2127,13 +2295,28 @@ unsafe extern "system" fn header_proc(
             let _ = KillTimer(Some(hwnd), SCROLL_WAIT);
             return LRESULT(0);
         }
+        // The wheel says where the list should be, also for a row that is cut.
+        if msg == WM_MOUSEWHEEL {
+            let _ = KillTimer(Some(hwnd), SCROLL_WAIT);
+        }
         if msg == WM_WINDOWPOSCHANGING && l.0 != 0 {
             scroll::widen(hwnd, &mut *(l.0 as *mut WINDOWPOS));
         }
         if msg == WM_NCCALCSIZE {
             scroll::across(hwnd);
         }
-        let result = if msg == WM_PRINT && !scroll::native(hwnd) {
+        if msg == WM_SIZE {
+            drift::stop(hwnd);
+        }
+        if msg == WM_PAINT {
+            drift::painted(hwnd);
+        }
+        // A row that comes into view is painted before the list counts anew.
+        let moves = matches!(msg, WM_KEYDOWN | WM_CHAR | LVM_ENSUREVISIBLE);
+        let first = moves.then(|| first_row(hwnd));
+        let result = if msg == WM_PAINT && paint_table(hwnd) {
+            LRESULT(0)
+        } else if msg == WM_PRINT && !scroll::native(hwnd) {
             // The rows can have changed since the list was painted.
             scroll::follow(hwnd, true);
             let dc = HDC(w.0 as *mut _);
@@ -2144,15 +2327,18 @@ unsafe extern "system" fn header_proc(
                     DefSubclassProc(hwnd, msg, WPARAM(dc.0 as usize), l)
                 })
             }
+        } else if msg == WM_MOUSEWHEEL && !scroll::native(hwnd) {
+            drift::wheel(hwnd, || DefSubclassProc(hwnd, msg, w, l))
         } else {
             DefSubclassProc(hwnd, msg, w, l)
         };
         if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
             repaint_header(hwnd);
         }
-        // A row that comes into view is painted before the list counts anew.
-        let moved = matches!(msg, WM_KEYDOWN | WM_CHAR | LVM_ENSUREVISIBLE);
-        if moved || matches!(msg, WM_PAINT | WM_SIZE) {
+        if let Some(first) = first.filter(|first| *first != first_row(hwnd)) {
+            scroll::torn(hwnd, first);
+        }
+        if moves || matches!(msg, WM_PAINT | WM_SIZE) {
             scroll::follow(hwnd, false);
         }
         result
@@ -2560,9 +2746,30 @@ fn print_table(list: HWND, dc: HDC) -> bool {
     if known.is_err() {
         return false;
     }
-    let notice = |hwnd: HWND, stage, row, rc| NMCUSTOMDRAW {
+    crate::ink::together(dc, area, || draw_rows(list, dc, area));
+    unsafe {
+        // The header moves to the side together with the rows.
+        let mut at = [POINT::default()];
+        MapWindowPoints(Some(head), Some(list), &mut at);
+        let saved = SaveDC(dc);
+        let _ = OffsetViewportOrgEx(dc, at[0].x, at[0].y, None);
+        draw_table(&notice(list, head, dc, CDDS_POSTPAINT, 0, top), list, true);
+        let _ = RestoreDC(dc, saved);
+    }
+    true
+}
+
+fn notice(
+    list: HWND,
+    from: HWND,
+    dc: HDC,
+    stage: NMCUSTOMDRAW_DRAW_STAGE,
+    row: usize,
+    rc: RECT,
+) -> NMCUSTOMDRAW {
+    NMCUSTOMDRAW {
         hdr: NMHDR {
-            hwndFrom: hwnd,
+            hwndFrom: from,
             idFrom: unsafe { GetDlgCtrlID(list) } as usize,
             code: NM_CUSTOMDRAW,
         },
@@ -2571,27 +2778,48 @@ fn print_table(list: HWND, dc: HDC) -> bool {
         rc,
         dwItemSpec: row,
         ..Default::default()
+    }
+}
+
+/// The rows that the device context lets through.
+fn draw_rows(list: HWND, dc: HDC, area: RECT) {
+    let send_row = |stage, row, r| {
+        draw_table(&notice(list, list, dc, stage, row, r), list, false);
     };
-    crate::ink::together(dc, area, || {
-        draw_table(&notice(list, CDDS_PREPAINT, 0, area), list, false);
-        let first = first_row(list);
-        let last = first + send(list, LVM_GETCOUNTPERPAGE, 0, 0) as usize + 1;
-        for row in first..last.min(send(list, LVM_GETITEMCOUNT, 0, 0) as usize) {
-            let mut r = RECT::default();
-            if send(list, LVM_GETITEMRECT, row, &raw mut r as isize) != 0 {
-                draw_table(&notice(list, CDDS_ITEMPREPAINT, row, r), list, false);
-            }
+    send_row(CDDS_PREPAINT, 0, area);
+    let first = first_row(list);
+    let last = first + send(list, LVM_GETCOUNTPERPAGE, 0, 0) as usize + 1;
+    for row in first..last.min(send(list, LVM_GETITEMCOUNT, 0, 0) as usize) {
+        let mut r = RECT::default();
+        if send(list, LVM_GETITEMRECT, row, &raw mut r as isize) != 0
+            && unsafe { RectVisible(dc, &r) }.as_bool()
+        {
+            send_row(CDDS_ITEMPREPAINT, row, r);
         }
-        draw_table(&notice(list, CDDS_POSTPAINT, 0, area), list, false);
+    }
+    send_row(CDDS_POSTPAINT, 0, area);
+}
+
+/// The list itself puts every row on a picture of its own, and each of them
+/// ends a drawing of Direct2D. Here they share a few, see `ink::gather`. False
+/// leaves the work to the list.
+fn paint_table(list: HWND) -> bool {
+    let id = unsafe { GetDlgCtrlID(list) } as u16;
+    // Where several rows can be chosen, the list draws the frame of the mouse.
+    let own = STATE.with_borrow(|s| {
+        let one = s.tables.get(&id).is_some_and(|rows| !rows.multiple());
+        one && s.theme.as_ref().is_some_and(|t| !t.contrast)
     });
+    if !own || gallery::grid(list).is_some() {
+        return false;
+    }
+    let mut paint = PAINTSTRUCT::default();
     unsafe {
-        // The header moves to the side together with the rows.
-        let mut at = [POINT::default()];
-        MapWindowPoints(Some(head), Some(list), &mut at);
-        let saved = SaveDC(dc);
-        let _ = OffsetViewportOrgEx(dc, at[0].x, at[0].y, None);
-        draw_table(&notice(head, CDDS_POSTPAINT, 0, top), list, true);
-        let _ = RestoreDC(dc, saved);
+        let dc = BeginPaint(list, &mut paint);
+        if !dc.is_invalid() {
+            draw_rows(list, dc, paint.rcPaint);
+        }
+        let _ = EndPaint(list, &paint);
     }
     true
 }
@@ -2603,6 +2831,9 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
             let id = info.hdr.idFrom as u16;
             if STATE.with_borrow(|s| s.tables.get(&id).is_some_and(|rows| rows.multiple())) {
                 emit(Event::GalleryViewport);
+            }
+            if gallery::grid(list).is_none() {
+                crate::ink::gather(info.hdc);
             }
         }
         if !header
@@ -2628,6 +2859,7 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
             let _ = GetClientRect(info.hdr.hwndFrom, &mut area);
         }
     } else if info.dwDrawStage == CDDS_POSTPAINT {
+        crate::ink::scatter(info.hdc);
         if gallery::grid(list).is_none() {
             clear_below(info.hdc, list);
             vacancy(info.hdc, list);
@@ -2668,7 +2900,8 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
         };
         let data = s.tables.get(&id);
         let dc = info.hdc;
-        crate::ink::together(dc, area, || {
+        // Every row begins with its ground.
+        crate::ink::row(dc, area, || {
             let px = |v| pixels(v, s.dpi);
             let base = crate::theme::rgb(0x151515);
             if !header
@@ -2871,7 +3104,8 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
                     && let Some(rows) = data
                 {
                     let row = info.dwItemSpec;
-                    let first = area.left + px(if band { 22 } else { 15 });
+                    let deep = px(indent(rows.depth(row)));
+                    let first = area.left + deep + px(if band { 22 } else { 15 });
                     let mark = RECT {
                         left: first,
                         right: first + px(16),
@@ -2893,7 +3127,7 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
                     let child = branch == Branch::Child;
                     let (icon, name) = grid.map_or((38, 65), |g| (g.icon, g.name));
                     let gap = if band { 12 } else { name - icon - 18 };
-                    let left = area.left + px(icon + if child { 25 } else { 0 });
+                    let left = area.left + deep + px(icon + if child { 25 } else { 0 });
                     if child {
                         // From the program above to its processes.
                         let (x, y) = (area.left + px(22), area.top + px(1));

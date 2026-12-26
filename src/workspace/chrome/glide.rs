@@ -77,6 +77,30 @@ pub fn moved(hwnd: HWND) {
     }
 }
 
+/// The desktop has another picture. Only what lies on the glass is painted, all
+/// of it at once.
+pub fn relit(hwnd: HWND) {
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        // It comes back from there and is painted then.
+        super::stands((-32000, -32000));
+    } else if DRAGGED.get() {
+        // The next step shows it.
+        LOOSE.set(true);
+    } else if let Some([first, rest @ ..]) = ground(Ground::strips) {
+        unsafe {
+            let all = CreateRectRgnIndirect(&first);
+            for strip in rest {
+                let strip = CreateRectRgnIndirect(&strip);
+                CombineRgn(Some(all), Some(all), Some(strip), RGN_OR);
+                let _ = DeleteObject(strip.into());
+            }
+            let now = RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW;
+            let _ = RedrawWindow(Some(hwnd), None, Some(all), now);
+            let _ = DeleteObject(all.into());
+        }
+    }
+}
+
 fn repaint(hwnd: HWND) {
     let strips = ground(Ground::strips);
     // Each one alone, or the page between them would be painted too.

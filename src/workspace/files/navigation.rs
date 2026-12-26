@@ -92,7 +92,7 @@ impl Files {
         } else {
             self.details = !self.details;
         }
-        win.turn_page();
+        win.turn_softly();
         self.layout(win);
         for (id, row) in visible.into_iter().flatten() {
             if win.tab_stop(id) {
@@ -107,7 +107,7 @@ impl Files {
             return self.place_menu(win, chrome::MENU);
         }
         win.navigation.set(!a.rail);
-        win.turn_page();
+        win.turn_softly();
         self.layout(win);
         Ok(())
     }
@@ -207,6 +207,11 @@ impl Files {
         let list = self.saved.pins().clone();
         let pins = list.items(Collection::Pinned);
         let key = self.place_rows(win, pins).show(win, id)?;
+        self.place_chosen(win, key, pins);
+        Ok(())
+    }
+
+    pub(super) fn place_chosen(&mut self, win: &Window, key: u16, pins: &[Link]) {
         if key == SETTINGS {
             crate::workspace::launch(win, "--start-settings", None);
         } else if (LABELED..LABELED_END).contains(&key) {
@@ -225,7 +230,13 @@ impl Files {
         {
             self.open_pin(win, pin.clone());
         }
-        Ok(())
+    }
+
+    /// The one after the active pane, in the order on screen.
+    pub(super) fn next_pane(&mut self, win: &Window) {
+        let rank = self.tab().active_number() % self.tab().panes.len();
+        let index = self.tab().visual_order()[rank];
+        self.activate_pane(win, index);
     }
     pub(super) fn activate_pane(&mut self, win: &Window, n: usize) {
         if n >= self.tab().panes.len() {
@@ -272,6 +283,7 @@ impl Files {
         for (i, name) in [
             (0, win.tr("Name", "За іменем")),
             (3, win.tr("Modified", "За датою зміни")),
+            (5, win.tr("Created", "За датою створення")),
             (1, win.tr("Type", "За типом")),
             (4, win.tr("Label", "За міткою")),
             (2, win.tr("Size", "За розміром")),
@@ -320,7 +332,7 @@ impl Files {
         let descending = if current.column == column {
             current.descending ^ toggle
         } else {
-            matches!(column, Column::Size | Column::Modified)
+            matches!(column, Column::Size | Column::Modified | Column::Created)
         };
         self.apply_sort(win, Sort { column, descending });
     }
@@ -335,7 +347,27 @@ impl Files {
         pane.sort = sort;
         pane.rebuild();
         pane.render_selection(win, id, true);
+        self.keep_look();
         self.detail(win);
+    }
+
+    /// The folder is shown like that the next time too. What is only a part of
+    /// it, as after a search, says nothing about the whole.
+    fn keep_look(&self) {
+        let pane = self.pane();
+        let (Some(looks), Some(folder), false) =
+            (&self.looks, pane.location.folder(), pane.filtered())
+        else {
+            return;
+        };
+        let (sort, gallery) = (pane.sort, pane.gallery);
+        looks.choose(folder, looks::Look { sort, gallery });
+        let looks = looks.clone();
+        self.jobs.submit(move || {
+            // Without the file it still counts in this window.
+            let _ = looks.write();
+            Reply::Look
+        });
     }
 
     pub(super) fn grid_height(height: i32, bottom: i32) -> i32 {
@@ -493,7 +525,8 @@ impl Files {
         pane.top = win.first_row(id);
         let visible_focus = pane.selection.focus.filter(|&n| win.row_visible(id, n));
         pane.gallery = gallery;
-        win.turn_page();
+        self.keep_look();
+        win.turn_softly();
         self.layout(win);
         if let Some(row) = visible_focus {
             win.reveal_row(id, row);
@@ -535,6 +568,7 @@ impl Files {
         pane.render_selection(win, self.list(), true);
         self.layout(win);
         self.dispatch_search(win);
+        self.dispatch_inside(win);
     }
 }
 
@@ -623,6 +657,16 @@ mod tests {
             assert_eq!(typed_path(text), Path::new(r"C:\a b\c.exe"), "{text:?}");
         }
         assert_eq!(typed_path(" \"\" "), Path::new(""));
+        for (text, path) in [
+            ("C:/a/./x/../b/", r"C:\a\b"),
+            ("c:/", r"c:\"),
+            (r"\\pc\share\", r"\\pc\share\"),
+            (r"\\pc/share/a/", r"\\pc\share\a"),
+            // From the open folder, which is known only later.
+            ("a/b", "a/b"),
+        ] {
+            assert_eq!(typed_path(text).as_os_str(), path, "{text:?}");
+        }
     }
 
     #[test]

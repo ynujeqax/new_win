@@ -3,6 +3,7 @@
 //! written here: every character of the file is escaped, nothing is parsed.
 use super::*;
 use crate::theme::rgb;
+use code::{Kind, Open};
 use std::fmt::Write;
 use windows::Win32::UI::{
     Controls::RichEdit::*,
@@ -10,14 +11,23 @@ use windows::Win32::UI::{
     Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
 };
 
+mod code;
+pub use code::Language;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
     /// A line of the program itself.
     Message,
     /// Numbered lines in a font of equal widths.
     Lines,
+    /// The same with colours.
+    Code(&'static Language),
     /// The same with headings.
     Markdown,
+    /// The same with columns that a tab leads to.
+    Table,
+    /// Paragraphs of a document in the font of the program.
+    Prose,
 }
 
 /// What a field shows. Kept for a change of the colours of Windows.
@@ -115,8 +125,18 @@ fn fill(hwnd: HWND, text: &str, look: Look) {
         } else {
             t.soft
         };
-        let heading = if t.contrast { t.text } else { t.accent };
-        Some((page(look, t), [text, t.faint, heading]))
+        let color = |hex| if t.contrast { t.text } else { rgb(hex) };
+        // The accent may be any colour, also the one of the numbers.
+        let heading = match look {
+            Look::Code(_) => color(0xc3b1f5),
+            _ if t.contrast => t.text,
+            _ => t.accent,
+        };
+        let [string, number, name] = [0x9fce9f, 0xe8b98a, 0x93c0e4].map(color);
+        Some((
+            page(look, t),
+            [text, t.faint, heading, string, number, name],
+        ))
     }) else {
         return;
     };
@@ -146,8 +166,10 @@ unsafe extern "system" fn feed(cookie: usize, to: *mut u8, room: i32, done: *mut
     0
 }
 
-/// Lengths are twentieths of a point, 15 for a pixel at 100%.
-fn markup(text: &str, look: Look, inks: [COLORREF; 3]) -> String {
+/// The colours are of the text, its line numbers, its headings or key words, then
+/// of the strings, numbers and names in code. Lengths are twentieths of a point,
+/// 15 for a pixel at 100%.
+fn markup(text: &str, look: Look, inks: [COLORREF; 6]) -> String {
     let mut out = String::with_capacity(text.len() * 2 + 512);
     out.push_str(
         r"{\rtf1\ansi\uc0\deff0{\fonttbl{\f0\fnil Inter;}{\f1\fmodern Consolas;}}{\colortbl;",
@@ -163,13 +185,63 @@ fn markup(text: &str, look: Look, inks: [COLORREF; 3]) -> String {
         out.push('}');
         return out;
     }
+    const LINE: &str = r"\sl-330\slmult0";
+    if look == Look::Prose {
+        let _ = write!(out, r"\pard\plain\b0\li330\ri330{LINE}\f0\fs20");
+        lines(&mut out, text, look);
+        return out;
+    }
     // One list for the whole text: its right-aligned numbers are the lines.
     const LEVEL: &str = r"\fi-240\li960\ri240\tx960";
     let _ = write!(
         out,
-        r"{{\*\listtable{{\list\listtemplateid1{{\listlevel\levelnfc0\leveljc2\levelfollow0\levelstartat1{{\leveltext\'01\'00;}}{{\levelnumbers\'01;}}{LEVEL}}}\listid1}}}}{{\*\listoverridetable{{\listoverride\listid1\listoverridecount0\ls1}}}}\pard\plain\b0\ls1\ilvl0{LEVEL}\sl-330\slmult0\f1\fs20"
+        r"{{\*\listtable{{\list\listtemplateid1{{\listlevel\levelnfc0\leveljc2\levelfollow0\levelstartat1{{\leveltext\'01\'00;}}{{\levelnumbers\'01;}}{LEVEL}}}\listid1}}}}{{\*\listoverridetable{{\listoverride\listid1\listoverridecount0\ls1}}}}\pard\plain\b0\ls1\ilvl0{LEVEL}"
     );
+    let _ = write!(out, r"{LINE}\f1\fs20");
+    lines(&mut out, text, look);
+    out
+}
+
+/// How many letters wide the columns are. A long value goes over its column.
+fn columns(text: &str) -> Vec<usize> {
+    const MOST: usize = 32;
+    let mut widths = Vec::new();
+    for line in text.split('\n') {
+        for (n, cell) in line.split('\t').enumerate() {
+            let width = cell.chars().count().min(MOST);
+            if n == widths.len() {
+                widths.push(width);
+            }
+            widths[n] = width.max(widths[n]);
+        }
+    }
+    widths
+}
+
+/// The values of a row, each with the number of spaces up to the next one. The
+/// last has none. With tabs the field would not break a long row: what a tab
+/// leads out of the page stays there.
+fn cells<'a>(line: &'a str, widths: &[usize]) -> impl Iterator<Item = (&'a str, usize)> {
+    let mut rest = line.split('\t').peekable();
+    let (mut at, mut next, mut widths) = (0, 0, widths.iter());
+    std::iter::from_fn(move || {
+        let cell = rest.next()?;
+        // All letters have the same width, and two stay between the columns.
+        next += widths.next()? + 2;
+        at += cell.chars().count();
+        let gap = rest.peek().map_or(0, |_| next.saturating_sub(at).max(2));
+        at += gap;
+        Some((cell, gap))
+    })
+}
+
+fn lines(out: &mut String, text: &str, look: Look) {
     let mut fenced = false;
+    let mut open = Open::default();
+    let widths = match look {
+        Look::Table => columns(text),
+        _ => Vec::new(),
+    };
     for line in text.split('\n') {
         let fence = line.trim_start().starts_with("```");
         fenced ^= fence;
@@ -182,12 +254,30 @@ fn markup(text: &str, look: Look, inks: [COLORREF; 3]) -> String {
         } else {
             r"{\up4\fs21\cf1 "
         });
-        escape(&mut out, line);
+        if look == Look::Table {
+            for (cell, gap) in cells(line, &widths) {
+                escape(out, cell);
+                out.extend(std::iter::repeat_n(' ', gap));
+            }
+        } else if let Look::Code(language) = look {
+            for (kind, range) in language.pieces(line, &mut open) {
+                out.push_str(match kind {
+                    Kind::Plain => r"\cf1 ",
+                    Kind::Comment => r"\cf2 ",
+                    Kind::Word => r"\cf3 ",
+                    Kind::Text => r"\cf4 ",
+                    Kind::Number => r"\cf5 ",
+                    Kind::Name => r"\cf6 ",
+                });
+                escape(out, &line[range]);
+            }
+        } else {
+            escape(out, line);
+        }
         // The number has the look of the end of its line.
         out.push_str("}\\up4\\cf2\\par\n");
     }
     out.push('}');
-    out
 }
 
 fn heading(line: &str) -> bool {
@@ -328,11 +418,48 @@ pub fn select(hwnd: HWND, place: Option<(i32, i32)>) {
 pub fn selected(hwnd: HWND) -> String {
     let mut range = CHARRANGE::default();
     send(hwnd, EM_EXGETSEL, 0, &raw mut range as isize);
+    let sheet = SHOWN.with_borrow(|s| {
+        let shown = s.get(&(hwnd.0 as isize))?;
+        (shown.look == Look::Table).then(|| part(&shown.text, range))
+    });
+    if let Some(text) = sheet {
+        return text;
+    }
     let length = usize::try_from(range.cpMax - range.cpMin).unwrap_or(0);
     let mut units = vec![0u16; length + 1];
     let count = send(hwnd, EM_GETSELTEXT, 0, units.as_mut_ptr() as isize);
     units.truncate(usize::try_from(count).unwrap_or(0).min(length));
     String::from_utf16_lossy(&units).replace('\r', "\r\n")
+}
+
+/// A part of a sheet as it is in the file, with tabs in place of the spaces.
+fn part(text: &str, range: CHARRANGE) -> String {
+    let (from, to) = (range.cpMin.max(0) as usize, range.cpMax.max(0) as usize);
+    let widths = columns(text);
+    let (mut out, mut at) = (String::new(), 0);
+    for line in text.split('\n') {
+        for (cell, gap) in cells(line, &widths) {
+            for letter in cell.chars() {
+                if (from..to).contains(&at) {
+                    out.push(letter);
+                }
+                at += letter.len_utf16();
+            }
+            // A double click takes the spaces after a word too.
+            if gap > 0 && from <= at && at + gap < to {
+                out.push('\t');
+            }
+            at += gap;
+        }
+        if (from..to).contains(&at) {
+            out.push_str("\r\n");
+        }
+        at += 1;
+        if at >= to {
+            break;
+        }
+    }
+    out
 }
 
 pub fn copy(hwnd: HWND) {
@@ -411,7 +538,8 @@ mod tests {
 
     #[test]
     fn a_file_cannot_add_markup_and_only_real_headings_stand_out() {
-        let inks = [COLORREF(0x0000ff), COLORREF(0), COLORREF(0)];
+        let mut inks = [COLORREF(0); 6];
+        inks[0] = COLORREF(0x0000ff);
         let out = markup(
             "# A {\\b}\n```\n# B\n```\n#C\tЖ\u{1f642}",
             Look::Markdown,
@@ -422,7 +550,35 @@ mod tests {
         assert!(out.contains(r"{\up4\fs21\cf1 # B}"));
         assert!(out.contains(r"{\up4\fs21\cf1 #C\tab \u1046 \u-10179 \u-8638 }"));
         assert_eq!(out.matches(r"\cf2\par").count(), 5);
+        let sheet = markup("Ціна\t1\nb\t2", Look::Table, inks);
+        assert!(
+            sheet.contains(r"\u1072   1}") && sheet.contains("b     2}"),
+            "{sheet}"
+        );
+        // A long value moves only the next one.
+        let long = "x".repeat(40);
+        let text = format!("{long}\tb\tc\n1\t2222222222\t3");
+        let widths = columns(&text);
+        let rows = text.split('\n').map(|line| cells(line, &widths));
+        let gaps: Vec<Vec<_>> = rows.map(|row| row.map(|c| c.1).collect()).collect();
+        assert_eq!(gaps, [[2, 3, 0], [33, 2, 0]]);
+        let part = |text, from, to| {
+            let mut range = CHARRANGE::default();
+            (range.cpMin, range.cpMax) = (from, to);
+            part(text, range)
+        };
+        assert_eq!(part(&text, 39, 47), "x\tb\tc");
+        assert_eq!(part(&text, 46, 50), "c\r\n1");
+        assert_eq!(part("🙂\tb", 3, 5), "b");
+        let prose = markup("# A\tb", Look::Prose, inks);
+        assert!(prose.contains(r"{\up4\fs21\cf1 # A\tab b}") && !prose.contains("list"));
         let plain = markup("# A", Look::Lines, inks);
         assert!(plain.contains(r"{\up4\fs21\cf1 # A}"));
+        let code = Look::Code(Language::of("json").unwrap());
+        let code = markup("{\"a\": 1", code, inks);
+        assert!(
+            code.contains(r#"\cf1 \cf1 \{\cf6 "a"\cf1 : \cf5 1}"#),
+            "{code}"
+        );
     }
 }

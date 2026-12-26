@@ -1,11 +1,16 @@
 use super::{quick::signal, *};
 use new_win::{
     native::{
-        clock, input,
+        clock, desktops as native, input,
         quick::{self, Network},
     },
     taskbar::audio::Level,
 };
+
+/// Between two questions about something that changes without a word.
+const OFTEN: Duration = Duration::from_secs(4);
+/// The same where Windows tells about a change, to be on the safe side.
+const SELDOM: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct Status {
@@ -100,28 +105,33 @@ pub(super) fn id(role: Role) -> u16 {
 }
 
 impl Bar {
-    /// Ask for the desktop after another window comes to front, and slowly
-    /// for changes that move no focus.
+    /// Asks for the desktop after another window comes to front, and after a
+    /// change that moves no focus.
     pub(super) fn name_desktop(&mut self) {
-        let front = unsafe { GetForegroundWindow().0 as usize };
-        let due = self.named.is_none_or(|(when, window)| {
-            window != front || when.elapsed() >= Duration::from_secs(4)
-        });
-        if due && self.layout.find(Role::Desktops).is_some() {
-            self.named = Some((Instant::now(), front));
+        if self.layout.find(Role::Desktops).is_none() {
+            return;
+        }
+        let changes = native::changes();
+        let pause = if changes.is_some() { SELDOM } else { OFTEN };
+        let now = (unsafe { GetForegroundWindow().0 as usize }, changes);
+        let same = |(when, then)| then == now && Instant::elapsed(&when) < pause;
+        if !self.named.is_some_and(same) {
+            self.named = Some((Instant::now(), now));
             self.jobs
-                .submit(|| Reply::DesktopName(new_win::native::desktops::current().ok()));
+                .submit(|| Reply::DesktopName(native::current().ok()));
         }
     }
 
     pub(super) fn name_network(&mut self) {
-        let asked = self.status.asked;
-        if asked.is_none_or(|when| when.elapsed() >= Duration::from_secs(4))
-            && self.layout.find(Role::Network).is_some()
-        {
+        let known = self.status.networks.as_deref().unwrap_or_default();
+        let due = self.status.asked.is_none_or(|when| {
+            let same = quick::networks_same(when) && known.iter().all(|n| !n.wireless);
+            when.elapsed() >= if same { SELDOM } else { OFTEN }
+        });
+        if due && self.layout.find(Role::Network).is_some() {
             self.status.asked = Some(Instant::now());
             self.jobs
-                .submit(|| Reply::Networks(quick::networks().unwrap_or_default()));
+                .submit(|| Reply::Networks(quick::networks_again().unwrap_or_default()));
         }
     }
 

@@ -77,7 +77,9 @@ fn stops(notes: &[Vec<Option<Value>>]) -> Vec<Failure> {
         .map(|(start, code, _)| {
             let last = of(6008)
                 .filter(|(at, ..)| (at - start).abs() < TOGETHER)
-                .find_map(|(.., words)| match words {
+                // The computer can fail again within these minutes.
+                .min_by(|(a, ..), (b, ..)| (a - start).abs().total_cmp(&(b - start).abs()))
+                .and_then(|(.., words)| match words {
                     Some(Value::Bytes(bytes)) => moment(bytes),
                     _ => None,
                 })
@@ -177,6 +179,21 @@ mod tests {
             until: None,
         };
         assert_eq!(found[1], unknown);
+
+        // It failed once more five minutes after that start.
+        let mut later = bytes.clone();
+        let minute = |bytes: &mut [u8], n: u16| {
+            bytes[26..28].copy_from_slice(&n.to_le_bytes());
+        };
+        minute(&mut later, 47);
+        let found = stops(&[
+            note(41, end + 60.0, Some(59), None),
+            note(6008, end + 63.0, None, Some(&bytes)),
+            note(41, end + 360.0, Some(0), None),
+            note(6008, end + 363.0, None, Some(&later)),
+        ]);
+        let times = found.iter().map(|f| (f.at - end).round() as i64);
+        assert_eq!(times.collect::<Vec<_>>(), [0, 300]);
     }
 
     #[test]

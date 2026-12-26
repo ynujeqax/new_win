@@ -225,7 +225,7 @@ impl Manager {
             }
         }
         if let Some(name) = main {
-            facts.push((win.tr("Adapter", "Адаптер"), sections::tidy(name)));
+            facts.push((win.tr("Adapter", "Адаптер"), sensors::brief(name)));
         }
         Beside {
             icon: Resource::Network.icon(),
@@ -322,6 +322,7 @@ mod tests {
         let around = |internet| sections::network::Around {
             adapter: new_win::native::adapters::Adapter {
                 id: String::new(),
+                luid: 0,
                 name: "Cable".into(),
                 addresses: vec![[192, 0, 2, 7].into()],
                 gateways: Vec::new(),

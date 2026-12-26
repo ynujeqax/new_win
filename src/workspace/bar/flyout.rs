@@ -204,8 +204,8 @@ struct Frame {
     scroll: i32,
     /// Windows puts the glass below the pixels that let light through.
     glass: bool,
-    /// The glass of new_win is a part of the ground.
-    own: bool,
+    /// The glass of new_win is a part of the ground of this window.
+    own: Option<HWND>,
     /// The panel on the screen.
     at: (i32, i32),
     buffer: Option<surface::Surface>,
@@ -347,7 +347,7 @@ impl Panel {
             surface::glass::follow(hwnd, Some(surface::glass::CHANGED));
             FRAME.set(Frame {
                 glass,
-                own: wanted && !glass,
+                own: (wanted && !glass).then_some(hwnd),
                 ..Default::default()
             });
             Ok(Self {
@@ -511,6 +511,13 @@ impl Panel {
                     }
                 }
             } else if !cfg!(test) && IsWindowVisible(win.handle).as_bool() {
+                if FRAME.with_borrow(|frame| frame.own.is_some()) {
+                    // The panel can grow later.
+                    let top = win.bounds.get().top.min(loc.top);
+                    surface::glass::arrive(self.hwnd, RECT { top, ..loc });
+                }
+                // Out of the bar.
+                surface::halo::rise(self.hwnd, 16);
                 surface::halo::reveal(self.hwnd, || {
                     if self.passive {
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);

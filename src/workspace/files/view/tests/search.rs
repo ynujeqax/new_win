@@ -107,18 +107,25 @@ fn an_empty_result_offers_to_search_deeper() -> Result<()> {
     query(&win, &mut f, "orbit.txt")?;
     assert_eq!(f.pane().view.len(), 0);
     assert_eq!(win.value(STATUS), "");
-    let [x, y, w, h] = win.placed(EMPTY_SEARCH).unwrap();
-    let clear = win.placed(EMPTY_CLEAR).unwrap();
-    assert_eq!((clear[0], clear[1], clear[3]), (x + w + 9, y, h));
+    let [mut x, y, w, h] = win.placed(EMPTY_SEARCH).unwrap();
+    x += w;
+    for id in [EMPTY_INSIDE, EMPTY_CLEAR] {
+        let next = win.placed(id).unwrap();
+        assert_eq!((next[0], next[1], next[3]), (x + 9, y, h));
+        x = next[0] + next[2];
+    }
     // In a narrow pane they stand one below another.
     f.change(&win, SPLIT);
     win.test_language(new_win::start::settings::Language::Ukrainian);
     f.relabel(&win);
     win.resize_hidden(766, 616)?;
     f.layout(&win);
-    let [x, y, w, h] = win.placed(EMPTY_SEARCH).unwrap();
-    let clear = win.placed(EMPTY_CLEAR).unwrap();
-    assert_eq!(clear[1], y + h + 9, "{clear:?}");
+    let [x, mut y, w, h] = win.placed(EMPTY_SEARCH).unwrap();
+    for id in [EMPTY_INSIDE, EMPTY_CLEAR] {
+        let next = win.placed(id).unwrap();
+        assert_eq!(next[1], y + h + 9, "{next:?}");
+        y = next[1];
+    }
     let [left, _, wide, _] = win.placed(f.list()).unwrap();
     assert!(left <= x && x + w <= left + wide);
     f.event(&win, Event::Button(EMPTY_SEARCH))?;
@@ -554,7 +561,7 @@ fn a_replaced_root_cannot_supply_a_tree_until_a_new_read_succeeds() -> Result<()
     finish(&win, &mut f);
     assert_eq!(f.pane().view.len(), 0);
     assert!(f.pane().unavailable && !f.can_detach(0));
-    assert!(win.value(STATUS).contains("F5"));
+    assert!(win.value(EMPTY_NOTE).contains("F5"));
     f.action(&win, REFRESH);
     complete(&mut f, &win);
     assert_eq!(f.pane().view.len(), 1);

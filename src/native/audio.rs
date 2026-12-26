@@ -3,8 +3,9 @@
 use super::{processes, shell::take_string};
 use crate::taskbar::audio::*;
 use std::{
-    sync::mpsc::{RecvTimeoutError, Sender, channel},
-    time::Duration,
+    cell::RefCell,
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    time::{Duration, Instant},
 };
 use windows::{
     Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus},
@@ -57,7 +58,34 @@ impl Drop for Runtime {
 
 pub struct Audio {
     enumerator: IMMDeviceEnumerator,
+    news: Option<News>,
     _runtime: Runtime,
+}
+
+/// What stays true until Windows tells of a change.
+struct News {
+    client: IMMNotificationClient,
+    bell: Receiver<()>,
+    routes: RefCell<[Option<Known>; 2]>,
+}
+
+/// The devices of one direction, the one in use and its volume.
+struct Known {
+    at: Instant,
+    route: Route,
+    device: IMMDevice,
+    volume: Volume,
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        if let Some(news) = &self.news {
+            let _ = unsafe {
+                self.enumerator
+                    .UnregisterEndpointNotificationCallback(&news.client)
+            };
+        }
+    }
 }
 
 fn text(value: Result<PWSTR>) -> Option<String> {
@@ -266,32 +294,42 @@ fn mixer(id: &str, device: &IMMDevice, uk: bool) -> Option<Vec<Control>> {
 
 /// Windows calls this on its own threads, which must not wait.
 #[implement(IAudioEndpointVolumeCallback, IMMNotificationClient)]
-struct Bell(Sender<()>);
+struct Bell {
+    ring: Sender<()>,
+    /// Whether the names and the list of the devices matter too.
+    names: bool,
+}
+
+impl Bell {
+    fn ring(&self, on: bool) -> Result<()> {
+        if on {
+            let _ = self.ring.send(());
+        }
+        Ok(())
+    }
+}
 
 impl IAudioEndpointVolumeCallback_Impl for Bell_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        let _ = self.0.send(());
-        Ok(())
+        self.ring(true)
     }
 }
 
 impl IMMNotificationClient_Impl for Bell_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        let _ = self.0.send(());
-        Ok(())
+        self.ring(true)
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
-        Ok(())
+        self.ring(self.names)
     }
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
-        Ok(())
+        self.ring(self.names)
     }
     fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
-        let _ = self.0.send(());
-        Ok(())
+        self.ring(true)
     }
     fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
-        Ok(())
+        self.ring(self.names)
     }
 }
 
@@ -322,8 +360,26 @@ impl Audio {
         let enumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
         Ok(Self {
             enumerator,
+            news: None,
             _runtime: runtime,
         })
+    }
+
+    /// For many readings in a row. The devices are looked up again only when
+    /// Windows tells of a change, which costs far less.
+    pub fn watching(mut self) -> Self {
+        let (ring, bell) = channel();
+        let client: IMMNotificationClient = Bell { ring, names: true }.into();
+        let watched = unsafe {
+            self.enumerator
+                .RegisterEndpointNotificationCallback(&client)
+        };
+        self.news = watched.is_ok().then(|| News {
+            client,
+            bell,
+            routes: Default::default(),
+        });
+        self
     }
 
     fn current(&self, flow: Flow) -> Option<(String, IMMDevice)> {
@@ -353,13 +409,47 @@ impl Audio {
             )
         }
     }
+    /// The devices with the level of now.
     fn route(&self, flow: Flow) -> (Route, Option<IMMDevice>) {
+        /// Should Windows not tell of something.
+        const RENEW: Duration = Duration::from_secs(5);
+        let Some(news) = &self.news else {
+            let (route, device, _) = self.read_route(flow);
+            return (route, device);
+        };
+        let mut routes = news.routes.borrow_mut();
+        if news.bell.try_iter().count() > 0 {
+            *routes = Default::default();
+        }
+        let slot = &mut routes[flow as usize];
+        if let Some(known) = slot.take_if(|k| k.at.elapsed() < RENEW)
+            && let Some(level) = known.volume.read()
+        {
+            let mut route = known.route.clone();
+            if let Some(master) = &mut route.master {
+                master.level = level;
+            }
+            let device = known.device.clone();
+            *slot = Some(known);
+            return (route, Some(device));
+        }
+        let at = Instant::now();
+        let (route, device, volume) = self.read_route(flow);
+        *slot = device.clone().zip(volume).map(|(device, volume)| Known {
+            at,
+            route: route.clone(),
+            device,
+            volume,
+        });
+        (route, device)
+    }
+    fn read_route(&self, flow: Flow) -> (Route, Option<IMMDevice>, Option<Volume>) {
         let mut route = Route {
             devices: self.devices(flow).unwrap_or_default(),
             ..Default::default()
         };
         let Some((id, device)) = self.current(flow) else {
-            return (route, None);
+            return (route, None, None);
         };
         // The device in use comes first.
         let active = match route.devices.iter().position(|d| d.id == id) {
@@ -373,14 +463,16 @@ impl Audio {
             Flow::Input => Target::Input(id),
             Flow::Output => Target::Output(id),
         };
-        route.master = master(&device).and_then(|v| v.read()).map(|level| Control {
+        let volume = master(&device);
+        let level = volume.as_ref().and_then(Volume::read);
+        route.master = level.map(|level| Control {
             target,
             name,
             image: None,
             level,
             silent: false,
         });
-        (route, Some(device))
+        (route, Some(device), volume.filter(|_| level.is_some()))
     }
     pub fn snapshot(&self, uk: bool, with_sessions: bool, meter: bool) -> Snapshot {
         let (output, speaker) = self.route(Flow::Output);
@@ -415,15 +507,19 @@ impl Audio {
     pub fn follow(report: impl Fn(Option<Level>) -> bool) {
         let Ok(audio) = Self::connect() else { return };
         let (ring, bell) = channel();
-        let devices: IMMNotificationClient = Bell(ring.clone()).into();
-        let volume: IAudioEndpointVolumeCallback = Bell(ring).into();
+        let new = |ring| Bell { ring, names: false };
+        let devices: IMMNotificationClient = new(ring.clone()).into();
+        let volume: IAudioEndpointVolumeCallback = new(ring).into();
         let registered = unsafe {
             audio
                 .enumerator
                 .RegisterEndpointNotificationCallback(&devices)
         };
+        // Windows tells about each change. The slow look is for a driver that
+        // does not, and one that was caught is asked more often.
+        let mut pause = Duration::from_secs(30);
+        let (mut told, mut last) = (true, None);
         let mut heard: Option<(String, Volume)> = None;
-        let mut last = None;
         loop {
             let now = audio.current(Flow::Output);
             if now.as_ref().map(|n| &n.0) != heard.as_ref().map(|h| &h.0) {
@@ -437,17 +533,21 @@ impl Audio {
             let level = heard.as_ref().and_then(|(_, v)| v.read());
             if last != Some(level) {
                 last = Some(level);
+                if !told {
+                    pause = Duration::from_secs(4);
+                }
                 if !report(level) {
                     break;
                 }
             }
-            // Windows tells about each change. The slow look is for a driver
-            // that does not.
-            match bell.recv_timeout(Duration::from_secs(4)) {
-                Ok(()) => while bell.try_recv().is_ok() {},
-                Err(RecvTimeoutError::Timeout) => {}
+            told = match bell.recv_timeout(pause) {
+                Ok(()) => {
+                    while bell.try_recv().is_ok() {}
+                    true
+                }
+                Err(RecvTimeoutError::Timeout) => false,
                 Err(RecvTimeoutError::Disconnected) => break,
-            }
+            };
         }
         listen(heard, &volume, false);
         if registered.is_ok() {
@@ -478,8 +578,12 @@ impl Audio {
     /// True once Windows names it as the current one.
     #[cfg(not(any(test, feature = "test-profile")))]
     pub fn choose(&self, flow: Flow, id: &str) -> bool {
-        self.set_default(flow, id).is_ok()
-            && self.current(flow).is_some_and(|(current, _)| current == id)
+        let set = self.set_default(flow, id).is_ok();
+        // The word of Windows about it may come only after the next reading.
+        if let Some(news) = &self.news {
+            news.routes.take();
+        }
+        set && self.current(flow).is_some_and(|(current, _)| current == id)
     }
     #[cfg(any(test, feature = "test-profile"))]
     pub fn choose(&self, _: Flow, _: &str) -> bool {
@@ -540,7 +644,7 @@ mod tests {
     #[test]
     fn the_volume_is_told_at_once_and_after_a_word_of_windows() {
         let (ring, bell) = channel();
-        let volume: IAudioEndpointVolumeCallback = Bell(ring).into();
+        let volume: IAudioEndpointVolumeCallback = Bell { ring, names: false }.into();
         unsafe { volume.OnNotify(std::ptr::null_mut()) }.unwrap();
         assert_eq!(bell.try_recv(), Ok(()));
         let told = std::cell::Cell::new(0);
@@ -550,6 +654,33 @@ mod tests {
             false
         });
         assert!(told.get() <= 1);
+    }
+    #[test]
+    fn known_devices_are_read_anew_after_a_word_of_windows() {
+        let Ok(audio) = Audio::connect().map(Audio::watching) else {
+            return;
+        };
+        let news = audio.news.as_ref().unwrap();
+        let read = || {
+            let from = Instant::now();
+            let (route, _) = audio.route(Flow::Output);
+            let known = news.routes.borrow()[Flow::Output as usize]
+                .as_ref()
+                .map(|k| k.at >= from);
+            (route.devices, route.active, known)
+        };
+        let (devices, active, first) = read();
+        let real = Audio::connect().unwrap().route(Flow::Output).0;
+        assert_eq!((&devices, &active), (&real.devices, &real.active));
+        // A computer without an output has nothing to keep.
+        if first.is_none() {
+            return;
+        }
+        // Another program may change something just now.
+        let kept = (0..20).any(|_| read() == (devices.clone(), active.clone(), Some(false)));
+        assert!(kept);
+        unsafe { news.client.OnDeviceAdded(PCWSTR::null()) }.unwrap();
+        assert_eq!(read(), (devices, active, Some(true)));
     }
     /// Windows knows the interface and refuses a device that does not exist.
     #[test]

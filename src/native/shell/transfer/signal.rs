@@ -143,6 +143,7 @@ pub fn details(window: HWND) -> Vec<Detail> {
             task: match parts.next() {
                 Some("1") => Task::Extract,
                 Some("2") => Task::Pack,
+                Some("4") => Task::Check,
                 _ => Task::Files,
             },
         })

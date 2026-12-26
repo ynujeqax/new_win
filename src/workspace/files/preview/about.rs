@@ -18,7 +18,7 @@ use std::{
 
 const REST: u32 = 200;
 /// Some archives have their names between the contents.
-const NAMES: Duration = Duration::from_secs(2);
+pub(super) const NAMES: Duration = Duration::from_secs(2);
 /// The first picture of a video comes later than its size and length.
 const PICTURE: Duration = Duration::from_secs(3);
 
@@ -83,6 +83,14 @@ impl Kind {
     }
 }
 
+/// What is known about a file even when its contents cannot be read.
+#[derive(Default)]
+pub(in crate::workspace::files) struct Beside {
+    pub app: Option<String>,
+    /// The site that it was downloaded from, see `local::origin`.
+    pub origin: Option<String>,
+}
+
 pub(in crate::workspace::files) struct About {
     pub item: Item,
     /// Without it the object is read again even if it looks the same.
@@ -95,6 +103,7 @@ pub(in crate::workspace::files) struct About {
     pub found: Found,
     pub cover: Option<Rc<Surface>>,
     pub app: Option<String>,
+    pub origin: Option<String>,
     pub lines: Vec<String>,
     pub inside: Option<Inside>,
 }
@@ -156,18 +165,22 @@ fn beginning(text: &str) -> Vec<String> {
     lines
 }
 
+pub(super) fn protection() -> Fact {
+    let password = ["Password".into(), "Пароль".into()];
+    Fact(("Protection", "Захист"), password)
+}
+
 fn packed(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Vec<Fact>> {
-    let protection = || {
-        Fact(
-            ("Protection", "Захист"),
-            ["Password".into(), "Пароль".into()],
-        )
-    };
     let found = match local::archive_item(item, NAMES, stop)? {
         Ok(found) => found,
         Err(archive::Fault::Password | archive::Fault::Locked) => return Ok(vec![protection()]),
         Err(_) => return Err(io::ErrorKind::InvalidData.into()),
     };
+    Ok(counted(&found))
+}
+
+/// What an archive tells about its contents.
+pub(super) fn counted(found: &archive::Summary) -> Vec<Fact> {
     let more = if found.more { "+" } else { "" };
     let mut rows = vec![Fact::plain(
         ("Files", "Файлів"),
@@ -181,7 +194,7 @@ fn packed(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Vec<Fact>> {
     if found.locked {
         rows.push(protection());
     }
-    Ok(rows)
+    rows
 }
 
 fn read(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Read> {
@@ -316,6 +329,7 @@ impl Files {
             found: Found::Reading,
             cover: None,
             app: None,
+            origin: None,
             lines: Vec::new(),
             inside: None,
         });
@@ -338,6 +352,11 @@ impl Files {
             // An archive opens here, whatever program Windows has for it.
             let archive = matches!(Kind::of(item.path()), Some(Kind::Archive));
             let app = (!inside && !archive).then(|| shell::associated_app(item.path()));
+            let origin = (!inside).then(|| local::origin::origin(item.path()));
+            let beside = Beside {
+                app: app.flatten(),
+                origin: origin.flatten(),
+            };
             let data = match item.verify() {
                 // The open folder is on a disk of this computer, so only the
                 // attributes of the object itself can refuse it.
@@ -351,7 +370,7 @@ impl Files {
                 }),
                 _ => read(&item, &stop),
             };
-            Reply::About(token, app.flatten(), data)
+            Reply::About(token, beside, data)
         });
         if !about.busy {
             about.fail(false, false);
@@ -381,7 +400,7 @@ impl Files {
         &mut self,
         win: &Window,
         token: &Token,
-        app: Option<String>,
+        beside: Beside,
         data: io::Result<Read>,
     ) {
         let Some(about) = &mut self.about else { return };
@@ -389,7 +408,7 @@ impl Files {
             return;
         }
         about.busy = false;
-        about.app = app;
+        (about.app, about.origin) = (beside.app, beside.origin);
         match data {
             Ok(read) if read.away => about.fail(false, true),
             Ok(read) => {

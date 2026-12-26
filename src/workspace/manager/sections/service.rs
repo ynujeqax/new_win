@@ -127,6 +127,20 @@ fn card_height(a: &Area) -> i32 {
 }
 
 impl Page {
+    /// Whether the lines say all that was found, in their exact order.
+    pub(super) fn same(&self, found: &[Service]) -> bool {
+        let lines = self.lines.iter().chain(&self.hidden);
+        let known = lines.filter_map(|line| match &line.subject {
+            Subject::Service(service) => Some((&*service.name, service)),
+            _ => None,
+        });
+        let known: HashMap<_, _> = known.collect();
+        let same = |service: &Service| known.get(&*service.name) == Some(&service);
+        let whole = self.read && self.error.is_none() && !self.stale;
+        let whole = whole && self.contrast == controls::high_contrast();
+        whole && known.len() == found.len() && found.iter().all(same)
+    }
+
     pub(super) fn running(&self) -> usize {
         let on = |line: &&Line| matches!(&line.subject, Subject::Service(s) if s.state == services::State::Running);
         self.lines.iter().filter(on).count()
@@ -299,11 +313,44 @@ mod tests {
             ("a0061", 1),
             ("appxsvc", 4),
         ] {
-            let found = |l: &Line| l.found(Services, query, &HashMap::new());
+            let found = |l: &Line| l.found(Services, query, &Model::default());
             assert_eq!(lines.iter().position(found), Some(line), "{query}");
         }
         assert!(hosted(Path::new(r"C:\WINDOWS\System32\SvcHost.exe")));
         assert!(!hosted(Path::new(r"C:\Demo\host.exe")));
+        Ok(())
+    }
+
+    #[test]
+    fn lines_are_made_again_only_when_something_has_changed() -> Result<()> {
+        let mut win = Window::isolated(Surface::Manager)?;
+        let mut m = Manager::new(&mut win)?;
+        m.open_section(&win, Services);
+        let mut all: Vec<_> = ["a", "b"].map(|n| service(n, None, Stopped)).into();
+        // Whether a reading leaves a mark on the lines where it is.
+        let kept = |m: &mut Manager, all: &[Service]| {
+            m.page(Services).lines[0].cells[1] = Cell::Text("mark".into());
+            m.section_read(&win, Services, Ok(Data::Services(all.to_vec())));
+            let page = m.page(Services);
+            assert!(!page.reading && page.lines.len() == all.len());
+            page.lines.iter().any(|l| l.cells[1].shown() == "mark")
+        };
+        m.section_read(&win, Services, Ok(Data::Services(all.clone())));
+        assert!(kept(&mut m, &all));
+        all[1].state = Running;
+        assert!(!kept(&mut m, &all));
+        assert!(kept(&mut m, &all));
+        all.push(service("c", None, Stopped));
+        assert!(!kept(&mut m, &all));
+        all.remove(0);
+        assert!(!kept(&mut m, &all));
+        // Another language, lines that kept their places, a failure before.
+        m.sections.renew();
+        assert!(!kept(&mut m, &all));
+        assert!(kept(&mut m, &all));
+        m.section_read(&win, Services, Err(io::ErrorKind::TimedOut.into()));
+        assert!(!kept(&mut m, &all));
+        assert!(m.page(Services).error.is_none());
         Ok(())
     }
 

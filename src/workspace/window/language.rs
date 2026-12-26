@@ -4,6 +4,8 @@ use super::*;
 use new_win::start::settings::Settings;
 
 pub(super) type Caption = (&'static str, &'static str);
+/// A table with the names of its columns, and which of them hold numbers.
+type Columns = (u16, &'static [Caption], &'static [usize]);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Preferences {
@@ -33,9 +35,9 @@ impl Preferences {
 pub(super) struct Captions {
     pub buttons: Vec<(u16, Caption)>,
     pub edits: Vec<(u16, Caption, bool)>,
-    pub lists: Vec<(u16, &'static [Caption], &'static [usize])>,
+    pub lists: RefCell<Vec<Columns>>,
     /// What screen readers call a control that shows no name.
-    pub names: Vec<(u16, Caption)>,
+    pub names: RefCell<Vec<(u16, Caption)>>,
 }
 
 impl Window {
@@ -105,6 +107,8 @@ impl Window {
 
     /// A name for screen readers in place of the text of the control.
     pub(super) fn call(&self, id: u16, name: Option<String>) {
+        // This could make the control, which gives it a name as well.
+        let child = self.child(id);
         let mut called = self.called.borrow_mut();
         let Some(annotations) = &self.annotations else {
             return;
@@ -112,7 +116,7 @@ impl Window {
         if called.get(&id) == name.as_ref() {
             return;
         }
-        let (child, object) = (self.child(id), OBJID_CLIENT.0 as u32);
+        let object = OBJID_CLIENT.0 as u32;
         unsafe {
             let _ = match &name {
                 Some(name) => {
@@ -129,9 +133,9 @@ impl Window {
     }
 
     /// A table has no caption of its own, so screen readers get this name.
-    pub fn name_table(&mut self, id: u16, name: Caption) {
+    pub fn name_table(&self, id: u16, name: Caption) {
         self.call(id, Some(self.tr(name.0, name.1).into()));
-        self.captions.names.push((id, name));
+        self.captions.names.borrow_mut().push((id, name));
     }
 
     pub(super) fn list_captions(
@@ -180,10 +184,10 @@ impl Window {
             for &(id, cue, preview) in &self.captions.edits {
                 self.edit_caption(id, cue, preview);
             }
-            for &(id, name) in &self.captions.names {
+            for &(id, name) in self.captions.names.borrow().iter() {
                 self.call(id, Some(self.tr(name.0, name.1).into()));
             }
-            for &(id, names, numeric) in &self.captions.lists {
+            for &(id, names, numeric) in self.captions.lists.borrow().iter() {
                 self.list_captions(id, names, numeric, false);
             }
         }

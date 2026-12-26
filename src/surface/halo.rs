@@ -11,6 +11,8 @@ use windows::Win32::{
 };
 use windows::core::BOOL;
 
+mod rise;
+
 const SUBCLASS: usize = 0x4a10;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -62,6 +64,14 @@ struct State {
     page: Cell<HDC>,
     /// How far the shadow goes before its window, only during `lead`.
     ahead: Cell<(i32, i32)>,
+    /// Where the window comes from when it opens next, see `rise`.
+    from: Cell<Option<i32>>,
+    /// It is a panel, which also goes softly.
+    panel: Cell<bool>,
+    /// It is still coming.
+    way: RefCell<Option<rise::Way>>,
+    /// The page before this one, while it fades.
+    old: RefCell<Option<rise::Old>>,
 }
 
 /// The colour that darkens a window and its share out of 255.
@@ -435,6 +445,23 @@ unsafe extern "system" fn watch(
         {
             return LRESULT(1);
         }
+        let late = msg == WM_TIMER && w.0 == rise::LATE;
+        if (late || msg == rise::STEP)
+            && let Some(state) = state(hwnd, false)
+        {
+            match late {
+                true => rise::late(hwnd, state),
+                false => rise::step(hwnd, state),
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_WINDOWPOSCHANGING
+            && l.0 != 0
+            && (*(l.0 as *const WINDOWPOS)).flags.contains(SWP_HIDEWINDOW)
+            && let Some(state) = state(hwnd, false).filter(|s| s.panel.get())
+        {
+            rise::fade(hwnd, state);
+        }
         let result = DefSubclassProc(hwnd, msg, w, l);
         // The call above may have destroyed the window and its state.
         if msg == WM_WINDOWPOSCHANGED
@@ -457,12 +484,54 @@ pub fn reveal(hwnd: HWND, show: impl FnOnce()) {
 /// Keeps a window off the screen without hiding it: it can take the focus and
 /// paint. Its shadow leaves the screen in the same frame.
 pub fn cover(hwnd: HWND, on: bool) {
-    let shadow = state(hwnd, false).filter(|_| on).map(|s| s.hwnd.get());
+    let state = state(hwnd, false);
+    if let Some(state) = state {
+        rise::leave(state);
+    }
+    cloak(hwnd, on);
+    if let Some(state) = state.filter(|_| on) {
+        cloak(state.hwnd.get(), true);
+    }
+}
+
+fn cloak(hwnd: HWND, on: bool) {
     let on = BOOL::from(on);
-    for hwnd in std::iter::once(hwnd).chain(shadow) {
-        unsafe {
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const on).cast(), 4);
-        }
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const on).cast(), 4);
+    }
+}
+
+/// The next time that the window appears it comes from so many logical pixels
+/// below its place, or above it with a negative number.
+pub fn rise(hwnd: HWND, from: i32) {
+    if let Some(state) = state(hwnd, false) {
+        state.from.set(Some(pixels(from, crate::theme::dpi(hwnd))));
+        state.panel.set(true);
+    }
+}
+
+/// Whatever the window shows next comes through a picture of what it shows now.
+pub fn dissolve(hwnd: HWND) {
+    if let Some(state) = state(hwnd, false)
+        && crate::surface::clock::moves()
+        && !away(hwnd, false)
+    {
+        rise::keep(hwnd, state);
+    }
+}
+
+/// The new page is there. It shines through at once, also when the window has
+/// more to do before its next step.
+pub fn dissolved(hwnd: HWND) {
+    if let Some(state) = state(hwnd, false) {
+        rise::step(hwnd, state);
+    }
+}
+
+/// A window that is still coming is there at once.
+pub fn settle(hwnd: HWND) {
+    if let Some(state) = state(hwnd, false) {
+        rise::end(hwnd, state);
     }
 }
 
@@ -491,14 +560,26 @@ pub fn uncover(hwnd: HWND) {
 /// `other` puts another window on the screen in the same frame.
 pub fn uncover_with(hwnd: HWND, other: impl FnOnce()) {
     let state = state(hwnd, false);
+    let from = state.and_then(|s| s.from.take());
+    let from = from.filter(|_| crate::surface::clock::moves());
     draw_with(hwnd, || {
         if let Some(state) = state {
             state.early.set(true);
-            follow(hwnd, state);
+            if from.is_some() {
+                state.stale.set(true);
+                with_dc(hwnd, |page| backed(hwnd, page, || follow(hwnd, state)));
+            } else {
+                follow(hwnd, state);
+            }
             state.early.set(false);
         }
     });
     other();
+    if let (Some(state), Some(from)) = (state, from)
+        && rise::start(hwnd, state, from)
+    {
+        return;
+    }
     cover(hwnd, false);
     if let Some(state) = state {
         cover(state.hwnd.get(), false);
@@ -509,10 +590,19 @@ pub fn uncover_with(hwnd: HWND, other: impl FnOnce()) {
 pub fn covered(hwnd: HWND) -> bool {
     let mut cloak = 0u32;
     let _ = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloak).cast(), 4) };
-    cloak & DWM_CLOAKED_APP != 0
+    cloak & DWM_CLOAKED_APP != 0 && !rising(hwnd)
 }
 
+fn rising(hwnd: HWND) -> bool {
+    state(hwnd, false).is_some_and(|s| s.way.borrow().is_some())
+}
+
+/// Whether the window has no shadow now.
 fn hidden(hwnd: HWND, early: bool) -> bool {
+    away(hwnd, early) || unsafe { IsZoomed(hwnd) }.as_bool()
+}
+
+fn away(hwnd: HWND, early: bool) -> bool {
     let mut cloak = 0u32;
     unsafe {
         let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloak).cast(), 4);
@@ -520,7 +610,6 @@ fn hidden(hwnd: HWND, early: bool) -> bool {
             // A window that holds its page back only counts as hidden.
             || !new_win::native::tasks::shown(hwnd)
             || IsIconic(hwnd).as_bool()
-            || IsZoomed(hwnd).as_bool()
     }
 }
 
@@ -559,13 +648,29 @@ fn bar(owner: HWND, shadow: RECT) -> Option<HWND> {
     }
 }
 
+/// The window with everything in it, unlike the picture that a painter gets.
+fn with_dc(hwnd: HWND, work: impl FnOnce(HDC)) {
+    unsafe {
+        let dc = GetDCEx(Some(hwnd), None, DCX_CACHE);
+        work(dc);
+        ReleaseDC(Some(hwnd), dc);
+    }
+}
+
 fn follow(owner: HWND, state: &State) {
+    let coming = rise::coming(owner, state)
+        && !state.stale.get()
+        && !hidden(owner, true)
+        && state.look.get().is_some();
+    if !coming {
+        rise::end(owner, state);
+    }
     let mut hwnd = state.hwnd.get();
     let look = state
         .look
         .get()
         .filter(|_| !state.shapes.borrow().is_empty());
-    let (Some(look), false) = (look, hidden(owner, state.early.get())) else {
+    let (Some(look), false) = (look, hidden(owner, state.early.get() || coming)) else {
         if !hwnd.is_invalid() {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_HIDE);
@@ -636,7 +741,10 @@ fn follow(owner: HWND, state: &State) {
         if state.early.get() {
             cover(hwnd, true);
         }
-        let flags = flags | SWP_SHOWWINDOW;
+        let mut flags = flags | SWP_SHOWWINDOW;
+        if coming {
+            flags |= SWP_NOMOVE;
+        }
         let [.., right, bottom] = MARGINS.map(|v| pixels(v, dpi));
         let shadow = RECT {
             left: at.x,

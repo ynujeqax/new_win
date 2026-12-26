@@ -32,8 +32,10 @@ impl Layout {
             (4, 2)
         } else if self.height < 460 {
             (2, 1)
-        } else {
+        } else if self.height < 560 {
             (4, 1)
+        } else {
+            (5, 1)
         }
     }
 
@@ -133,9 +135,15 @@ impl Canvas {
         let more = facts.as_ref().map_or(&[][..], |facts| &facts.rows);
         let labelled = usize::from(self.known.label.is_some());
         let count = (lines(true).len() + more.len() + labelled) as i32;
-        let all = |step| y + count * step + 26 - (step - ROW) <= floor;
-        let step = if all(31) { 31 } else { 27 };
-        let expanded = all(step);
+        let all = |step, count| y + count * step + 26 - (step - ROW) <= floor;
+        // Closer lines leave room for the colours too.
+        let tinted = count + i32::from(!self.colors().is_empty());
+        let step = if all(31, tinted) || all(31, count) && !all(27, tinted) {
+            31
+        } else {
+            27
+        };
+        let expanded = all(step, count);
         for (name, value) in lines(expanded) {
             if y + ROW <= floor {
                 panel.rows.push((y, name, value));

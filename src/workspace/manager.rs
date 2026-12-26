@@ -1,4 +1,5 @@
 mod activity;
+mod aiming;
 mod background;
 mod band;
 mod context;
@@ -40,8 +41,10 @@ mod sections;
 mod sensors;
 mod settings;
 mod side;
+mod sight;
 mod system;
 mod timeline;
+mod tweaks;
 mod view;
 #[cfg(test)]
 mod walk;
@@ -127,6 +130,8 @@ const GLANCE_COUNT: u16 = GROUPS_END + 11;
 const GLANCE_ALL: u16 = GROUPS_END + 12;
 /// The panel beside that table has only the chosen process.
 const CHOSEN: u16 = GROUPS_END + 13;
+/// Finds a process by its window, see `aiming`.
+const FIND: u16 = GROUPS_END + 14;
 const TICK: usize = 1;
 /// How long the foot of the page says what was just done.
 const NEWS: Duration = Duration::from_secs(10);
@@ -215,14 +220,16 @@ pub fn open(path: Option<Request>) -> Result<()> {
         drop(guard);
         return route_existing(handle, path.as_ref());
     }
+    let early = path.is_none().then(reading::Early::read).flatten();
     let mut win = Window::new(Surface::Manager)?;
     drop(guard);
     let mut manager = Manager::start(&win);
     if path.is_none() {
-        manager.read_opening(&win);
+        manager.read_opening(&win, early);
     }
     manager.build(&mut win)?;
     manager.landing.listen(&win);
+    sight::listen(&win);
     if path.is_some() {
         manager.inspect(&win, path);
     } else if let Some(section) = manager.first_page() {
@@ -249,6 +256,11 @@ enum Reply {
     Icons(Vec<reading::Look>),
     Opening(Box<reading::Opening>),
     Processes(Result<Sample>),
+    /// Commands in small letters, and the ports when a search asks for them.
+    Clues(
+        Vec<((u32, u64), String)>,
+        Option<new_win::native::connections::Ports>,
+    ),
     File(u64, io::Result<Inspection>),
     /// None when the file has gone.
     Look(u64, Option<Box<look::Found>>),
@@ -256,7 +268,7 @@ enum Reply {
     Rights(u64, io::Result<rights::Answer>),
     Section(Section, io::Result<sections::Data>),
     Acted(Section, Option<sections::Failure>),
-    Performance(Result<Box<performance::Sample>>),
+    Performance(Box<performance::Sample>),
     History(io::Result<new_win::usage::History>),
     Used(new_win::usage::Tracker, io::Result<history::Used>),
     HistorySaved(history::Kept),
@@ -285,10 +297,8 @@ enum Reply {
     /// When the computer was off or asleep.
     Absences(Vec<new_win::native::absence::Absence>),
     Sensors(
-        Result<(
-            Box<new_win::native::sensors::Monitor>,
-            Vec<new_win::native::sensors::Device>,
-        )>,
+        Box<new_win::native::sensors::Monitor>,
+        Vec<new_win::native::sensors::Device>,
     ),
     Activity(Vec<activity::Taken>),
     Folders(Option<Vec<sections::volumes::Folder>>),
@@ -307,7 +317,7 @@ struct Manager {
     hint: hint::Hint,
     icons: rows::Icons,
     usage: rows::Trends,
-    engines: reading::Engines,
+    engines: engines::Shared,
     jobs: Mailbox<Reply>,
     sections: sections::Sections,
     performance: performance::Performance,
@@ -323,6 +333,10 @@ struct Manager {
     first_click: Option<TablePress>,
     picking: Option<picking::Picking>,
     before_search: Option<search::Position>,
+    /// Commands or ports are on their way.
+    asking: bool,
+    aim: aiming::Aim,
+    several: sections::several::Several,
     /// The user asked for all processes beside the checked file.
     whole: bool,
     /// The process that goes on again, with its name, for a line at the foot.
@@ -336,6 +350,10 @@ struct Manager {
     reading: bool,
     /// Another page was opened just now.
     arriving: bool,
+    /// Nobody saw the window at the last tick.
+    unseen: bool,
+    /// Ctrl was held at the last tick, so the rows do not move.
+    still: bool,
     inspecting: bool,
     /// The check of the file has taken a while, so it can be cancelled.
     slow: bool,
@@ -385,6 +403,8 @@ impl Manager {
             status: Default::default(),
             reading: false,
             arriving: false,
+            unseen: false,
+            still: false,
             inspecting: false,
             slow: false,
             file_page: false,
@@ -402,6 +422,9 @@ impl Manager {
             first_click: None,
             picking: None,
             before_search: None,
+            asking: false,
+            aim: Default::default(),
+            several: Default::default(),
             whole: false,
             resumed: None,
             dressed: Cell::new((false, false)),
@@ -415,7 +438,7 @@ impl Manager {
 
     fn build(&mut self, win: &mut Window) -> Result<()> {
         view::create(win)?;
-        self.start_settings();
+        self.start_settings(win);
         self.show_icon(win);
         if self.settings.data.top {
             // A window that stays among the others still works.
@@ -445,10 +468,12 @@ impl Manager {
     /// Forgets the page that was open. Nothing is laid out yet, or the list of
     /// processes would flash between two other pages.
     fn leave(&mut self, win: &Window, file: bool) {
-        win.turn_page();
+        win.turn_softly();
         self.arriving = true;
         self.first_click = None;
         self.sections.shown = None;
+        self.model.clues = Default::default();
+        self.performance.board.put_away(|_| false);
         self.sections.drives.leave();
         if self.properties.take().is_some() {
             win.text(PROPERTY_TEXT, "");
@@ -475,7 +500,7 @@ impl Manager {
         if self.holding && !held(VK_LBUTTON) && !held(VK_RBUTTON) {
             self.holding = false;
         }
-        if !self.processes_visible(win) || self.reading || self.holding || win.minimized() {
+        if !self.processes_visible(win) || self.reading || self.holding || sight::unseen(win) {
             return;
         }
         self.page_read();
@@ -537,26 +562,37 @@ impl Manager {
         foot::about(win, &self.counts(win));
     }
 
-    /// How much of the list a search or a checked file leaves.
+    /// How much of the list a search or a checked file leaves. Next to the title
+    /// there is only place for the numbers.
     fn counts(&self, win: &Window) -> String {
         let m = &self.model;
+        let noun = |uk| win.noun(m.count as u64, ["process", "processes"], uk);
         let searched = !m.filter.trim().is_empty();
         if m.scope.is_none() && !searched && !m.windowed {
-            return m.count.to_string();
+            return match (m.count, self.file_page) {
+                (0, _) => String::new(),
+                (n, true) => n.to_string(),
+                (n, false) => {
+                    let rows = m.rows.iter().filter(|row| !row.child);
+                    let paused = rows.map(|row| row.paused).sum();
+                    let noun = noun(["процес", "процеси", "процесів"]);
+                    sections::with_suspended(win, format!("{n} {noun}"), paused)
+                }
+            };
         }
         let part = format!("{} {} {}", m.matched, win.tr("of", "з"), m.count);
-        if m.scope.is_some() || m.matched == 0 {
+        if self.file_page && (m.scope.is_some() || m.matched == 0) {
             return part;
         }
         let words = (["app", "apps"], ["програма", "програми", "програм"]);
         let apps = win.noun(m.applications as u64, words.0, words.1);
-        let all = win.tr("processes", "процесів");
-        let full = format!("{} {apps}  /  {part} {all}", m.applications);
+        let named = format!("{part} {}", noun(["процесу", "процесів", "процесів"]));
+        let full = format!("{} {apps}  /  {named}", m.applications);
         let room = win.placed(SUMMARY).map_or(0, |r| r[2]);
-        if foot::name_width(win, &full) <= room {
-            full
-        } else {
-            part
+        match () {
+            _ if m.matched > 0 && foot::name_width(win, &full) <= room => full,
+            _ if self.file_page => part,
+            _ => named,
         }
     }
 
@@ -607,6 +643,11 @@ impl Manager {
         }
         if !query.is_empty() {
             return foot::narrowed(win, query);
+        }
+        let several = self.several().len();
+        if several > 0 {
+            let note = sections::several::count(win, several);
+            return foot::show(win, live, &[&pulse, &note], None);
         }
         let hung = self.model.hung();
         if let Some((name, others)) = hung.split_first().filter(|_| live) {
@@ -704,6 +745,7 @@ impl Manager {
         while let Ok(reply) = self.jobs.inbox.try_recv() {
             self.receive(win, reply);
         }
+        self.show_publishers(win);
     }
 
     fn receive(&mut self, win: &Window, reply: Reply) {
@@ -713,7 +755,7 @@ impl Manager {
                 if self.side_live(win) {
                     return self.programs_read(win, result);
                 }
-                if !self.processes_visible(win) || self.holding || win.minimized() {
+                if !self.processes_visible(win) || self.holding || sight::unseen(win) {
                     return;
                 }
                 match result {
@@ -727,17 +769,21 @@ impl Manager {
                         self.model.update(data);
                         self.usage.push(&self.model);
                         self.load_icons(win);
+                        self.keep_several(TABLE);
                         if self.model.index(self.selected.as_ref()).is_none() {
                             self.selected = None;
                         }
                         self.render(win, false);
+                        self.show_wanted(win);
+                        self.ask_clues(true);
                     }
                     Err(e) => {
                         let failed = win.tr("Update failed", "Помилка оновлення");
-                        foot::show(win, false, &[failed, &e.to_string()], None);
+                        foot::show(win, false, &[failed, &win.why(&e.into())], None);
                     }
                 }
             }
+            Reply::Clues(commands, ports) => self.clues_read(win, commands, ports),
             Reply::Launch(found) => self.launch_read(win, found),
             Reply::Opening(found) => self.opened(win, *found),
             Reply::Icons(found) => {
@@ -758,7 +804,12 @@ impl Manager {
                     self.render(win, false);
                 }
             }
-            Reply::Section(section, data) => self.section_read(win, section, data),
+            Reply::Section(section, data) => {
+                self.section_read(win, section, data);
+                if section == Section::Details {
+                    self.show_wanted(win);
+                }
+            }
             Reply::Acted(section, failure) => self.acted(win, section, failure),
             Reply::Performance(sample) => self.performance_read(win, sample),
             Reply::About(key, about, icon) => self.show_about(win, key, *about, icon),
@@ -768,11 +819,11 @@ impl Manager {
             Reply::Modules(key, found) => self.show_modules(win, key, found),
             Reply::Handles(key, found) => self.show_handles(win, key, found),
             Reply::Signed(key, found) => self.modules_signed(win, key, found),
-            Reply::Publisher(program, found) => self.publisher_known(win, program, found),
+            Reply::Publisher(program, found) => self.publisher_known(program, found),
             Reply::TimelineLoaded(data) => self.timeline_loaded(win, data),
             Reply::Absences(away) => self.absences_read(win, away),
             Reply::TimelineSaved(result) => self.timeline_saved(win, result),
-            Reply::Sensors(found) => self.sensors_read(win, found),
+            Reply::Sensors(monitor, devices) => self.sensors_read(win, *monitor, devices),
             Reply::History(data) => self.history_loaded(win, data),
             Reply::Used(tracker, used) => self.history_used(win, tracker, used),
             Reply::HistorySaved(result) => self.history_saved(win, result),
@@ -805,20 +856,31 @@ impl Screen for Manager {
     fn event(&mut self, win: &Window, e: Event) -> Result<()> {
         let mut due = false;
         if matches!(e, Event::Timer(TICK)) {
+            self.check_aim(win);
             self.tick_history();
             self.tick_timeline(win);
             due = self.tick_settings();
+            let unseen = sight::unseen(win);
+            if std::mem::replace(&mut self.unseen, unseen) && !unseen {
+                // What was measured meanwhile, and then what is new.
+                self.show_reading(win);
+                due = self.settings.data.refresh > 0;
+            }
             // The charts of every page show the last minute without holes.
             if due && !win.minimized() {
                 self.read_performance(win);
             }
             self.tick_sensors(win);
-            self.foresee_publishers();
+            due = self.keep_still(win, due);
         }
         match e {
             Event::Layout => {
                 self.narrow_scope(win);
                 self.layout(win);
+            }
+            Event::SessionEnds => {
+                self.history.keep();
+                self.timeline.keep();
             }
             Event::Navigation => self.show_navigation(win)?,
             Event::Preferences => {
@@ -827,11 +889,13 @@ impl Screen for Manager {
                     self.show_report(win, win.selection(USERS));
                 }
                 self.render(win, false);
+                self.sections.renew();
                 if let Some(section) = self.sections.shown {
                     self.read_section(win, section);
                 }
             }
             Event::Ready => self.ready(win),
+            Event::Timer(sections::FORESEE) => self.foresee_publishers(win),
             Event::Timer(landing::WATCH) => self.watch_landing(win, Instant::now()),
             Event::Timer(inspection::SLOW) => self.slow_inspection(win),
             Event::Timer(restart::WATCH) => self.watch_restart(win),
@@ -879,6 +943,9 @@ impl Screen for Manager {
             Event::Context(id, point) if self.details_visible(id) => {
                 self.process_menu(win, id, point)?;
             }
+            // With Ctrl held, a double click leaves another row chosen.
+            Event::Open(sections::several::DETAILS, row)
+                if win.selection(sections::several::DETAILS) != Some(row) => {}
             Event::Open(id, row) if self.details_visible(id) => {
                 if id != Section::Users.list() || !self.unfold(win, Some(row), None) {
                     self.open_properties(win);
@@ -973,6 +1040,7 @@ impl Screen for Manager {
             Event::Button(STATUS_FILE) => {
                 self.model.windowed = !self.model.windowed;
                 self.model.rebuild();
+                self.keep_several(TABLE);
                 if self.model.index(self.selected.as_ref()).is_none() {
                     self.selected = None;
                 }
@@ -998,7 +1066,7 @@ impl Screen for Manager {
                     && let Err(error) = super::reveal(item)
                 {
                     let note = win.tr("Cannot open Files.", "Не вдалося відкрити Провідник.");
-                    win.error(&format!("{note}\n{error}"));
+                    win.error(&format!("{note}\n{}", win.why(&error)));
                 }
             }
             Event::Button(GO_TO_WINDOW) if self.file_page => self.switch_to_user(win),
@@ -1013,6 +1081,7 @@ impl Screen for Manager {
             {
                 self.switch_to_user(win)
             }
+            Event::Button(FIND) => self.offer_windows(win)?,
             Event::Button(MORE) if self.processes_visible(win) => self.more_menu(win)?,
             Event::Button(EFFICIENT) if self.processes_visible(win) => self.toggle_efficiency(win),
             Event::Button(REFRESH) => self.refresh(win),
@@ -1039,7 +1108,12 @@ impl Screen for Manager {
                     .selection(TABLE)
                     .and_then(|n| self.model.rows.get(n))
                     .and_then(|r| r.key.clone());
-                self.detail(win);
+                if self.choose_several(win, TABLE) {
+                    self.detail(win);
+                } else {
+                    self.keep_several(TABLE);
+                    self.render(win, false);
+                }
                 self.choose_same(win, TABLE);
             }
             Event::Open(TABLE, n) => self.activate_table(win, Some(n)),
@@ -1066,12 +1140,22 @@ impl Screen for Manager {
     fn filter_pointer(&mut self, win: &Window, id: u16, msg: &MSG) -> bool {
         self.follow(id, msg);
         self.hint.pointer(win, id, msg);
+        self.aim_pointer(win, id, msg);
+        self.startup_pointer(win, id, msg);
+        self.foresee_activity(id, msg);
         if self.second_press(msg) {
             return true;
         }
         if self.chart_pointer(win, id, msg)
             || self.days_pointer(win, id, msg)
             || self.total_pointer(win, msg)
+        {
+            return true;
+        }
+        // Two clicks on the arrow of a tree never open the properties.
+        if matches!(msg.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+            && id == Section::Details.list()
+            && self.tree_pointer(win, msg)
         {
             return true;
         }
@@ -1132,6 +1216,13 @@ impl Screen for Manager {
         mods: Modifiers,
     ) -> bool {
         self.hint.key(win, key);
+        if key == VK_ESCAPE && self.cancel_aim() {
+            return true;
+        }
+        // Windows would choose every process of the computer.
+        if key == VK_A && mods.ctrl && matches!(id, TABLE | sections::several::DETAILS) {
+            return true;
+        }
         if key == VK_F6 && !mods.ctrl && !mods.alt {
             win.focus(view::section_target(win, id, mods.shift));
             return true;

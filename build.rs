@@ -1,3 +1,27 @@
+/// Libraries of Windows that only some pages and commands need. They load at the
+/// first call, not with every start of the bar, of Start and of a window.
+const LATE: [&str; 19] = [
+    "cfgmgr32",
+    "crypt32",
+    "dxva2",
+    "iphlpapi",
+    "mfplat",
+    "mfreadwrite",
+    "netapi32",
+    "pdh",
+    "powrprof",
+    "psapi",
+    "rstrtmgr",
+    "tbs",
+    "userenv",
+    "version",
+    "wevtapi",
+    "wintrust",
+    "wscapi",
+    "wtsapi32",
+    "xmllite",
+];
+
 /// The commit that is checked out, for the log of failures. The last line of
 /// this file of Git names it after every commit, merge and switch.
 fn commit() -> Option<String> {
@@ -69,12 +93,18 @@ fn main() {
             println!("{link}=/MANIFEST:EMBED");
             println!("{link}=/MANIFESTINPUT:{root}/src/app.manifest");
             println!("{link}={}", resources(&root, name, about));
+            // A downloaded file lies among others that nobody has checked, and
+            // its libraries must not come from there. `src/late.rs` does the
+            // same for those below.
+            println!("{link}=/DEPENDENTLOADFLAG:0x800");
             // Keep the portable executable independent of link time and PDB identity.
             if std::env::var("PROFILE").as_deref() == Ok("release") {
                 println!("{link}=/Brepro");
             }
         }
-        // A downloaded installer lies among files that nobody has checked.
-        println!("cargo::rustc-link-arg-bin=setup=/DEPENDENTLOADFLAG:0x800");
+        println!("cargo::rustc-link-arg-bin=new_win=delayimp.lib");
+        for name in LATE {
+            println!("cargo::rustc-link-arg-bin=new_win=/DELAYLOAD:{name}.dll");
+        }
     }
 }

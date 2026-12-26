@@ -549,7 +549,7 @@ fn home_tabs_filter_only_destinations_and_keep_each_pane_independent() -> Result
     assert_eq!(f.pane().view.len(), 3);
     assert_eq!(win.value(STATUS), "Duplicate");
     f.saved.error = None;
-    assert_eq!(f.pane().view.value(2, 0), r"Q:\");
+    assert_eq!(f.pane().view.value(2, 0), "Drive (Q:)");
     assert!(f.pane().view.entry(0).is_none());
     assert!(win.tab_stop(HOME_ADD) && win.tab_stop(PAGE_EDIT));
     assert!(!win.tab_stop(SORT));

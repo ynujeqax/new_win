@@ -1,19 +1,13 @@
 //! Temperatures, clocks, power and fans that Windows gives to every user. No
 //! driver is installed. A sensor without a reading stays None.
 use super::{
+    engines,
     hardware::{self, Gpu},
-    machine,
-    performance::{Counter, Disk, Reading, gpus},
+    loads, machine,
+    performance::{self, Disk, Reading, Source, disks::Disks},
 };
 use std::time::{Duration, Instant};
-use windows::{
-    Wdk::Graphics::Direct3D::*,
-    Win32::{
-        Foundation::{ERROR_SUCCESS, LUID},
-        System::Performance::*,
-    },
-    core::{Error, HRESULT, PCWSTR, Result, w},
-};
+use windows::{Wdk::Graphics::Direct3D::*, Win32::Foundation::LUID};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sensor {
@@ -118,15 +112,13 @@ const SPAN: Duration = Duration::from_millis(100);
 const PAUSE: Duration = Duration::from_secs(7);
 
 pub struct Monitor {
-    query: PDH_HQUERY,
-    load: Counter,
-    engines: Counter,
-    frequency: Counter,
-    performance: Counter,
-    energy: Counter,
-    read: Counter,
-    write: Counter,
-    dedicated: Counter,
+    /// The idle time and all of the time of every logical processor.
+    processors: Vec<(i64, i64)>,
+    clock: Source,
+    power: Source,
+    traffic: Disks,
+    engines: engines::Shared,
+    dedicated: Source,
     processor: Option<String>,
     graphics: Vec<Gpu>,
     disks: Vec<(hardware::Disk, Limit)>,
@@ -135,42 +127,22 @@ pub struct Monitor {
     at: Option<Instant>,
 }
 
-// A query has no thread affinity. It is only ever used by one worker at a time.
-unsafe impl Send for Monitor {}
-
-impl Drop for Monitor {
-    fn drop(&mut self) {
-        unsafe { PdhCloseQuery(self.query) };
-    }
-}
-
 impl Monitor {
-    pub fn open() -> Result<Self> {
-        let mut query = PDH_HQUERY::default();
-        let code = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
-        if code != ERROR_SUCCESS.0 {
-            return Err(Error::from_hresult(HRESULT(code as i32)));
-        }
-        let add = |path| Counter::new(query, path);
-        Ok(Self {
-            query,
-            load: add(w!(r"\Processor Information(_Total)\% Processor Time")),
-            engines: add(w!(r"\GPU Engine(*)\Utilization Percentage")),
-            frequency: add(w!(r"\Processor Information(_Total)\Processor Frequency")),
-            performance: add(w!(
-                r"\Processor Information(_Total)\% Processor Performance"
-            )),
-            energy: add(w!(r"\Energy Meter(*)\Power")),
-            read: add(w!(r"\PhysicalDisk(*)\Disk Read Bytes/sec")),
-            write: add(w!(r"\PhysicalDisk(*)\Disk Write Bytes/sec")),
-            dedicated: add(w!(r"\GPU Adapter Memory(*)\Dedicated Usage")),
+    pub fn open(engines: engines::Shared) -> Self {
+        Self {
+            processors: Vec::new(),
+            clock: Source::clock(),
+            power: Source::power(),
+            traffic: Disks::default(),
+            engines,
+            dedicated: Source::dedicated(),
             processor: machine::read().processor,
             graphics: Vec::new(),
             disks: Vec::new(),
             limits: Vec::new(),
             listed: None,
             at: None,
-        })
+        }
     }
 
     /// Those of the last sample.
@@ -184,21 +156,19 @@ impl Monitor {
     /// could keep it awake.
     pub fn sample(&mut self, aside: bool) -> Vec<Device> {
         if self.at.is_none_or(|at| at.elapsed() > PAUSE) {
-            unsafe { PdhCollectQueryData(self.query) };
-            for counter in [
-                &mut self.load,
-                &mut self.engines,
-                &mut self.performance,
-                &mut self.energy,
-                &mut self.read,
-                &mut self.write,
-            ] {
-                counter.values();
-            }
+            self.processors = loads::processors();
+            self.clock.read();
+            self.power.read();
+            self.traffic.read();
+            engines::read(&self.engines);
             std::thread::sleep(SPAN);
         }
-        // After a failure the counters below have no values.
-        unsafe { PdhCollectQueryData(self.query) };
+        let now = loads::processors();
+        let last = std::mem::replace(&mut self.processors, now);
+        let load = performance::processors(&last, &self.processors).0;
+        let clock = self.clock.megahertz().map(|n| n * 1e6);
+        let power = package_power(self.power.first());
+        let traffic = self.traffic.read();
         self.at = Some(Instant::now());
         let listed = self.listed;
         if listed.is_none_or(|at| at.elapsed() >= LIST_EVERY) {
@@ -217,25 +187,21 @@ impl Monitor {
             self.disks = hardware::disks().into_iter().map(limited).collect();
         }
         self.limits.clear();
-        let first = |counter: &mut Counter| counter.values().into_values().next();
-        let clock = first(&mut self.frequency)
-            .zip(first(&mut self.performance))
-            .map(|(megahertz, percent)| megahertz * percent * 10_000.0);
         let mut devices = vec![Device {
             id: "cpu".into(),
             kind: Kind::Processor,
             name: self.processor.clone(),
             sensors: vec![
-                (Sensor::Load, first(&mut self.load).map(|n| n.min(100.0))),
+                (Sensor::Load, load),
                 // Windows has no source for these two without a driver.
                 (Sensor::Temperature, None),
                 (Sensor::Clock, clock),
-                (Sensor::Power, package_power(self.energy.values())),
+                (Sensor::Power, power),
                 (Sensor::Fan, None),
             ],
         }];
-        let dedicated = self.dedicated.values();
-        let loads = gpus(&self.engines.values(), &dedicated);
+        let dedicated = self.dedicated.first();
+        let loads = engines::cards(&self.engines, &dedicated);
         let several = self.graphics.len() > 1;
         devices.extend(self.graphics.iter().map(|gpu| {
             let id = format!("luid_0x{:08X}_0x{:08X}_", gpu.luid.0, gpu.luid.1);
@@ -261,16 +227,11 @@ impl Monitor {
                 sensors,
             }
         }));
-        let (read, write) = (self.read.values(), self.write.values());
         devices.extend(self.disks.iter().map(|(disk, limit)| {
-            // The counters are called "0 C: D:".
-            let of = |values: &std::collections::BTreeMap<String, f64>| {
-                let number = disk.number.to_string();
-                values
-                    .iter()
-                    .find(|(name, _)| name.split(' ').next() == Some(number.as_str()))
-                    .map(|(_, value)| *value)
-            };
+            // The others are called "0 C: D:".
+            let number = disk.number.to_string();
+            let own = |d: &&Disk| d.name.split(' ').next() == Some(number.as_str());
+            let traffic = traffic.iter().find(own);
             let id = format!("disk {} {:?} {:?}", disk.number, disk.model, disk.size);
             self.limits.push((id.clone(), Sensor::Temperature, *limit));
             Device {
@@ -279,8 +240,8 @@ impl Monitor {
                 name: disk.model.clone(),
                 sensors: vec![
                     (Sensor::Temperature, disk.celsius.map(f64::from)),
-                    (Sensor::Read, of(&read)),
-                    (Sensor::Write, of(&write)),
+                    (Sensor::Read, traffic.and_then(|d| d.read)),
+                    (Sensor::Write, traffic.and_then(|d| d.write)),
                 ],
             }
         }));
@@ -427,7 +388,7 @@ mod tests {
 
     #[test]
     fn this_computer_has_a_processor_clock_and_a_disk() {
-        let mut monitor = Monitor::open().unwrap();
+        let mut monitor = Monitor::open(Default::default());
         let devices = monitor.sample(false);
         let cpu = &devices[0];
         assert!(cpu.name.is_some());

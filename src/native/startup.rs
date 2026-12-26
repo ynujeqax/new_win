@@ -23,6 +23,8 @@ pub enum Source {
     MachineFolder,
     /// An app from a package. Only Windows itself can switch it.
     Store,
+    UserTask,
+    MachineTask,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub struct Entry {
     /// The existing file it starts, for a shortcut its target.
     pub program: Option<PathBuf>,
     pub enabled: bool,
+    /// A task that also starts at other times. Its switch is one for all of them.
+    pub more: bool,
 }
 
 impl Entry {
@@ -53,6 +57,7 @@ impl Entry {
                 let package = self.name.split('\\').next();
                 return package.unwrap_or_default().into();
             }
+            Source::UserTask | Source::MachineTask => return self.name.clone(),
         };
         format!(r"{root}\{path}")
     }
@@ -63,18 +68,23 @@ const RUN32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
 impl Source {
-    pub const ALL: [Self; 6] = [
+    /// The tasks of everybody come together with those of the user.
+    pub const ALL: [Self; 7] = [
         Self::UserRun,
         Self::MachineRun,
         Self::MachineRun32,
         Self::UserFolder,
         Self::MachineFolder,
         Self::Store,
+        Self::UserTask,
     ];
 
     /// Entries for all users can only be switched by an administrator.
     pub fn everyone(self) -> bool {
-        !matches!(self, Self::UserRun | Self::UserFolder | Self::Store)
+        matches!(
+            self,
+            Self::MachineRun | Self::MachineRun32 | Self::MachineFolder | Self::MachineTask
+        )
     }
 
     fn root(self) -> HKEY {
@@ -91,7 +101,7 @@ impl Source {
             Self::UserRun | Self::MachineRun => "Run",
             Self::MachineRun32 => "Run32",
             Self::UserFolder | Self::MachineFolder => "StartupFolder",
-            Self::Store => return None,
+            Self::Store | Self::UserTask | Self::MachineTask => return None,
         };
         Some(format!(r"{APPROVED}\{leaf}"))
     }
@@ -239,8 +249,8 @@ fn programs(source: Source) -> io::Result<Vec<(String, String)>> {
             }
             return Ok(files);
         }
-        // Has a list of its own, see `list`.
-        Source::Store => return Ok(Vec::new()),
+        // They have lists of their own, see `list`.
+        Source::Store | Source::UserTask | Source::MachineTask => return Ok(Vec::new()),
     };
     let Some(key) = open(source.root(), path)? else {
         return Ok(Vec::new());
@@ -269,7 +279,10 @@ fn program(source: Source, command: &str) -> Option<PathBuf> {
 
 pub fn list(source: Source) -> io::Result<Vec<Entry>> {
     let Some(approved) = source.approved() else {
-        return super::shell::signin::entries();
+        return match source {
+            Source::Store => super::shell::signin::entries(),
+            _ => super::scheduled::entries(),
+        };
     };
     let records = match open(source.root(), &approved)? {
         Some(key) => values(&key)?,
@@ -289,14 +302,20 @@ pub fn list(source: Source) -> io::Result<Vec<Entry>> {
             name,
             title: None,
             command,
+            more: false,
         })
         .collect())
 }
 
 /// Takes effect at the next sign-in. Returns the entry as Windows now has it.
 pub fn set_enabled(entry: &Entry, on: bool) -> io::Result<Entry> {
-    let approved = entry.source.approved();
-    let approved = approved.ok_or(io::ErrorKind::Unsupported)?;
+    if entry.source == Source::Store {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // A test build lists the entries of the real Windows.
+    if TEST {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let find = || -> io::Result<Entry> {
         list(entry.source)?
             .into_iter()
@@ -305,7 +324,10 @@ pub fn set_enabled(entry: &Entry, on: bool) -> io::Result<Entry> {
     };
     // The row can be older than the entry it names.
     find()?;
-    write(entry.source.root(), &approved, &entry.name, on)?;
+    match entry.source.approved() {
+        Some(approved) => write(entry.source.root(), &approved, &entry.name, on)?,
+        None => super::scheduled::set_enabled(&entry.name, on)?,
+    }
     find()
 }
 
@@ -512,6 +534,7 @@ mod tests {
             command: r"C:\Demo.exe".into(),
             program: None,
             enabled: false,
+            more: false,
         };
         let refused = set_enabled(&entry, true).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
@@ -523,7 +546,11 @@ mod tests {
     fn every_source_of_this_computer_can_be_listed() {
         for source in Source::ALL {
             let entries = list(source).unwrap();
-            assert!(entries.iter().all(|e| e.source == source));
+            let listed = |e: &Entry| match e.source {
+                Source::MachineTask => Source::UserTask,
+                source => source,
+            };
+            assert!(entries.iter().all(|e| listed(e) == source));
         }
     }
 }

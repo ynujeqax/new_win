@@ -40,7 +40,8 @@ impl Peer {
         }
         let owner = pid(hwnd);
         let (started, path) = processes::identity(owner)?;
-        (path? == own_image()? && owner == pid(hwnd)).then_some(Self(Target {
+        let own = path.is_some() && path.as_ref() == own_image();
+        (own && owner == pid(hwnd)).then_some(Self(Target {
             handle: hwnd.0 as usize,
             pid: owner,
             started: Some(started),

@@ -171,6 +171,28 @@ fn select_all_is_local_to_the_visible_filter_and_survives_a_split() -> Result<()
 }
 
 #[test]
+fn everything_but_the_chosen_rows_is_chosen_and_back() -> Result<()> {
+    let (_sample, win, mut f) = Sample::open("invert")?;
+    let all = ["folder", "a.txt", "b.pdf", "c.TXT"];
+    change(&win, LIST, usize::MAX, false);
+    for row in [1, 3] {
+        change(&win, LIST, row, true);
+    }
+    f.select(&win, LIST);
+    for shown in [&[all[0], all[2]][..], &[all[1], all[3]], &[all[0], all[2]]] {
+        f.invert_rows(&win, LIST);
+        assert_eq!(names(&win, &f), shown);
+        assert_eq!(Selection::read(win.child(LIST)), f.pane().selection);
+    }
+    f.select_all_rows(&win, LIST);
+    f.invert_rows(&win, LIST);
+    assert!(names(&win, &f).is_empty() && f.pane().selected().is_none());
+    f.invert_rows(&win, LIST);
+    assert_eq!(names(&win, &f), all);
+    Ok(())
+}
+
+#[test]
 fn detached_focus_survives_sort_without_becoming_the_selected_file() -> Result<()> {
     let (_sample, win, mut f) = Sample::open("focus")?;
     f.pane_mut().set_selection(Selection {

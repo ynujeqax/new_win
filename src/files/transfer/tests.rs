@@ -394,9 +394,14 @@ fn all_panes_keep_both_stacks_exact_names_and_empty_drafts() -> io::Result<()> {
         zoomed: true,
         splits: Splits([17000, 25000, 48000]),
     };
-    for (index, column) in [Column::Name, Column::Kind, Column::Size, Column::Modified]
-        .into_iter()
-        .enumerate()
+    for (index, column) in [
+        Column::Name,
+        Column::Created,
+        Column::Size,
+        Column::Modified,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let mut p = panel(&path);
         p.draft = [None, Some(""), Some("C:\\Ще не готово"), Some("🙂")][index].map(String::from);

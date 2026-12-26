@@ -11,13 +11,15 @@ use std::{
 use windows::{
     Win32::{
         Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
-        System::Registry::HKEY_CLASSES_ROOT,
+        System::Registry::{
+            HKEY_CLASSES_ROOT, RRF_NOEXPAND, RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+        },
         UI::Shell::{
             FOLDERID_Templates, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
             SHGetFileInfoW,
         },
     },
-    core::HSTRING,
+    core::{HSTRING, PCWSTR},
 };
 
 /// More than any menu needs.
@@ -41,11 +43,11 @@ pub struct Template {
 }
 
 impl Template {
-    #[doc(hidden)]
-    pub fn sample(extension: &str, content: &[u8]) -> Self {
+    /// A file with this content.
+    pub fn with(extension: &str, content: impl Into<Vec<u8>>) -> Self {
         Self {
             extension: extension.into(),
-            title: format!("{extension} sample"),
+            title: extension.into(),
             content: Content::Bytes(content.into()),
         }
     }
@@ -131,6 +133,28 @@ fn type_name(extension: &str) -> String {
     }
 }
 
+/// The class that an extension belongs to. To list all values of hundreds of
+/// extensions would take most of the time of the whole list.
+fn class_of(extension: &str) -> Option<String> {
+    // The name of a class is the name of a key, which has at most 255 characters.
+    let mut data = [0u8; 1024];
+    let mut size = data.len() as u32;
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            &HSTRING::from(extension),
+            PCWSTR::null(),
+            RRF_RT_ANY | RRF_NOEXPAND | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    startup::check(code).ok()?;
+    let class = startup::string(&data[..size as usize]);
+    (!class.is_empty()).then_some(class)
+}
+
 /// Reads the registry. Run on a worker.
 pub fn list() -> Vec<Template> {
     let open = |path: &str| startup::open(HKEY_CLASSES_ROOT, path).ok().flatten();
@@ -158,10 +182,8 @@ pub fn list() -> Vec<Template> {
                 return None;
             }
             let found = values(&format!(r"{class}\ShellNew")).or_else(|| {
-                let about = values(&class)?;
-                let kind = about.iter().find(|v| v.0.is_empty())?;
-                let kind = startup::string(&kind.2);
-                (!kind.is_empty()).then(|| values(&format!(r"{class}\{kind}\ShellNew")))?
+                let kind = class_of(&class)?;
+                values(&format!(r"{class}\{kind}\ShellNew"))
             })?;
             Some(Template {
                 content: content(&found, &folders)?,
@@ -179,6 +201,18 @@ pub fn list() -> Vec<Template> {
 mod tests {
     use super::*;
     use windows::Win32::System::Registry::{REG_BINARY, REG_SZ};
+
+    #[test]
+    fn the_class_is_what_the_list_of_all_values_tells() {
+        for extension in [".txt", ".zip", ".exe", ".no such ending"] {
+            let key = startup::open(HKEY_CLASSES_ROOT, extension).unwrap();
+            let all = key.map_or_else(Vec::new, |key| startup::values(&key).unwrap());
+            let listed = all.iter().find(|v| v.0.is_empty());
+            let listed = listed.map(|v| startup::string(&v.2));
+            assert_eq!(class_of(extension), listed, "{extension}");
+        }
+        assert!(class_of(".exe").is_some());
+    }
 
     #[test]
     fn only_files_that_need_no_program_are_offered() {
@@ -206,7 +240,7 @@ mod tests {
         let found = read(vec![value("FileName", text("blank.doc"))]).unwrap();
         let template = Template {
             content: found,
-            ..Template::sample("doc", b"")
+            ..Template::with("doc", b"")
         };
         assert_eq!(template.create(&folder, "New").unwrap(), "New.doc");
         assert_eq!(template.create(&folder, "New").unwrap(), "New (2).doc");

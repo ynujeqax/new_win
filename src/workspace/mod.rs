@@ -10,6 +10,7 @@ mod window;
 
 use new_win::{
     native::{
+        again,
         file_use::rights,
         tasks::{self, Surface},
         tray::stock,
@@ -21,7 +22,12 @@ use std::{
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread::ThreadId,
+    time::Duration,
 };
 use windows::{
     Win32::{Foundation::*, UI::WindowsAndMessaging::*},
@@ -243,12 +249,7 @@ fn spawn_checked(route: &str, item: &Item) -> std::io::Result<()> {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     tasks::starting();
-    Command::new(std::env::current_exe()?)
-        .arg(route)
-        .arg(stamp)
-        .arg(item.path())
-        .spawn()
-        .map(|_| ())
+    again::start(&[route.as_ref(), stamp.as_ref(), item.path().as_os_str()])
 }
 
 pub(crate) fn spawn_component(arg: &str, path: Option<&Path>) -> std::io::Result<()> {
@@ -256,24 +257,69 @@ pub(crate) fn spawn_component(arg: &str, path: Option<&Path>) -> std::io::Result
     if !arg.starts_with("--start") && arg != "--taskbar" {
         tasks::starting();
     }
-    let mut command = Command::new(std::env::current_exe()?);
-    command.arg(arg);
-    if let Some(file) = path {
-        command.arg(file);
-    }
-    command.spawn().map(|_| ())
+    let mut arguments = vec![arg.as_ref()];
+    arguments.extend(path.map(Path::as_os_str));
+    again::start(&arguments)
 }
 
 fn launch(win: &window::Window, arg: &str, path: Option<&Path>) {
     if let Err(e) = spawn_component(arg, path) {
         win.error(&format!(
-            "{}\n{e}",
+            "{}\n{}",
             win.tr(
                 "Could not start the component.",
                 "Не вдалося запустити компонент."
-            )
+            ),
+            win.why(&e)
         ));
     }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Threads that have done their work and wait for more, the last one at the end.
+/// To start one takes longer than what the bar measures every second.
+static IDLE: Mutex<Vec<(ThreadId, Sender<Job>)>> = Mutex::new(Vec::new());
+/// How long they wait.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+fn idle() -> MutexGuard<'static, Vec<(ThreadId, Sender<Job>)>> {
+    IDLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn work(mut job: Job) -> std::io::Result<()> {
+    let free = idle().pop();
+    if let Some((_, worker)) = free {
+        match worker.send(job) {
+            Ok(()) => return Ok(()),
+            Err(back) => job = back.0,
+        }
+    }
+    let thread = std::thread::Builder::new().name("new_win.worker".into());
+    thread.spawn(move || {
+        let mut job = job;
+        let me = std::thread::current().id();
+        let (own, next) = mpsc::channel();
+        loop {
+            job();
+            idle().push((me, own.clone()));
+            job = match next.recv_timeout(PATIENCE) {
+                Ok(job) => job,
+                Err(_) => {
+                    let mut idle = idle();
+                    if let Some(n) = idle.iter().position(|(id, _)| *id == me) {
+                        idle.remove(n);
+                        return;
+                    }
+                    drop(idle);
+                    // Somebody has just chosen this one.
+                    let Ok(job) = next.recv() else { return };
+                    job
+                }
+            };
+        }
+    })?;
+    Ok(())
 }
 
 /// Only a wake-up crosses the native message boundary. No heap pointers are
@@ -296,7 +342,7 @@ impl<T: Send + 'static> Mailbox<T> {
         }
     }
     /// Sends answers from a thread that lives on.
-    fn sender(&self) -> impl Fn(T) + Send + 'static {
+    fn sender(&self) -> impl Fn(T) + Send + Sync + 'static {
         let out = self.out.clone();
         let destination = self.destination;
         move |answer| {
@@ -313,8 +359,10 @@ impl<T: Send + 'static> Mailbox<T> {
         }
     }
     fn submit(&self, job: impl FnOnce() -> T + Send + 'static) -> bool {
-        self.tracked(job).is_ok()
+        let send = self.sender();
+        work(Box::new(move || send(job()))).is_ok()
     }
+    /// A thread of its own that somebody can wait for.
     fn tracked(
         &self,
         job: impl FnOnce() -> T + Send + 'static,
@@ -329,6 +377,31 @@ impl<T: Send + 'static> Mailbox<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worker_does_the_next_work_and_a_failed_one_is_not_missed() {
+        let (send, seen) = mpsc::channel();
+        let ask = |fails: bool| {
+            let send = send.clone();
+            let job = move || {
+                send.send(std::thread::current().id()).unwrap();
+                assert!(!fails, "this one is meant to fail");
+            };
+            work(Box::new(job)).unwrap();
+            seen.recv().unwrap()
+        };
+        let first = ask(false);
+        // Other tests may take the free one in the meantime.
+        let again = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            ask(false) == first
+        });
+        assert!(again);
+        ask(true);
+        for _ in 0..20 {
+            ask(false);
+        }
+    }
 
     #[test]
     fn the_route_for_file_users_needs_two_numbers_and_a_path() {

@@ -11,7 +11,7 @@ const KEYS: [&str; 16] = [
     "time", "read", "written", "started", "path", "about",
 ];
 const WIDTHS: [i32; KEYS.len()] = [
-    210, 80, 140, 164, 80, 136, 121, 118, 118, 109, 145, 160, 150, 150, 420, 330,
+    262, 80, 140, 164, 80, 136, 121, 118, 118, 109, 145, 160, 150, 150, 420, 278,
 ];
 /// What the names and the usual values need in both languages, with the
 /// numbers `TIGHT` from the edge of their column.
@@ -31,6 +31,11 @@ const INITIAL: [usize; 9] = [0, PID, ABOUT, 3, 4, 5, 6, 7, 8];
 const RESTORE: u16 = 100;
 const LEFT: u16 = 101;
 const RIGHT: u16 = 102;
+const TREE: u16 = 103;
+/// What the names in a tree get more, and what they need more.
+const DEEPER: [i32; 2] = [96, 48];
+/// The word of the note for the tree, which is no column.
+const AS_TREE: &str = "tree";
 
 /// The usual place among the other columns.
 fn place(n: usize) -> usize {
@@ -87,15 +92,20 @@ impl Fields {
         Some(Self(shown))
     }
 
-    pub(super) fn tight(&self, width: i32) -> bool {
-        width < self.0.iter().map(|&n| WIDTHS[n]).sum()
+    pub(super) fn tight(&self, width: i32, tree: bool) -> bool {
+        let deeper = if tree { DEEPER[0] } else { 0 };
+        width < deeper + self.0.iter().map(|&n| WIDTHS[n]).sum::<i32>()
     }
 
-    pub(super) fn widths(&self, width: i32) -> Vec<i32> {
+    pub(super) fn widths(&self, width: i32, tree: bool) -> Vec<i32> {
         let mut widths: Vec<_> = self.0.iter().map(|&n| WIDTHS[n]).collect();
         // Windows needs less room at the edges than the design has.
         let edge = if controls::high_contrast() { 2 } else { 0 };
-        let least: Vec<_> = self.0.iter().map(|&n| LEAST[n] - edge).collect();
+        let mut least: Vec<_> = self.0.iter().map(|&n| LEAST[n] - edge).collect();
+        if tree {
+            widths[0] += DEEPER[0];
+            least[0] += DEEPER[1];
+        }
         let (room, all) = (width, widths.iter().sum::<i32>());
         if room >= all {
             widen(&mut widths, room);
@@ -167,7 +177,7 @@ pub(super) fn keep(win: &Window, name: &str, text: &str) {
         && let Err(error) = std::fs::write(path, text)
     {
         let title = win.tr("Could not save the choice.", "Не вдалося зберегти вибір.");
-        win.error(&format!("{title}\n\n{error}"));
+        win.error(&format!("{title}\n\n{}", win.why(&error)));
     }
 }
 
@@ -181,7 +191,20 @@ pub(super) struct Columns {
 impl Manager {
     pub(super) fn start_columns(&mut self) {
         let text = note(NOTE).and_then(|path| std::fs::read_to_string(path).ok());
-        self.sections.columns.fields = text.map_or_else(Fields::default, |t| Fields::parse(&t));
+        if let Some(text) = text {
+            self.sections.columns.fields = Fields::parse(&text);
+            if text.split_whitespace().any(|word| word == AS_TREE) {
+                self.sections.start_as_tree();
+            }
+        }
+    }
+
+    fn keep_columns(&self, win: &Window, fields: &Fields) {
+        let mut text = fields.text();
+        if self.as_tree() {
+            text = format!("{text} {AS_TREE}");
+        }
+        keep(win, NOTE, &text);
     }
 
     /// Give the table the chosen columns. A new language names all of them.
@@ -237,23 +260,30 @@ impl Manager {
             let title = format!("{name}: {}", win.tr("move right", "праворуч"));
             menu.option(RIGHT, &title, false, at > 0 && at + 1 < fields.0.len());
             menu.separator();
+            let title = win.tr("Show as a tree", "Показувати деревом");
+            menu.option(TREE, title, self.as_tree(), true);
             let title = win.tr("Restore initial columns", "Відновити початкові");
             menu.option(RESTORE, title, false, fields != Fields::default());
             let next = match menu.show(win, button)? {
                 0 => return Ok(()),
+                TREE => {
+                    self.set_tree(win, !self.as_tree());
+                    self.keep_columns(win, &fields);
+                    continue;
+                }
                 RESTORE => Fields::default(),
                 LEFT => fields.moved(at, at - 1).unwrap_or(fields),
                 RIGHT => fields.moved(at, at + 1).unwrap_or(fields),
                 n => fields.toggled(usize::from(n)),
             };
-            keep(win, NOTE, &next.text());
+            self.keep_columns(win, &next);
             self.set_columns(win, next);
         }
     }
 
     pub(super) fn move_column(&mut self, win: &Window, from: usize, to: usize) {
         if let Some(next) = self.sections.columns.fields.moved(from, to) {
-            keep(win, NOTE, &next.text());
+            self.keep_columns(win, &next);
             self.set_columns(win, next);
         }
     }
@@ -289,7 +319,7 @@ mod tests {
     fn the_columns_fill_the_table_or_scroll() {
         for count in [2, INITIAL.len(), KEYS.len()] {
             for width in [640, 1050, 1358, 2300] {
-                let widths = first(count).widths(width);
+                let widths = first(count).widths(width, count == INITIAL.len());
                 let sum: i32 = widths.iter().sum();
                 assert_eq!(widths.len(), count);
                 assert!(sum <= width || widths.len() > 8, "{sum} of {width}");

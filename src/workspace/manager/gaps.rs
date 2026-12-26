@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PRF_CLIENT, PRF_ERASEBKGND, WM_PRI
 /// Everything that starts something with one click, but no rows of a list.
 pub(super) fn commands() -> impl Iterator<Item = u16> {
     let own = [
+        FIND,
         FILE,
         CHOOSE,
         EFFICIENT,

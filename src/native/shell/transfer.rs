@@ -4,6 +4,7 @@
 //! name only when it is complete, so an interrupted copy never looks finished.
 //! A source is removed only after its copy is complete and on the disk, and
 //! only while it is still exactly the file that was copied.
+mod check;
 mod fetch;
 mod pack;
 mod record;
@@ -16,18 +17,20 @@ use super::{
 };
 use crate::{
     files::{FolderOrigin, labels::Shift},
-    native::archive::{Chosen, Fault},
+    native::{
+        archive::{Chosen, Fault},
+        local::long,
+    },
 };
 pub use pack::Pack;
 pub use record::interrupted;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    ffi::{OsStr, OsString, c_void},
+    ffi::{OsStr, c_void},
     fs::{self, File, Metadata},
     io,
     os::windows::{
-        ffi::OsStrExt,
         fs::{FileTypeExt, OpenOptionsExt},
         io::AsRawHandle,
     },
@@ -47,13 +50,15 @@ use windows::{
             ES_CONTINUOUS, ES_SYSTEM_REQUIRED, EXECUTION_STATE, SetThreadExecutionState,
         },
     },
-    core::{BOOL, HRESULT, HSTRING},
+    core::{BOOL, HRESULT},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     /// The source was written to while it was being copied.
     Changed,
+    /// The copy has other contents than its original.
+    Differs,
     /// A folder cannot go into itself.
     Inside,
     /// The destination cannot keep everything the file contains.
@@ -107,6 +112,8 @@ pub enum Task {
     Pack,
     /// Copies files from a phone.
     Phone,
+    /// Compares files that were copied before.
+    Check,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +335,7 @@ fn open(path: &Path, access: u32, share: FILE_SHARE_MODE) -> io::Result<File> {
         .open(path)
 }
 
+#[derive(Clone)]
 struct Node {
     source: PathBuf,
     parent: Option<usize>,
@@ -340,6 +348,8 @@ struct Node {
     to: Option<PathBuf>,
     /// Nothing had this name before.
     fresh: bool,
+    /// When the contents of the folder last changed, before this transfer.
+    written: u64,
     /// Moved as it is, with everything inside.
     renamed: bool,
     noted: bool,
@@ -361,6 +371,7 @@ impl Node {
             state: State::Waiting,
             to: None,
             fresh: false,
+            written: 0,
             renamed: false,
             noted: false,
             away: None,
@@ -369,6 +380,13 @@ impl Node {
 
     fn name(&self) -> &OsStr {
         self.source.file_name().unwrap_or_default()
+    }
+
+    /// Windows leaves out a dot or a space at the end of a name, so it would
+    /// read the neighbour that has none.
+    fn misread(&self) -> bool {
+        let end = self.name().as_encoded_bytes().last();
+        self.away.is_none() && matches!(end, Some(b'.' | b' '))
     }
 
     fn mark(&self) -> io::Result<Mark> {
@@ -424,6 +442,8 @@ struct Plan {
     awaited: Vec<(Mark, PathBuf)>,
     known: record::Known,
     shown: bool,
+    /// Those that it was about to remove, as it had moved their contents.
+    emptied: HashSet<PathBuf>,
     /// Its unfinished files could not be looked for.
     unclean: bool,
 }
@@ -648,6 +668,10 @@ impl Transfer {
         if let Some(pack) = &self.pack {
             return self.bundle(plan, pack);
         }
+        if self.task == Task::Check {
+            let _ = self.compare(plan);
+            return Ok(());
+        }
         let mut _staging = None;
         // One connection for all of it.
         let _session = plan.phone.is_some().then(phone::session);
@@ -733,7 +757,8 @@ impl Transfer {
         let before = plan.nodes.len();
         let mut shown = Instant::now();
         while let Some(i) = queue.pop() {
-            if !plan.nodes[i].branches() || plan.nodes[i].listed {
+            let node = &plan.nodes[i];
+            if !node.branches() || node.listed || node.misread() {
                 continue;
             }
             self.gate()?;
@@ -851,7 +876,7 @@ impl Transfer {
         let node = &plan.nodes[i];
         let (source, folder) = (node.source.clone(), node.folder);
         let away = node.away.as_ref();
-        if away.is_some_and(|item| !unpack::allowed(&item.name)) {
+        if node.misread() || away.is_some_and(|item| !unpack::allowed(&item.name)) {
             return Ok(State::Failed(Problem::Name));
         }
         let away = away.is_some();
@@ -896,6 +921,7 @@ impl Transfer {
                 && !node.link
                 && there.is_file()
                 && there.len() == mark.size
+                // The size and the date can be on the disk without the contents.
                 && self.same_contents(&source, &target)?
             {
                 plan.nodes[i].to = Some(target);
@@ -987,13 +1013,16 @@ impl Transfer {
             }
             plan.nodes[i].to = Some(target.clone());
             if plan.nodes[i].branches() {
+                plan.nodes[i].written = mark.written;
                 return self.enter(plan, i);
             }
         } else {
             self.copy(plan, i, &mark, &target, over)?;
             plan.nodes[i].to = Some(target.clone());
         }
-        let before = plan.follows.then(|| stamp(&source).ok()).flatten();
+        // What is copied stays where it is, so nothing follows it.
+        let follows = self.moving && plan.follows;
+        let before = follows.then(|| stamp(&source).ok()).flatten();
         let state = match self.moving.then(|| remove(&source, &mark)) {
             Some(Err(problem)) => State::Left(problem),
             _ => State::Done,
@@ -1148,7 +1177,11 @@ impl Transfer {
         for i in (0..plan.nodes.len()).rev() {
             if plan.nodes[i].state == State::Open && whole[i] {
                 let source = plan.nodes[i].source.clone();
-                let before = plan.follows.then(|| stamp(&source).ok()).flatten();
+                let follows = self.moving && plan.follows;
+                let before = follows.then(|| stamp(&source).ok()).flatten();
+                if self.moving && plan.nodes[i].parent.is_none() {
+                    plan.emptied(&source);
+                }
                 let state = match self.moving.then(|| remove_folder(&source)) {
                     Some(Err(problem)) => State::Left(problem),
                     _ => State::Done,
@@ -1158,6 +1191,7 @@ impl Transfer {
                 {
                     let gone = self.moving && state == State::Done;
                     plan.follow(before.filter(|_| gone), &to);
+                    date(&to, plan.nodes[i].written);
                 }
                 plan.nodes[i].state = state;
             }
@@ -1242,28 +1276,6 @@ unsafe extern "system" fn progress(
     }
 }
 
-/// Functions outside the standard library need the prefix for long paths.
-fn long(path: &Path) -> HSTRING {
-    let text = path.as_os_str();
-    let known = path.to_string_lossy();
-    if text.encode_wide().count() < 240 || known.starts_with(r"\\?\") {
-        return text.into();
-    }
-    let mut full = OsString::from(r"\\?\");
-    match known.strip_prefix(r"\\") {
-        Some(_) => {
-            full.push("UNC");
-            // One of the two leading separators stays.
-            let share: Vec<u16> = text.encode_wide().skip(1).collect();
-            full.push(<OsString as std::os::windows::ffi::OsStringExt>::from_wide(
-                &share,
-            ));
-        }
-        None => full.push(text),
-    }
-    full.as_os_str().into()
-}
-
 /// `lasting` waits until the disk has the new name. An antivirus or an indexer
 /// keeps a file only for a moment, so like Windows itself this tries again.
 pub(super) fn rename(from: &Path, to: &Path, replace: bool, lasting: bool) -> io::Result<()> {
@@ -1308,6 +1320,22 @@ fn make_folder(source: &Path, target: &Path, link: bool) -> Result<(), Halt> {
     match fs::create_dir(target) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(Halt::Taken),
         result => Ok(result?),
+    }
+}
+
+/// A new folder keeps the date of its source, as files do. Without it the
+/// folder is as good.
+fn date(folder: &Path, written: u64) {
+    let shared = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    if written > 0
+        && let Ok(folder) = open(folder, FILE_WRITE_ATTRIBUTES.0, shared)
+    {
+        let written = FILETIME {
+            dwLowDateTime: written as u32,
+            dwHighDateTime: (written >> 32) as u32,
+        };
+        let folder = HANDLE(folder.as_raw_handle());
+        let _ = unsafe { SetFileTime(folder, None, None, Some(&written)) };
     }
 }
 

@@ -6,10 +6,12 @@ use super::{
     Surface,
     halo::{self, Lid, Shape},
 };
-use std::cell::{Cell, RefCell};
+use crate::ink::roomy;
+use std::cell::Cell;
 use windows::Win32::{
     Foundation::*,
     Graphics::{Dwm::DwmFlush, Gdi::*},
+    System::{Memory::*, SystemServices::*},
     UI::{Controls::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -22,8 +24,13 @@ thread_local! {
     static HELD: Cell<bool> = const { Cell::new(false) };
     /// The window that `resize` draws and the size that it is going to have.
     static NEXT: Cell<Option<(HWND, (i32, i32))>> = const { Cell::new(None) };
-    static PICTURE: RefCell<Option<Surface>> = const { RefCell::new(None) };
-    static BUTTON: RefCell<Option<Surface>> = const { RefCell::new(None) };
+    static PICTURE: Slot = const { Slot::new() };
+    static BUTTON: Slot = const { Slot::new() };
+    /// A window or a control is painted here together with its ground.
+    pub static GROUND: Slot = const { Slot::new() };
+    /// Something was drawn since the last look of the timer.
+    static USED: Cell<bool> = const { Cell::new(false) };
+    static RESTS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The answer to WM_PRINTCLIENT when the buttons are in the picture already.
@@ -54,6 +61,11 @@ pub fn hold<T>(change: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Whether the buttons keep their picture now.
+pub fn held() -> bool {
+    HELD.get()
+}
+
 /// Draws the window again after its controls moved without drawing.
 pub fn refresh(hwnd: HWND) {
     if halo::covered(hwnd) {
@@ -66,6 +78,7 @@ pub fn refresh(hwnd: HWND) {
 /// than what is painted after it, so for that time a finished picture of the
 /// window lies above it.
 pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
+    halo::settle(hwnd);
     let size = (to.right - to.left, to.bottom - to.top);
     let set = || unsafe {
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
@@ -179,33 +192,79 @@ unsafe fn draw(
         _ => None,
     };
     let all = matches!(scope, Scope::All);
+    // From the lowest to the highest one: its place, and what of it waits.
+    let look = || unsafe {
+        let mut corner = POINT::default();
+        let _ = ClientToScreen(hwnd, &mut corner);
+        let mut found = children(hwnd);
+        found.reverse();
+        let seen = found.into_iter().map(|child| {
+            let r = place(child, corner);
+            let mut limit = moved(r, (-r.left, -r.top));
+            let waits = match first.filter(|v| v.hwndItem == child) {
+                Some(item) => {
+                    limit = asked_part(item);
+                    true
+                }
+                None if all => true,
+                None => GetUpdateRect(child, Some(&mut limit), false).as_bool(),
+            };
+            (child, r, waits.then_some(limit))
+        });
+        seen.collect::<Vec<_>>()
+    };
+    let window = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    let known = first.map(|_| look());
+    // For a few buttons a picture of all of the window would be a waste.
+    let bounds = known.as_ref().map_or(window, |known| {
+        let mut all = RECT::default();
+        for &(child, r, limit) in known {
+            if let Some(limit) = limit.filter(|_| kind(child).is_some()) {
+                let part = moved(limit, (r.left, r.top));
+                let _ = unsafe { UnionRect(&mut all, &all.clone(), &part) };
+            }
+        }
+        let _ = unsafe { IntersectRect(&mut all, &all.clone(), &window) };
+        all
+    });
+    let (x, y) = (bounds.left, bounds.top);
+    let (w, h) = (bounds.right - x, bounds.bottom - y);
     with(&PICTURE, (w, h), |picture| unsafe {
+        let picture = picture.dc;
+        let _ = SetViewportOrgEx(picture, -x, -y, None);
         BUSY.set(true);
         let mut complete = false;
         if first.is_none() {
             let part = LPARAM(PRF_CLIENT as isize);
             let dc = WPARAM(picture.0 as usize);
-            let area = RECT {
-                left: 0,
-                top: 0,
-                right: w,
-                bottom: h,
-            };
-            let answer = crate::ink::together(picture, area, || {
+            let answer = crate::ink::together(picture, bounds, || {
                 SendMessageW(hwnd, WM_PRINTCLIENT, Some(dc), Some(part))
             });
             complete = answer == COMPLETE;
         }
-        for child in children(hwnd).into_iter().rev() {
-            let r = place(child, hwnd);
+        for (child, r, limit) in known.unwrap_or_else(look) {
+            let whole = moved(r, (-r.left, -r.top));
             let asked = first.filter(|v| v.hwndItem == child);
-            let waits = asked.is_some() || GetUpdateRect(child, None, false).as_bool();
-            let drawn = if kind(child).is_some() {
-                (all || waits) && (complete || one(hwnd, child, r, asked, picture))
-            } else {
-                all && field(child, r, picture)
-            };
+            // It covers nothing that is new.
+            if limit.is_none() && !RectInRegion(part, &r).as_bool() {
+                continue;
+            }
+            let drawn = limit.is_some_and(|limit| match kind(child) {
+                Some(kind) => complete || one(hwnd, child, kind, (r, limit), asked, picture),
+                None => all && field(child, r, picture),
+            });
             let own = outline(child, r);
+            if let Some(limit) = limit.filter(|limit| drawn && *limit != whole) {
+                let limit = moved(limit, (r.left, r.top));
+                let limit = CreateRectRgnIndirect(&limit);
+                CombineRgn(Some(own), Some(own), Some(limit), RGN_AND);
+                let _ = DeleteObject(limit.into());
+            }
             CombineRgn(
                 Some(part),
                 Some(part),
@@ -224,7 +283,8 @@ unsafe fn draw(
         // Without the flag for children the copy also covers the buttons.
         let dc = GetDCEx(Some(hwnd), None, DCX_CACHE);
         SelectClipRgn(dc, Some(part));
-        let _ = BitBlt(dc, 0, 0, w, h, Some(picture), 0, 0, SRCCOPY);
+        let _ = BitBlt(dc, x, y, w, h, Some(picture), x, y, SRCCOPY);
+        let _ = SetViewportOrgEx(picture, 0, 0, None);
         ReleaseDC(Some(hwnd), dc);
         if caret {
             let _ = ShowCaret(None);
@@ -232,10 +292,30 @@ unsafe fn draw(
     })
 }
 
+/// What a button that asks has to draw. Often only a part of it has changed.
+unsafe fn asked_part(item: &DRAWITEMSTRUCT) -> RECT {
+    let mut part = RECT::default();
+    unsafe {
+        let known = GetClipBox(item.hDC, &mut part) != RGN_ERROR
+            && IntersectRect(&mut part, &part, &item.rcItem).as_bool();
+        if known { part } else { item.rcItem }
+    }
+}
+
+fn moved(r: RECT, (x, y): (i32, i32)) -> RECT {
+    RECT {
+        left: r.left + x,
+        top: r.top + y,
+        right: r.right + x,
+        bottom: r.bottom + y,
+    }
+}
+
 /// A control that draws itself.
 fn field(child: HWND, r: RECT, picture: HDC) -> bool {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
-    with(&BUTTON, (w, h), |dc| unsafe {
+    with(&BUTTON, (w, h), |button| unsafe {
+        let dc = button.dc;
         let parts = PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND | PRF_CHILDREN;
         let (to, parts) = (WPARAM(dc.0 as usize), LPARAM(parts as isize));
         SendMessageW(child, WM_PRINT, Some(to), Some(parts));
@@ -270,19 +350,19 @@ unsafe extern "system" fn repaint(child: HWND, _: LPARAM) -> windows::core::BOOL
     true.into()
 }
 
-/// Draws one button on its own bitmap, as if it had its own window.
+/// Draws one button on its own bitmap, as if it had its own window. Only the
+/// `limit` of it is needed.
 unsafe fn one(
     hwnd: HWND,
     child: HWND,
-    r: RECT,
+    kind: DRAWITEMSTRUCT_CTL_TYPE,
+    (r, limit): (RECT, RECT),
     asked: Option<&DRAWITEMSTRUCT>,
     picture: HDC,
 ) -> bool {
-    let Some(kind) = kind(child) else {
-        return false;
-    };
     let (w, h) = (r.right - r.left, r.bottom - r.top);
-    with(&BUTTON, (w, h), |dc| unsafe {
+    with(&BUTTON, (w, h), |button| unsafe {
+        let dc = button.dc;
         let id = GetDlgCtrlID(child) as u32;
         let item = DRAWITEMSTRUCT {
             CtlType: kind,
@@ -300,8 +380,24 @@ unsafe fn one(
             ..Default::default()
         };
         let item = LPARAM(&raw const item as isize);
+        let clip = CreateRectRgnIndirect(&limit);
+        SelectClipRgn(dc, Some(clip));
+        let _ = DeleteObject(clip.into());
         SendMessageW(hwnd, WM_DRAWITEM, Some(WPARAM(id as usize)), Some(item));
-        let _ = BitBlt(picture, r.left, r.top, w, h, Some(dc), 0, 0, SRCCOPY);
+        SelectClipRgn(dc, None);
+        let (x, y) = (limit.left, limit.top);
+        let (w, h) = (limit.right - x, limit.bottom - y);
+        let _ = BitBlt(
+            picture,
+            r.left + x,
+            r.top + y,
+            w,
+            h,
+            Some(dc),
+            x,
+            y,
+            SRCCOPY,
+        );
     })
 }
 
@@ -322,19 +418,90 @@ pub fn state(child: HWND) -> ODS_FLAGS {
 }
 
 /// A bitmap that stays for the next time.
-fn with(
-    slot: &'static std::thread::LocalKey<RefCell<Option<Surface>>>,
+pub struct Slot {
+    image: Cell<Option<Surface>>,
+    /// The largest size since the last look of the timer.
+    need: Cell<(i32, i32)>,
+}
+
+impl Slot {
+    const fn new() -> Self {
+        Self {
+            image: Cell::new(None),
+            need: Cell::new((0, 0)),
+        }
+    }
+
+    /// Lets it go when much less was needed.
+    fn rest(&self) {
+        let need = self.need.take();
+        let kept = self.image.take();
+        self.image.set(kept.filter(|s| !spare(s.size(), need)));
+    }
+}
+
+/// Whether a picture is much larger than what is drawn.
+pub fn spare(size: (i32, i32), need: (i32, i32)) -> bool {
+    let area = |(w, h): (i32, i32)| i64::from(roomy(w)) * i64::from(roomy(h));
+    area(need) * 2 < area(size)
+}
+
+/// Draws on the bitmap of the slot, which has at least this size.
+pub fn with(
+    slot: &'static std::thread::LocalKey<Slot>,
     (w, h): (i32, i32),
-    draw: impl FnOnce(HDC),
+    draw: impl FnOnce(&mut Surface),
 ) -> bool {
     // A nested call finds no bitmap and makes its own one.
-    let kept = slot.take().filter(|s| s.fits(w, h));
-    let Some(surface) = kept.or_else(|| Surface::new(w, h)) else {
+    let kept = slot.with(|slot| {
+        let need = slot.need.get();
+        slot.need.set((need.0.max(w), need.1.max(h)));
+        slot.image.take()
+    });
+    let before = kept.as_ref().map_or((0, 0), Surface::size);
+    // One that has the size of every button does not have to be made again.
+    let grown = || Surface::new(roomy(w.max(before.0)), roomy(h.max(before.1)));
+    let kept = kept.filter(|s| s.fits(w, h)).or_else(grown);
+    let Some(mut surface) = kept.or_else(|| Surface::new(w, h)) else {
         return false;
     };
-    draw(surface.dc);
-    slot.set(Some(surface));
+    draw(&mut surface);
+    slot.with(|slot| slot.image.set(Some(surface)));
+    USED.set(true);
+    if RESTS.get() == 0 {
+        RESTS.set(unsafe { SetTimer(None, 0, 5000, Some(rest)) });
+    }
     true
+}
+
+/// Nothing is drawn in most windows for most of the time, and later only a few
+/// buttons. The bitmaps can be as large as the window and go after a while.
+unsafe extern "system" fn rest(_: HWND, _: u32, id: usize, _: u32) {
+    if BUSY.get() {
+        return;
+    }
+    for slot in [&PICTURE, &BUTTON, &GROUND] {
+        slot.with(Slot::rest);
+    }
+    let drawn = crate::ink::rest();
+    if !USED.replace(false) && !drawn {
+        let _ = unsafe { KillTimer(None, id) };
+        RESTS.set(0);
+        give_back();
+    }
+}
+
+/// The heaps of Windows keep what was freed for the next time. After a page
+/// was made that is several megabytes.
+fn give_back() {
+    let all = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        ..Default::default()
+    };
+    unsafe {
+        let (at, size) = (std::ptr::from_ref(&all).cast(), size_of_val(&all));
+        let _ = HeapSetInformation(None, HeapOptimizeResources, Some(at), size);
+    }
 }
 
 /// Visible children from the highest to the lowest one.
@@ -354,6 +521,11 @@ fn long(child: HWND) -> i32 {
     unsafe { GetWindowLongW(child, GWL_STYLE) }
 }
 
+/// Whether the parent draws this control.
+pub fn drawn(child: HWND) -> bool {
+    kind(child).is_some()
+}
+
 /// What the parent draws. Fields and lists draw themselves.
 fn kind(child: HWND) -> Option<DRAWITEMSTRUCT_CTL_TYPE> {
     let mut name = [0; 8];
@@ -366,22 +538,18 @@ fn kind(child: HWND) -> Option<DRAWITEMSTRUCT_CTL_TYPE> {
     }
 }
 
-/// The place of a child in its parent.
-fn place(child: HWND, parent: HWND) -> RECT {
+/// The place of a child in its parent, which has its corner there.
+fn place(child: HWND, corner: POINT) -> RECT {
     let mut r = RECT::default();
-    let mut corner = POINT::default();
-    unsafe {
-        let _ = GetWindowRect(child, &mut r);
-        let _ = ClientToScreen(parent, &mut corner);
-        let _ = OffsetRect(&mut r, -corner.x, -corner.y);
-    }
-    r
+    let _ = unsafe { GetWindowRect(child, &mut r) };
+    moved(r, (-corner.x, -corner.y))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::surface::halo;
+    use std::cell::RefCell;
     use windows::core::{PCWSTR, w};
 
     const GROUND: u32 = 0x33_2211;

@@ -8,6 +8,8 @@ pub mod menu;
 #[cfg(windows)]
 pub mod names;
 #[cfg(windows)]
+pub mod often;
+#[cfg(windows)]
 pub mod paths;
 pub mod reorder;
 #[cfg(windows)]

@@ -163,7 +163,7 @@ impl Manager {
                 "The program is closed, but did not start again",
                 "Програму закрито, але знову вона не запустилася",
             );
-            win.error(&format!("{text}\n{name}\n\n{error}"));
+            win.error(&format!("{text}\n{name}\n\n{}", win.why(&error.into())));
         }
         self.refresh(win);
     }

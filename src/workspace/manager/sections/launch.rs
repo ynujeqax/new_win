@@ -74,7 +74,7 @@ fn find() -> Found {
     let rows = if scene::on() {
         Ok(scene::processes().rows)
     } else {
-        processes::snapshot()
+        processes::read_plain().map(|found| found.0)
     };
     let running = |p: processes::Process| {
         Some(Running {
@@ -168,7 +168,12 @@ fn title(entry: &Entry, names: &HashMap<PathBuf, String>) -> String {
     if let Some(title) = &entry.title {
         return title.clone();
     }
-    let name = &*entry.name;
+    let name = match entry.source {
+        // It begins with the folder of the task.
+        Source::UserTask | Source::MachineTask => entry.name.rsplit('\\').next(),
+        _ => None,
+    };
+    let name = name.unwrap_or(&entry.name);
     let name = match name
         .len()
         .checked_sub(4)
@@ -333,7 +338,11 @@ fn share(room: i32, facts: i32, entries: i32, services: i32) -> (i32, bool, Opti
     (table(entries).min(room), false, None)
 }
 
-pub(super) fn create(win: &mut Window) -> windows::core::Result<()> {
+pub(super) fn create(win: &Window) {
+    win.later(LIST, make);
+}
+
+fn make(win: &Window) -> windows::core::Result<()> {
     win.list(LIST, &COLUMNS, &[])?;
     win.name_table(LIST, TITLE);
     let list = win.child(LIST);
@@ -394,7 +403,7 @@ impl Manager {
         if steady[0] {
             page.before = above;
         }
-        page.narrow(Startup, companies);
+        page.narrow(Startup, &self.model);
         let query = page.query.clone();
         let page = &mut self.sections.launch.page;
         if steady[1] {
@@ -402,7 +411,7 @@ impl Manager {
         }
         page.fill(services);
         page.query = query;
-        page.narrow(Startup, companies);
+        page.narrow(Startup, &self.model);
         if self.sections.shown == Some(Startup) {
             self.render_section(win, Startup);
         }
@@ -413,7 +422,7 @@ impl Manager {
         let query = self.sections.pages[Startup as usize].query.clone();
         let page = &mut self.sections.launch.page;
         page.query = query;
-        page.narrow(Startup, &self.model.companies);
+        page.narrow(Startup, &self.model);
     }
 
     /// Each table ends after its last line, so another number of lines moves
@@ -480,6 +489,7 @@ impl Manager {
             rows: page.lines.iter().map(row).collect(),
             marks: page.lines.iter().map(mark).collect(),
             icons: self.icons.shared(),
+            several: false,
         };
         win.rows(LIST, Rc::new(rows), page.index(), false);
         controls::sorted(win.child(LIST), LIST, page.sort, page.descending);
@@ -513,6 +523,19 @@ impl Manager {
                     (command, entry.command.clone()),
                     (win.tr("Package", "Пакет"), entry.place()),
                 ],
+                Source::UserTask | Source::MachineTask => {
+                    // It has the name already.
+                    let mut place = entry.place();
+                    if entry.more {
+                        let also = win.tr(
+                            "also starts at other times",
+                            "запускається не лише при вході",
+                        );
+                        place += &format!("   ·   {also}");
+                    }
+                    let task = win.tr("Scheduled task", "Заплановане завдання");
+                    vec![(command, entry.command.clone()), (task, place)]
+                }
                 _ => vec![
                     (command, entry.command.clone()),
                     (win.tr("Registry", "Реєстр"), place),
@@ -635,7 +658,7 @@ impl Manager {
         page.selected = Some(name);
         // An old search could hide it.
         page.query.clear();
-        page.narrow(Services, &self.model.companies);
+        page.narrow(Services, &self.model);
         self.open_section(win, Services);
         if let Some(row) = self.sections.pages[Services as usize].index() {
             win.reveal_row(Services.list(), row);
@@ -658,6 +681,7 @@ mod tests {
             command: command.into(),
             program: program.map(Into::into),
             enabled: true,
+            more: false,
         }
     }
 
@@ -771,6 +795,15 @@ mod tests {
         assert_eq!(named(short, long), short);
         // The default value of a key has no name.
         assert_eq!(named("", "Demo"), "Demo");
+        // The folder of a task is no part of its name.
+        let task = |says: &str| {
+            let file = r"C:\a.exe";
+            let mut entry = entry(r"\Demo\Demo Player", "", Some(file));
+            entry.source = Source::UserTask;
+            title(&entry, &[(PathBuf::from(file), says.to_owned())].into())
+        };
+        assert_eq!(task("DemoPlayer - https://demo.example/"), "Demo Player");
+        assert_eq!(task("Realtek"), "Realtek");
         // A file in the folder, and a program that nobody has asked yet.
         assert_eq!(named("Demo.LNK", "Demo Player"), "Demo");
         let unknown = |name: &str| title(&entry(name, "", None), &HashMap::new());
@@ -846,6 +879,16 @@ mod tests {
         assert_eq!(win.value(ACTION + 1), "Enable…");
         let foot = win.value(DETAIL);
         assert!(foot.ends_with("Windows switches this app in its own settings"));
+
+        // The switch of a task is one for all of its times.
+        let task = Entry {
+            source: Source::UserTask,
+            more: true,
+            ..entry(r"\Demo\Update", r"C:\Demo.exe", None)
+        };
+        m.section_read(&win, Startup, Ok(Data::Startup(vec![task], 0)));
+        let said = "Scheduled task: \\Demo\\Update   ·   also starts at other times";
+        assert!(win.value(BELOW).ends_with(said), "{}", win.value(BELOW));
         Ok(())
     }
 
@@ -886,8 +929,9 @@ mod tests {
                 trust: Trust::Valid,
                 publisher: Some(name.into()),
             };
-            m.publisher_known(&win, file.into(), signature);
+            m.publisher_known(file.into(), signature);
         }
+        m.show_publishers(&win);
         let shown = |m: &Manager| {
             let lines = m.sections.launch.page.lines.iter();
             let cells = lines.map(|l| [0, 1, 2].map(|n| l.cells[n].shown().to_owned()));
@@ -967,7 +1011,8 @@ mod tests {
                 trust: Trust::Missing,
                 publisher: None,
             };
-            m.publisher_known(&win, r"C:\theirs.exe".into(), unsigned);
+            m.publisher_known(r"C:\theirs.exe".into(), unsigned);
+            m.show_publishers(&win);
             win.focus(LIST);
             assert_eq!(win.focused(), LIST);
             win.resize_hidden(900, 420).unwrap();

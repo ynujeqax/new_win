@@ -1,6 +1,7 @@
 //! What the open folder is made of, while none of its rows is chosen. It
 //! counts the whole listing, so a filter does not change it.
 use super::*;
+use std::cmp::Reverse;
 
 /// The most kinds of files and the most large files that are shown.
 pub(in crate::workspace::files) const PARTS: usize = 5;
@@ -48,46 +49,53 @@ fn share(part: u64, whole: u64) -> u16 {
 impl Makeup {
     fn of(listing: &Listing, hidden: bool, system: bool) -> Self {
         let mut made = Self::default();
-        let mut files = Vec::new();
+        // Every kind with its bytes and its largest file. The first of equal
+        // files counts, and it also puts equal kinds in order.
+        let mut kinds: Vec<(KindFilter, u64, (u64, usize))> = Vec::new();
         for (n, entry) in listing.entries.iter().enumerate() {
             if entry.hidden && !hidden || entry.system && !system {
                 continue;
             }
             if entry.folder {
                 made.folders += 1;
-            } else {
-                files.push((entry.size.unwrap_or(0), n));
-            }
-        }
-        made.files = files.len();
-        files.sort_by_key(|&(size, _)| std::cmp::Reverse(size));
-        for &(size, n) in &files {
-            let entry = &listing.entries[n];
-            let kind = KindFilter::of(entry);
-            made.bytes = made.bytes.saturating_add(size);
-            if let Some(part) = made.parts.iter_mut().find(|part| part.kind == kind) {
-                part.bytes = part.bytes.saturating_add(size);
                 continue;
             }
-            // The others have nothing in common but the sign of any file.
-            let sign = match kind {
-                KindFilter::Files => ("\u{e7c3}", 0xc0c0c0),
-                _ => model::entry_icon(entry),
-            };
-            made.parts.push(Part {
-                kind,
-                sign,
-                bytes: size,
-            });
+            let size = entry.size.unwrap_or(0);
+            made.files += 1;
+            made.bytes = made.bytes.saturating_add(size);
+            let larger = |&i: &usize| listing.entries[i].size.unwrap_or(0) >= size;
+            let place = made.largest.partition_point(larger);
+            if size > 0 && place < LARGEST {
+                made.largest.truncate(LARGEST - 1);
+                made.largest.insert(place, n);
+            }
+            let kind = KindFilter::of(entry);
+            match kinds.iter_mut().find(|part| part.0 == kind) {
+                Some((_, bytes, largest)) => {
+                    *bytes = bytes.saturating_add(size);
+                    if size > largest.0 {
+                        *largest = (size, n);
+                    }
+                }
+                None => kinds.push((kind, size, (size, n))),
+            }
         }
-        made.parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
+        kinds.sort_by_key(|&(_, bytes, (size, n))| (Reverse(bytes), Reverse(size), n));
+        let parts = kinds.into_iter().map(|(kind, bytes, (_, n))| Part {
+            kind,
+            // The others have nothing in common but the sign of any file.
+            sign: match kind {
+                KindFilter::Files => ("\u{e7c3}", 0xc0c0c0),
+                _ => model::entry_icon(&listing.entries[n]),
+            },
+            bytes,
+        });
+        made.parts = parts.collect();
         made.parts.truncate(PARTS);
         // The line under the name already tells everything about one kind.
         if made.parts.len() == 1 {
             made.parts.clear();
         }
-        let largest = files.iter().filter(|(size, _)| *size > 0).take(LARGEST);
-        made.largest = largest.map(|&(_, n)| n).collect();
         made
     }
 

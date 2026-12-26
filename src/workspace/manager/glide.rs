@@ -5,6 +5,8 @@ use super::*;
 use crate::workspace::controls;
 
 pub(super) const TIMER: usize = 0x4e57_0102;
+/// No more often than this, in milliseconds.
+const FRAME: u32 = 16;
 /// Seconds on the time axis.
 const MINUTE: f32 = 60.0;
 /// A longer step is a pause, after which nothing slides in.
@@ -34,11 +36,19 @@ impl Glide {
 
     /// A reading has come so long after the last one.
     fn start(&self, step: Duration, now: Instant) {
+        self.tick(now);
         let part = step.as_secs_f32() / MINUTE;
         // A reading that comes early finds the curves on their way.
         let late = part + self.late.get().min(part / 2.0);
         self.late.set(late);
         self.from.set(Some((late, now, step)));
+    }
+
+    /// The time that the curves need for such a part of the axis.
+    fn time(&self, part: f32) -> Option<Duration> {
+        let (late, _, long) = self.from.get()?;
+        let time = long.as_secs_f32() * part / late;
+        Duration::try_from_secs_f32(time).ok()
     }
 
     /// Whether there is still something to move.
@@ -77,12 +87,11 @@ impl Manager {
         let wide = charts.iter().filter_map(|&id| win.placed(id));
         let wide = wide.map(|r| win.px(r[2])).max().unwrap_or(0);
         let step = step.filter(|step| !step.is_zero() && *step <= PAUSE);
-        match step.filter(|_| wide > 0 && !win.minimized() && win.animations()) {
+        match step.filter(|_| wide > 0 && !sight::unseen(win) && win.animations()) {
             Some(step) => {
                 board.glide.start(step, Instant::now());
-                // Twice for every pixel, so that none of them is skipped.
-                let pause = (30_000 / wide).clamp(16, 200);
-                win.timer(TIMER, pause as u32);
+                // The charts have their pictures only after the first drawing.
+                win.timer(TIMER, FRAME);
             }
             None => {
                 board.glide.stop();
@@ -95,19 +104,23 @@ impl Manager {
         let board = &self.performance.board;
         let charts = self.gliding(win);
         // A pinned point keeps the curves where they are.
-        if board.pinned() || charts.is_empty() || win.minimized() {
+        if board.pinned() || charts.is_empty() || sight::unseen(win) {
             return win.stop_timer(TIMER);
         }
         let before = board.glide.now();
-        if !board.glide.tick(Instant::now()) {
-            win.stop_timer(TIMER);
-        }
+        let on = board.glide.tick(Instant::now());
         // The point stays under the mouse while the curve goes on below it.
         if board.under_mouse() {
             board.mark(win);
         }
-        for id in charts {
-            controls::glide(id, win.child(id), before);
+        let steps = charts
+            .into_iter()
+            .filter_map(|id| controls::glide(id, win.child(id), before));
+        // Nothing wakes up before a curve gets to another pixel.
+        let next = steps.reduce(f32::min).filter(|_| on);
+        match next.and_then(|part| board.glide.time(part)) {
+            Some(pause) => win.timer(TIMER, (pause.as_millis() as u32 + 1).max(FRAME)),
+            None => win.stop_timer(TIMER),
         }
     }
 }

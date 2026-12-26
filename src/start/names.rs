@@ -5,12 +5,16 @@ use super::{
     scope::Scope,
     search::{self, Match, Reason},
 };
+use crate::{files::directory, native::local};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    fs,
+    ffi::OsString,
+    fs, io,
+    os::windows::ffi::OsStringExt,
     sync::Arc,
     time::{Duration, Instant},
 };
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ID_INFO};
 
 mod labels;
 
@@ -75,16 +79,21 @@ impl Index {
         expired: impl Fn() -> bool,
     ) -> Option<Self> {
         let mut index = Self::default();
-        let checked_child = scope.child_checker(false);
+        let checked = scope.checker();
+        let opened = scope.child_checker(false);
+        // Each folder with its place on the volume. A root does not know it yet.
         let mut queue: VecDeque<_> = scope
             .roots()
-            .map(|item| Candidate {
-                root: Arc::new(item.clone()),
-                item: item.clone(),
+            .map(|item| {
+                let target = Candidate {
+                    root: Arc::new(item.clone()),
+                    item: item.clone(),
+                };
+                (target, None)
             })
             .collect();
         let mut visited = HashSet::new();
-        while let Some(folder) = queue.pop_front() {
+        while let Some((folder, place)) = queue.pop_front() {
             if cancel() {
                 return None;
             }
@@ -95,12 +104,20 @@ impl Index {
             if visited.contains(&identity(&folder.item)) {
                 continue;
             }
-            if folder.verify(scope).is_err() {
-                index.partial = true;
-                continue;
-            }
-            let path = folder.item.path();
-            let Ok(dir) = fs::read_dir(path) else {
+            // A root is checked from its drive down. The others came from the
+            // listing of a checked folder, and their identity is known.
+            let is_root = place.is_none();
+            let open = || {
+                if is_root {
+                    folder
+                        .verify(scope)
+                        .map_err(|_| io::ErrorKind::InvalidData)?;
+                }
+                let handle = directory::open_item(&folder.item)?;
+                let place = place.map_or_else(|| local::path_on_volume(&handle), Ok)?;
+                Ok::<_, io::Error>((handle, place))
+            };
+            let Ok((handle, place)) = open() else {
                 index.partial = true;
                 continue;
             };
@@ -110,34 +127,67 @@ impl Index {
             if folder.item == *folder.root {
                 index.add(folder.clone());
             }
-            for child in dir {
-                if cancel() {
-                    return None;
-                }
-                if remaining == 0 || expired() {
-                    index.partial = true;
-                    break;
+            let mut take = |child: Result<Item, Issue>| {
+                if cancel() || remaining == 0 || expired() {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
                 remaining -= 1;
-                let child = match child.map_err(Issue::from).and_then(|c| checked_child(&c)) {
+                let item = match child {
                     Ok(item) => item,
-                    Err(Issue::Excluded) => continue,
+                    Err(Issue::Excluded) => return Ok(()),
                     Err(_) => {
                         index.partial = true;
-                        continue;
+                        return Ok(());
                     }
                 };
                 let target = Candidate {
                     root: folder.root.clone(),
-                    item: child,
+                    item,
                 };
                 if target.item.is_directory() {
-                    queue.push_back(target.clone());
+                    let name = target.item.path().file_name().unwrap_or_default();
+                    queue.push_back((target.clone(), Some(place.join(name))));
                 }
                 index.add(target);
+                Ok(())
+            };
+            // The listing already has the identity of every child. To open each
+            // of them would take most of the time.
+            let read = directory::each(&handle, |row, name| {
+                let path = folder.item.path().join(OsString::from_wide(name));
+                take(checked(&path, &|| {
+                    if !local::searched(row.FileAttributes, false) {
+                        return Err(Issue::Excluded);
+                    }
+                    if row.FileId.Identifier == [0; 16] {
+                        return Err(Issue::Unsupported);
+                    }
+                    let id = FILE_ID_INFO {
+                        VolumeSerialNumber: folder.item.id().VolumeSerialNumber,
+                        FileId: row.FileId,
+                    };
+                    let directory = row.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+                    Item::listed(path.clone(), id, directory)
+                }))
+            });
+            let read = match read {
+                // A driver without such listings.
+                Ok(false) => fs::read_dir(folder.item.path()).and_then(|mut all| {
+                    all.try_for_each(|child| {
+                        take(child.map_err(Issue::from).and_then(|c| opened(&c)))
+                    })
+                }),
+                other => other.map(|_| ()),
+            };
+            if cancel() {
+                return None;
             }
-            // A replaced directory cannot supply names or more work.
-            if folder.verify(scope).is_err() {
+            index.partial |= read.is_err();
+            // A replaced directory cannot supply names or more work. To ask
+            // where the open one is costs far less than a walk from the drive.
+            let stays = local::path_on_volume(&handle).is_ok_and(|now| now == place)
+                && (!is_root || folder.verify(scope).is_ok());
+            if !stays {
                 index.entries.truncate(before);
                 queue.truncate(queued);
                 index.partial = true;
@@ -170,7 +220,7 @@ impl Index {
     fn add(&mut self, target: Candidate) {
         if let Some(name) = target.item.path().file_name().and_then(|s| s.to_str()) {
             let folded = search::fold(name);
-            let order = crate::native::local::name_order(name.as_ref());
+            let order = local::name_order(name.as_ref());
             self.entries.push(Entry {
                 target,
                 folded,

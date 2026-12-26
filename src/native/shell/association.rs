@@ -17,6 +17,9 @@ pub enum FileOpen {
 
 pub fn open_associated(item: &Item) -> FileOpen {
     dispatch(item, |path| {
+        if only_noted(path) {
+            return Ok(());
+        }
         let _sta = Apartment::enter()?;
         let raw = windows::core::HSTRING::from(path.as_os_str());
         let shell_item: IShellItem = unsafe { SHCreateItemFromParsingName(&raw, None)? };
@@ -31,6 +34,9 @@ pub fn open_associated(item: &Item) -> FileOpen {
 /// Always offer the chooser. Do not try the default handler first.
 pub fn choose_application(item: &Item) -> FileOpen {
     dispatch(item, |path| {
+        if only_noted(path) {
+            return Ok(());
+        }
         let _sta = Apartment::enter()?;
         chooser(&windows::core::HSTRING::from(path.as_os_str()))
     })

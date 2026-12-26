@@ -176,6 +176,7 @@ mod tests {
     use super::*;
     use new_win::start::settings::Language;
     use std::{fs, time::Duration};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 
     #[test]
     fn the_sentence_about_a_long_name_keeps_its_end() -> Result<()> {
@@ -251,6 +252,84 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_quick_look_deletes_a_file_goes_on_and_brings_it_back() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("nw-look-{}", std::process::id()));
+        let _swept = shell::bin::Swept::new(&root);
+        fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        let mut win = Window::isolated(Surface::Files)?;
+        win.resize_hidden(1584, 960)?;
+        let mut f = Files::new(&mut win, root.clone(), vec![])?;
+        f.sync(&win);
+        f.initial_read(&win, None, None);
+        settle(&mut f, &win, |f| f.pane().ready());
+        let here = |f: &Files| {
+            f.pane()
+                .entry()
+                .map(|e| e.name.to_string_lossy().into_owned())
+        };
+        let shows = |f: &Files, name: &str, count: usize| {
+            let look = matches!(f.preview, Some(Preview::Picture(_)));
+            look && f.preview_job.is_none()
+                && !f.watch.follow
+                && here(f).is_some_and(|n| n == name)
+                && f.pane().view.len() == count
+        };
+        win.rows(LIST, f.pane().view.clone(), Some(1), true);
+        f.select(&win, LIST);
+        f.preview(&win);
+        settle(&mut f, &win, |f| shows(f, "b.txt", 3));
+        assert!(win.tab_stop(PIC_BIN));
+
+        // The words of a search in the text are not a file.
+        assert!(!f.key(&win, VK_DELETE, PIC_FIND) && here(&f).unwrap() == "b.txt");
+        assert!(f.key(&win, VK_DELETE, PREVIEW));
+        settle(&mut f, &win, |f| shows(f, "c.txt", 2));
+        assert!(!root.join("b.txt").exists() && root.join("c.txt").exists());
+        assert!(win.value(PREVIEW) == "c.txt" && win.value(PICTURE).contains("Ctrl+Z"));
+        let enabled = |id| unsafe { IsWindowEnabled(win.child(id)).as_bool() };
+        assert!(enabled(PREVIEW_PREV) && !enabled(PREVIEW_NEXT));
+        // After the last file comes the one before it.
+        f.event(&win, Event::Button(PIC_BIN))?;
+        settle(&mut f, &win, |f| shows(f, "a.txt", 1));
+        assert!(!root.join("c.txt").exists() && !enabled(PREVIEW_PREV));
+
+        f.bring_back(&win);
+        settle(&mut f, &win, |f| shows(f, "c.txt", 2));
+        assert!(root.join("c.txt").exists() && !win.value(PICTURE).contains("Ctrl+Z"));
+        assert!(win.value(PREVIEW) == "c.txt" && win.selection(LIST) == Some(1));
+        f.bring_back(&win);
+        settle(&mut f, &win, |f| shows(f, "b.txt", 3));
+        // Nothing else is taken back from here.
+        f.bring_back(&win);
+        assert!(!f.watch.follow && f.operations.idle());
+
+        // Without another file the folder is on show again.
+        for name in ["a.txt", "c.txt"] {
+            fs::remove_file(root.join(name)).unwrap();
+        }
+        f.end_preview(&win);
+        f.action(&win, REFRESH);
+        settle(&mut f, &win, |f| {
+            f.pane().ready() && f.pane().view.len() == 1
+        });
+        win.rows(LIST, f.pane().view.clone(), Some(0), true);
+        f.select(&win, LIST);
+        f.preview(&win);
+        settle(&mut f, &win, |f| shows(f, "b.txt", 1));
+        f.recycle_shown(&win);
+        settle(&mut f, &win, |f| f.operations.offer.is_some());
+        assert!(f.preview.is_none() && !root.join("b.txt").exists());
+        assert!(win.placed(OFFER).is_some() && !f.watch.follow);
+        drop(f);
+        fs::remove_dir_all(root).unwrap();
+        Ok(())
+    }
+
+    #[track_caller]
     fn settle(files: &mut Files, win: &Window, done: impl Fn(&Files) -> bool) {
         for _ in 0..300 {
             files.ready(win);

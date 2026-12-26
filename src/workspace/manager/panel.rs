@@ -749,7 +749,7 @@ fn failure(win: &Window, error: &io::Error) -> String {
         }
         _ => win.tr("Inspection failed.", "Помилка перевірки."),
     };
-    format!("{note}  {error}")
+    format!("{note}  {}", win.why(error))
 }
 
 /// The line under the name of a program in the list.

@@ -86,6 +86,47 @@ fn a_file_tells_its_size_dates_and_attributes() -> Result<()> {
 }
 
 #[test]
+fn a_downloaded_file_names_its_site_and_has_a_sum() -> Result<()> {
+    let (sample, win, mut f) = window("origin", (1184, 896))?;
+    let note = sample.0.join("a.txt:Zone.Identifier");
+    fs::write(
+        &note,
+        "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://a.example/a",
+    )?;
+    // That was a change of the file, so its row is old now.
+    f.action(&win, REFRESH);
+    until(&mut f, &win, |f| f.pane().ready());
+    choose(&mut f, &win, "a.txt");
+    f.properties(&win);
+    f.refresh_about(&win);
+    f.read_about(&win);
+    let site = |win: &Window| fact(win, "Downloaded from");
+    until(&mut f, &win, |_| site(&win).is_some());
+    assert_eq!(site(&win).unwrap(), "a.example");
+    assert!(win.tab_stop(CARD_TRUST) && win.tab_stop(CARD_SUM));
+    // Where the second name has no room, its mark stays.
+    let mark = crate::theme::size::TOOL;
+    let end = super::command_width("Unblock") + super::GAP + mark;
+    f.place_sum_commands(&win, 0, 0, end);
+    assert_eq!(win.placed(CARD_SUM).unwrap()[2], mark);
+    f.place_sum_commands(&win, 0, 0, end - 1);
+    assert!(!win.tab_stop(CARD_SUM));
+    f.layout(&win);
+    f.event(&win, Event::Button(CARD_SUM))?;
+    until(&mut f, &win, |_| win.value(CARD_SUM) == "Copy sum");
+    assert_eq!(fact(&win, "SHA-256").unwrap().len(), 64);
+    f.event(&win, Event::Button(CARD_TRUST))?;
+    assert!(site(&win).is_none() && !win.tab_stop(CARD_TRUST) && !note.exists());
+    f.end_preview(&win);
+    assert!(f.facts.sum.is_none() && !win.tab_stop(CARD_SUM));
+    // A folder has neither.
+    choose(&mut f, &win, "alpha");
+    f.properties(&win);
+    assert!(!win.tab_stop(CARD_SUM) && !win.tab_stop(CARD_TRUST));
+    Ok(())
+}
+
+#[test]
 fn only_the_attributes_that_are_set_are_named() -> Result<()> {
     let win = Window::isolated(Surface::Files)?;
     let named = |flags: u32, folder| attributes(&win, Some(flags), folder).facts.remove(0).1;

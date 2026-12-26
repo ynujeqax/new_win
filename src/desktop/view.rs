@@ -13,6 +13,7 @@ use new_win::{
     },
 };
 use std::{collections::HashMap, rc::Rc};
+use windows::Win32::Foundation::HWND;
 
 pub const EDIT: u16 = 1;
 pub const CLEAR: u16 = 2;
@@ -506,9 +507,9 @@ pub struct Frame {
     pub search_shift: i32,
     /// Windows puts the glass below the pixels that let light through.
     pub translucent: bool,
-    /// The glass of new_win is a part of the ground. This is the first point of
-    /// the menu on the screen.
-    pub glass: Option<(i32, i32)>,
+    /// The glass of new_win is a part of the ground. This is the window and the
+    /// first point of the menu on the screen.
+    pub glass: Option<(HWND, (i32, i32))>,
     pub card: Option<Card>,
     pub result: Option<results::Presentation>,
     pub overlay: Option<Overlay>,

@@ -7,7 +7,7 @@ use new_win::files::split::{Divider, Splits};
 use new_win::{
     files::{
         Column, Entry, FolderOrigin, FolderPosition, KindFilter, Listing, Location, Move, RowGroup,
-        RowPosition, Sort, transfer,
+        RowPosition, Sort, looks::Look, transfer,
     },
     native::{local, shell::operations::Source},
 };
@@ -295,8 +295,7 @@ impl Rows for Directory {
                 .size
                 .map(|n| bytes(n, self.uk()))
                 .unwrap_or_else(|| "—".into()),
-            3 => e
-                .modified
+            3 | 5 => if column == 3 { e.modified } else { e.created }
                 .and_then(|time| local::short_date(time, self.uk()))
                 .unwrap_or_else(|| "—".into()),
             4 => self
@@ -319,6 +318,8 @@ pub struct PendingRead {
     pub checked: bool,
     pub address_edited: bool,
     pub filter_edited: bool,
+    /// How another folder is shown.
+    pub look: Option<Look>,
 }
 
 impl PendingRead {
@@ -354,6 +355,10 @@ pub struct Pane {
     pub kind: KindFilter,
     pub label: Option<Label>,
     pub(super) depth: Depth,
+    /// Contents of files are searched as well as names.
+    pub(super) inside: Option<Box<super::inside::Inside>>,
+    /// Only files with the same contents are shown.
+    pub(super) same: Option<Box<super::same::Same>>,
     pub(super) before_filter: Option<Box<RowPosition>>,
     pub searching: bool,
     pub sort: Sort,
@@ -385,6 +390,8 @@ impl Pane {
             kind: KindFilter::All,
             label: None,
             depth: Depth::Here,
+            inside: None,
+            same: None,
             before_filter: None,
             searching: false,
             sort: Sort::default(),
@@ -401,7 +408,11 @@ impl Pane {
         let view = (*self.view).clone();
         view.scan.set(None);
         view.thumbnails.take();
-        Self {
+        let inside = self.inside.as_ref().map(|inside| inside.duplicate());
+        let same = self.same.as_ref().map(|same| same.duplicate());
+        // Without them the rows would be a part of the folder that nothing tells of.
+        let less = matches!(inside, Some(None)) || matches!(same, Some(None));
+        let mut pane = Self {
             location: self.location.clone(),
             loaded: self.loaded,
             unavailable: self.unavailable,
@@ -415,6 +426,8 @@ impl Pane {
             kind: self.kind,
             label: self.label,
             depth: self.depth.duplicate(),
+            inside: inside.flatten(),
+            same: same.flatten(),
             before_filter: self.before_filter.clone(),
             searching: self.searching,
             sort: self.sort,
@@ -424,7 +437,11 @@ impl Pane {
             gallery: self.gallery,
             pending: None,
             message: String::new(),
+        };
+        if less {
+            pane.rebuild();
         }
+        pane
     }
 
     pub fn address(&self) -> Cow<'_, str> {
@@ -451,6 +468,10 @@ impl Pane {
         self.loaded = true;
         self.unavailable = false;
         self.depth = Depth::Here;
+        if self.is_page() {
+            self.inside = None;
+            self.same = None;
+        }
     }
 
     pub fn set_page_rows(&mut self, rows: Vec<super::home::Row>) {
@@ -508,7 +529,10 @@ impl Pane {
     }
 
     pub(super) fn filtered(&self) -> bool {
-        self.kind != KindFilter::All || self.label.is_some() || !self.filter.trim().is_empty()
+        self.kind != KindFilter::All
+            || self.label.is_some()
+            || self.same.is_some()
+            || !self.filter.trim().is_empty()
     }
 
     pub(super) fn edit_filter(
@@ -531,6 +555,17 @@ impl Pane {
         changed
     }
 
+    pub(super) fn toggle_same(&mut self) {
+        let was_filtered = self.filtered();
+        self.same = match self.same {
+            Some(_) => None,
+            None => Some(Box::default()),
+        };
+        if !was_filtered {
+            self.before_filter = Some(Box::new(self.row_position()));
+        }
+    }
+
     pub(super) fn take_unfiltered_rows(&mut self) -> Option<Box<RowPosition>> {
         if self.filtered() {
             return None;
@@ -546,6 +581,7 @@ impl Pane {
         listing: Listing,
     ) -> bool {
         let same = self.location.folder() == Some(path.as_path());
+        let look = read.look.filter(|_| !same || !self.loaded);
         let departure = if same {
             self.position()
         } else {
@@ -557,6 +593,9 @@ impl Pane {
         else {
             return false;
         };
+        if let Some(look) = look {
+            (self.sort, self.gallery) = (look.sort, look.gallery);
+        }
         self.mark_loaded();
         if movement != Move::Refresh && !read.address_edited {
             self.draft = None;
@@ -566,6 +605,8 @@ impl Pane {
             // An edit during navigation belongs to the new directory, but
             // its original selection belongs only to the departure visit.
             self.before_filter = None;
+            self.inside = None;
+            self.same = None;
         }
         if let Some(name) = read.reveal {
             // A saved file can be outside the previous folder's filter. A
@@ -616,15 +657,22 @@ impl Pane {
             return;
         }
         self.message = message;
+        let listing = self.view.entries.clone();
+        let entries = &listing.entries;
         let kept = |i: usize| {
             let before = old.entries.entries.get(i)?;
-            self.view
-                .entries
-                .entries
-                .iter()
-                .position(|e| e.unchanged(before))
+            around(i, entries.len()).find(|&n| entries[n].unchanged(before))
         };
-        let entries = &self.view.entries.entries;
+        // A file that has changed is read again only with F5, or a log that is
+        // written all the time would never let the search end.
+        if let Some(inside) = &mut self.inside {
+            inside.follow(&old.entries, &listing, kept);
+            self.found_more();
+        }
+        if let Some(same) = &mut self.same {
+            same.follow(&old.entries, &listing, &self.location.path);
+            self.found_more();
+        }
         let sizes: HashMap<_, _> = old
             .sizes
             .borrow()
@@ -639,7 +687,7 @@ impl Pane {
                 let before = old.entries.entries.get(i)?;
                 let changed = |e: &Entry| e.folder && !e.link && e.same_object(before);
                 Some((
-                    entries.iter().position(changed)?,
+                    around(i, entries.len()).find(|&n| changed(&entries[n]))?,
                     Measurement::Old(size, time),
                 ))
             })
@@ -800,6 +848,11 @@ impl Pane {
         view.labelled.set(some);
     }
 
+    /// Other files can belong to the list now. What is on the screen stays there.
+    pub(super) fn found_more(&mut self) {
+        self.rebuild_view(None, true);
+    }
+
     pub fn rebuild(&mut self) {
         self.rebuild_view(None, false);
     }
@@ -832,10 +885,14 @@ impl Pane {
         } else {
             HashMap::new()
         };
-        let mut indices =
-            entries.filtered_view(&self.filter, self.kind, self.hidden, self.sort, |i| {
-                sizes.get(&i).and_then(Measurement::exact)
-            });
+        let wanted = new_win::files::Wanted::new(&self.filter);
+        let inside = self.inside.as_deref().filter(|i| i.about(&entries));
+        let holds = |i| inside.is_some_and(|inside| inside.found.contains(&i));
+        let shown = |i: usize, e: &Entry| {
+            (self.hidden || !e.hidden) && self.kind.matches(e) && (e.is_named(&wanted) || holds(i))
+        };
+        let size = |i| sizes.get(&i).and_then(Measurement::exact);
+        let mut indices = entries.chosen_view(shown, self.sort, size);
         if !self.system {
             indices.retain(|&i| !entries.entries[i].system);
         }
@@ -855,6 +912,9 @@ impl Pane {
                 };
                 (!entries.entries[i].folder, place)
             });
+        }
+        if let Some(same) = &self.same {
+            same.arrange(&entries, &mut indices);
         }
         let find = |name: &OsString| {
             indices
@@ -915,6 +975,16 @@ impl Pane {
     }
 }
 
+/// All numbers below `count`, the nearest first. A folder that has changed keeps
+/// most of its order, so what was in this place is not far.
+fn around(place: usize, count: usize) -> impl Iterator<Item = usize> {
+    let place = place.min(count);
+    let below = move |step: usize| place.checked_sub(step + 1);
+    (0..count)
+        .flat_map(move |step| [Some(place + step).filter(|&n| n < count), below(step)])
+        .flatten()
+}
+
 /// The same permutation applies to a sorted row or a moved tab.
 pub(super) fn moved_index(n: usize, before: usize, after: usize) -> usize {
     if n == before {
@@ -940,7 +1010,7 @@ pub struct Tab {
     pub active: usize,
     pub zoomed: bool,
     pub splits: Splits,
-    left: usize,
+    pub(super) left: usize,
 }
 
 impl Tab {
@@ -980,6 +1050,25 @@ impl Tab {
                     sort: p.sort,
                 })
                 .collect(),
+        }
+    }
+
+    /// Only the places of its panes and the way to them. The lists of a tab that
+    /// is closed must not stay in memory.
+    pub fn bare(self, folder: &'static str) -> Self {
+        let bare = |mut pane: Pane| {
+            let mut bare = Pane::new(PathBuf::new(), folder);
+            bare.location = std::mem::replace(&mut pane.location, Location::home());
+            bare.location.listing = Arc::default();
+            bare.sort = pane.sort;
+            bare.hidden = pane.hidden;
+            bare.system = pane.system;
+            bare.gallery = pane.gallery;
+            bare
+        };
+        Self {
+            panes: self.panes.into_iter().map(bare).collect(),
+            ..self
         }
     }
 

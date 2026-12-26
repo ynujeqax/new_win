@@ -168,6 +168,10 @@ pub(super) fn other_drive(a: &Path, b: &Path) -> bool {
     drive(a) != drive(b)
 }
 
+fn empty(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|mut items| items.next().is_none())
+}
+
 fn perform(sources: Vec<&Path>, change: &Change, journal: Rc<Journal>) -> io::Result<Outcome> {
     let _sta = Apartment::enter()?;
     unsafe {
@@ -180,6 +184,9 @@ fn perform(sources: Vec<&Path>, change: &Change, journal: Rc<Journal>) -> io::Re
             Change::Recycle => FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE,
             // The caller has asked, and names exactly what goes.
             Change::Delete => FOF_NOCONFIRMATION,
+            // Two files from different folders can have one name, and in an
+            // empty folder only they can meet. Both of them have to stay.
+            Change::Move(to) if empty(to) => FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION,
             _ => FOF_ALLOWUNDO,
         };
         flags |= progress(match change {
@@ -211,6 +218,33 @@ fn perform(sources: Vec<&Path>, change: &Change, journal: Rc<Journal>) -> io::Re
         result?;
     }
     Ok(Outcome::Done)
+}
+
+/// Moves the items into a new folder with this or a similar name, which is
+/// returned unless not one of them could go there.
+pub fn gather(
+    sources: &[Source],
+    parent: &Path,
+    name: &str,
+) -> (io::Result<Outcome>, Option<String>, Undo) {
+    let name = match create_folder(parent, name) {
+        Ok(name) => name,
+        Err(error) => return (Err(error), None, Undo::default()),
+    };
+    let folder = parent.join(&name);
+    let (result, moved) = change(sources, &Change::Move(folder.clone()));
+    if moved.is_empty() {
+        // Only an empty folder can go this way.
+        let _ = std::fs::remove_dir(&folder);
+        let left = folder.is_dir().then_some(name);
+        return (result, left, moved);
+    }
+    // Undoing starts from the last step, so the folder is empty when it goes.
+    let mut undo = Undo::created(folder);
+    undo.steps.extend(moved.steps);
+    undo.incomplete |= moved.incomplete;
+    undo.shifts = moved.shifts;
+    (result, Some(name), undo)
 }
 
 /// Creates an empty folder with the first free name.
@@ -263,6 +297,70 @@ mod tests {
         fs::remove_file(path)?;
         assert!(kept(&source[0]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn items_go_into_a_new_folder_and_come_back_from_it() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("nw-gather-{}", std::process::id()));
+        let _swept = super::super::bin::Swept::new(&root);
+        fs::create_dir_all(root.join("New"))?;
+        fs::create_dir(root.join("sub"))?;
+        fs::write(root.join("a.txt"), "a")?;
+        let sources = ["a.txt", "sub"].map(|name| Source::Named(root.join(name)));
+        let (result, name, undo) = gather(&sources, &root, "New");
+        assert_eq!((result?, name.as_deref()), (Outcome::Done, Some("New (2)")));
+        assert_eq!(fs::read_to_string(root.join(r"New (2)\a.txt"))?, "a");
+        assert!(root.join(r"New (2)\sub").is_dir() && !root.join("a.txt").exists());
+        assert_eq!(super::super::undo::undo(&undo).0?, Outcome::Done);
+        assert!(root.join("a.txt").exists() && root.join("sub").is_dir());
+        assert!(!root.join("New (2)").exists());
+
+        // Files with one name from different folders do not replace each other.
+        fs::write(root.join(r"sub\a.txt"), "other")?;
+        let sources = ["a.txt", r"sub\a.txt"].map(|name| Source::Named(root.join(name)));
+        let (result, _, undo) = gather(&sources, &root, "New");
+        assert_eq!((result?, undo.len()), (Outcome::Done, 3));
+        let mut texts: Vec<_> = fs::read_dir(root.join("New (2)"))?
+            .map(|item| fs::read_to_string(item.unwrap().path()).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, ["a", "other"]);
+        assert_eq!(super::super::undo::undo(&undo).0?, Outcome::Done);
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "a");
+        assert_eq!(fs::read_to_string(root.join(r"sub\a.txt"))?, "other");
+
+        // An empty folder does not stay when nothing could be moved.
+        let missing = [Source::Named(root.join("absent.txt"))];
+        let (result, name, undo) = gather(&missing, &root, "New");
+        assert!(result.is_err() && name.is_none() && undo.is_empty());
+        assert!(!root.join("New (2)").exists());
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn changes_in_a_deep_folder_can_be_taken_back() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("nw-deep-{}", std::process::id()));
+        let deep = (0..8).fold(root.clone(), |at, _| at.join("d".repeat(40)));
+        let (file, sub) = (deep.join("a.txt"), deep.join("sub"));
+        fs::create_dir_all(&sub)?;
+        fs::write(&file, "a")?;
+        let source = [Source::Named(file.clone())];
+        for (act, new) in [
+            (Change::Rename("b.txt".into()), deep.join("b.txt")),
+            (Change::Move(sub.clone()), sub.join("a.txt")),
+            (Change::Copy(sub.clone()), sub.join("a.txt")),
+        ] {
+            let (result, undo) = change(&source, &act);
+            assert_eq!((result?, undo.len()), (Outcome::Done, 1), "{act:?}");
+            assert!(new.exists() && !undo.incomplete);
+            if matches!(act, Change::Copy(_)) {
+                // The bin does not take such a long name, so Windows would ask.
+                continue;
+            }
+            assert_eq!(super::super::undo::undo(&undo).0?, Outcome::Done);
+            assert!(file.exists() && !new.exists(), "{act:?}");
+        }
+        fs::remove_dir_all(root)
     }
 
     #[test]

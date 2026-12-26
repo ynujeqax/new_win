@@ -1,7 +1,7 @@
 use super::*;
 
 #[path = "../../../../tests/fixtures/images.rs"]
-mod images;
+pub(super) mod images;
 use crate::start::paths::Query;
 use images::PNG;
 
@@ -123,9 +123,60 @@ fn gif_and_icons_show_their_first_picture() -> io::Result<()> {
 }
 
 #[test]
+fn a_web_picture_keeps_its_colours_and_transparency() -> io::Result<()> {
+    use image_webp::{ColorType, WebPEncoder};
+    let file = |pixels: &[u8], kind| {
+        let mut out = Vec::new();
+        WebPEncoder::new(&mut out)
+            .encode(pixels, 2, 1, kind)
+            .unwrap();
+        out
+    };
+    let image = decode(&file(&[255, 0, 0, 0, 0, 255], ColorType::Rgb8), "webp", 20)?;
+    assert_eq!((image.source, image.width), ((2, 1), 2));
+    assert_eq!(image.pixels, [0, 0, 255, 255, 255, 0, 0, 255]);
+    let clear = file(&[255, 0, 0, 128, 0, 0, 255, 0], ColorType::Rgba8);
+    assert_eq!(
+        decode(&clear, "webp", 20)?.pixels,
+        [0, 0, 128, 128, 0, 0, 0, 0]
+    );
+    // One pixel as cameras and web pages have it, with losses.
+    let lossy = b"RIFF\x22\0\0\0WEBPVP8 \x16\0\0\0\x30\x01\0\x9d\x01\x2a\x01\0\x01\0\x0e\xc0\xfe\x25\xa4\0\x03\x70\0\0\0\0";
+    assert_eq!(decode(lossy, "webp", 20)?.source, (1, 1));
+    assert!(decode(&clear[..clear.len() - 9], "webp", 20).is_err());
+    assert!(decode(PNG, "webp", 20).is_err());
+    assert!(can_preview(Path::new("photo.WebP")) && can_preview(Path::new("mark.svg")));
+    Ok(())
+}
+
+#[test]
+fn a_web_photo_stands_as_the_camera_was_held() -> io::Result<()> {
+    use image_webp::{ColorType, WebPEncoder};
+    let little = b"II*\0\x08\0\0\0\x02\0\x0f\x01\x02\0\x01\0\0\0A\0\0\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    let big = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    for exif in [&little[..], big] {
+        let mut file = Vec::new();
+        let mut encoder = WebPEncoder::new(&mut file);
+        encoder.set_exif_metadata(exif.to_vec());
+        encoder
+            .encode(&[255, 0, 0, 0, 0, 255], 2, 1, ColorType::Rgb8)
+            .unwrap();
+        let (image, turned) = upright(&file, "webp", Room::Within(20))?;
+        assert_eq!((turned, image.source), (6, (1, 2)));
+        assert_eq!(image.pixels, [0, 0, 255, 255, 255, 0, 0, 255]);
+        for end in 0..exif.len() {
+            exif_orientation(&exif[..end]);
+        }
+    }
+    // The first list lies outside of the block.
+    assert_eq!(exif_orientation(b"II*\0\xff\xff\xff\xff"), None);
+    Ok(())
+}
+
+#[test]
 fn filter_only_image_suffixes_do_not_enable_decoding_or_metadata() {
     let jpeg = images::jpeg(None);
-    for ext in ["webp", "heic", "heif", "avif", "svg", "jxl"] {
+    for ext in ["heic", "heif", "avif", "jxl"] {
         assert!(!can_preview(Path::new(&format!("photo.{ext}"))), "{ext}");
         assert_eq!(
             decode(&jpeg, ext, 20).unwrap_err().kind(),
@@ -150,7 +201,7 @@ fn jpeg_orientation_keeps_correct_dimensions_and_block_order() -> io::Result<()>
     ];
     for tag in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, u16::MAX] {
         let jpeg = images::jpeg(Some(tag));
-        let (b, turned) = upright(&jpeg, "jpg", 512)?;
+        let (b, turned) = upright(&jpeg, "jpg", Room::Within(512))?;
         assert_eq!(turned, if (2..=8).contains(&tag) { tag } else { 0 });
         let swapped = (5..=8).contains(&tag);
         assert_eq!(b.source, if swapped { (16, 24) } else { (24, 16) });
@@ -289,7 +340,9 @@ fn source_encoding_keeps_units_and_omits_defaults() -> io::Result<()> {
         let listing = Listing::read(&root, || false)?;
         let tile = thumbnail_with_info(&root, &listing, 0, 2, || false)?;
         assert_eq!(tile.bitmap.source, size);
-        assert!(tile.bitmap.width <= 2 && tile.bitmap.height <= 2);
+        // The shorter side of a photo fills its place, the other one is cut off there.
+        let (w, h) = (tile.bitmap.width, tile.bitmap.height);
+        assert!(w.min(h) <= 2 && w.max(h) <= 3);
         assert_eq!(
             tile.encoding,
             Encoding {
@@ -340,4 +393,55 @@ fn absent_or_ambiguous_image_headers_do_not_invent_density_or_profile() {
     }
     jpg.extend(&images::jpeg(None)[2..]);
     assert_eq!(Encoding::read(&jpg, "jpg"), Encoding::default());
+}
+
+#[test]
+fn a_picture_of_the_clipboard_becomes_a_png_file() -> io::Result<()> {
+    // Two pixels from left to right, then the row above them.
+    let rows = [[1u8, 2, 3, 0, 4, 5, 6, 0], [7, 8, 9, 0, 10, 11, 12, 0]];
+    let dib = |packed: u32, masks: &[u32]| -> Vec<u8> {
+        let head = [40, 2, 2, 32 << 16 | 1, packed, 0, 0, 0, 0, 0];
+        let head = head.iter().chain(masks).flat_map(|v| v.to_le_bytes());
+        head.chain(rows.concat()).collect()
+    };
+    let up = [7, 8, 9, 255, 10, 11, 12, 255, 1, 2, 3, 255, 4, 5, 6, 255];
+    for picture in [dib(0, &[]), dib(3, &[0xff0000, 0xff00, 0xff])] {
+        let file = png(&picture)?;
+        assert_eq!(decode(&file, "png", 512)?.pixels, up);
+    }
+    // A palette of two colours, and rows of whole four bytes.
+    let head = [
+        40u32,
+        9,
+        1,
+        1 << 16 | 1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x112233,
+        0xffffff,
+    ];
+    let mut dib: Vec<u8> = head.iter().flat_map(|v| v.to_le_bytes()).collect();
+    dib.extend([0b1010_0000, 0, 0, 0]);
+    let pixels = decode(&png(&dib)?, "png", 512)?.pixels;
+    assert_eq!(pixels[..8], [255, 255, 255, 255, 0x33, 0x22, 0x11, 255]);
+    // Cut off, or not what it says.
+    assert!(png(&dib[..30]).is_err());
+    assert!(png(&dib[..44]).is_err());
+    assert!(png(&[255; 60]).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_photo_fills_a_square_and_a_long_picture_stays_whole() {
+    let longest = |w, h| Room::Cover(300).longest((w, h));
+    assert_eq!((longest(4000, 3000), longest(2000, 3000)), (400, 450));
+    assert_eq!((longest(1920, 1080), longest(9, 0)), (300, 300));
+    assert_eq!(longest(u32::MAX, u32::MAX), 300);
+    assert_eq!(Room::Within(300).longest((4000, 3000)), 300);
+    // A low place takes a wide picture, not a high one.
+    assert!(covers((1920, 1080), (282, 180)) && !covers((3, 4), (282, 180)));
 }

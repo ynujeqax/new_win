@@ -375,7 +375,7 @@ impl Manager {
 
     /// Whether the panel waits for the processes of this moment.
     pub(super) fn side_live(&self, win: &Window) -> bool {
-        self.side_shown(win) && self.timeline.period.is_none() && !win.minimized()
+        self.side_shown(win) && self.timeline.period.is_none() && !sight::unseen(win)
     }
 
     /// Asks for the sensors and the processes of this moment. A longer period
@@ -399,8 +399,9 @@ impl Manager {
                 self.name_parts(win);
                 self.model.update(sample);
                 self.usage.push(&self.model);
-                self.follow_programs();
-                self.remember_programs(at);
+                let programs = self.model.programs();
+                self.follow_programs(&programs);
+                self.remember_programs(at, &programs);
                 self.side.error = None;
                 self.load_icons(win);
             }
@@ -410,7 +411,7 @@ impl Manager {
     }
 
     /// Takes over the numbers of the last reading of the processes.
-    pub(super) fn follow_programs(&mut self) {
+    pub(super) fn follow_programs(&mut self, programs: &[Row]) {
         let recent = |at: Instant| at.elapsed() < AIMING;
         let mouse = self.mouse.filter(|m| (ROWS..SINCE).contains(&m.0));
         let stop = self.side.stop.map(|s| s.1);
@@ -432,28 +433,26 @@ impl Manager {
         if !self.model.kept {
             self.side.at = Some(Instant::now());
         }
-        let programs = self.model.programs();
         let alone = self.performance.detail.is_some();
         for (what, ranking) in Use::LIVE.into_iter().zip(&mut self.side.rankings) {
             let now = programs.iter();
             let now = now.filter_map(|r| Some((r.key.clone()?, what.value(r)?)));
             ranking.follow(now.collect(), what.limits(alone), weight, sort);
         }
-        let looks = programs.into_iter().filter_map(|row| {
-            let icon = self.model.sign(&row);
-            Some((row.key?, (row.title, icon)))
+        let looks = programs.iter().filter_map(|row| {
+            let icon = self.model.sign(row);
+            Some((row.key.clone()?, (row.title.clone(), icon)))
         });
         self.side.looks = looks.collect();
     }
 
     /// Keeps who used the most at this moment, so that a point pinned later can
     /// say it.
-    fn remember_programs(&mut self, at: f64) {
+    fn remember_programs(&mut self, at: f64, programs: &[Row]) {
         // Its shares would be those from before a pause.
         if self.model.kept {
             return;
         }
-        let programs = self.model.programs();
         let most = Use::LIVE.map(|what| {
             let rows = programs.iter();
             let rows = rows.filter_map(|row| Some((row.key.as_ref()?, what.value(row)?)));

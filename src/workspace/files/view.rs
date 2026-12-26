@@ -102,7 +102,7 @@ pub fn create(win: &mut Window) -> Result<()> {
     }
     win.panel_backing(DETAIL_STATE)?;
     win.panel_backing(DETAIL_BACKING)?;
-    win.lettering(DETAIL_BACKING, Text::Side);
+    win.lettering(DETAIL_BACKING, Text::SideOver);
     for id in LIST..LABEL {
         win.list(id, &COLUMN_LABELS, &[2])?;
         win.name_table(id, ("Files and folders", "Файли й папки"));
@@ -129,7 +129,11 @@ pub fn create(win: &mut Window) -> Result<()> {
     win.lettering(EMPTY_TITLE, Text::CenterTitle);
     win.label(EMPTY_NOTE)?;
     win.lettering(EMPTY_NOTE, Text::CenterNote);
-    for id in (EMPTY_SEARCH..=EMPTY_RETRY).chain([EMPTY_CREATE]) {
+    for id in [EMPTY_SEARCH, EMPTY_INSIDE]
+        .into_iter()
+        .chain(EMPTY_CLEAR..=EMPTY_RETRY)
+        .chain([EMPTY_CREATE])
+    {
         win.button(id, "")?;
     }
     win.label(STATUS)?;
@@ -145,7 +149,9 @@ pub fn create(win: &mut Window) -> Result<()> {
     for id in PIC_TRACK..PIC_END {
         win.button(id, "")?;
     }
-    win.button(operations::SHOW_ITEM, "")?;
+    for id in [operations::SHOW_ITEM, CARD_TRUST, CARD_SUM] {
+        win.button(id, "")?;
+    }
     for id in [PICTURE, PROPERTIES] {
         win.canvas(id)?;
         controls::picture::attach(win.child(id));
@@ -440,16 +446,25 @@ impl Files {
                 "Перенесення вкладки…   ·   Esc для скасування",
             )
             .into()
+        } else if p.unavailable && self.empty_state(win) == Some(empty::Empty::Unavailable) {
+            // The page has the reason in the middle.
+            String::new()
         } else if !p.message.is_empty() {
             p.message.clone()
         } else if p.unavailable {
             win.tr("Folder unavailable", "Папка недоступна").into()
-        } else if told && !p.depth.active() && (count > 0 || p.grouped()) {
+        } else if told
+            && !p.depth.active()
+            && p.inside.is_none()
+            && p.same.is_none()
+            && (count > 0 || p.grouped())
+        {
             String::new()
         } else if p.grouped() {
             let mut text = format!(
-                "{} {} {count}   ·   {}",
-                lines[0],
+                "{} · {} {} {count}   ·   {}",
+                win.tr("Selected", "Вибрано"),
+                p.selection.rows.len(),
                 win.tr("of", "із"),
                 lines[2]
             );
@@ -459,6 +474,10 @@ impl Files {
                     win.tr("unavailable", "недоступні")
                 ));
             }
+            text
+        } else if let Some(text) = p.same_status(win) {
+            text
+        } else if let Some(text) = p.inside_status(win) {
             text
         } else if p.depth.active() {
             p.search_status(win, count)
@@ -497,7 +516,12 @@ impl Files {
             let noun = win.noun(count as u64, en, uk);
             format!("{count} {noun}{partial}{chosen}")
         };
-        win.text(STATUS, &status);
+        // Below several panes there is a note of a few short lines.
+        let lines = match details && self.tab().panes.len() > 1 {
+            true => status.replace(PARTS, "\n"),
+            false => status,
+        };
+        win.text(STATUS, &lines);
     }
 
     pub(super) fn layout_tabs(&mut self, win: &Window, w: i32) {
@@ -831,8 +855,11 @@ impl Files {
     /// What narrows the list, before Sort. A whole folder has no such chip.
     fn type_chip(&self, win: &Window) {
         let p = self.pane();
-        let narrowed =
-            p.filtered() || p.depth.active() || p.kind != KindFilter::All || p.label.is_some();
+        let narrowed = p.filtered()
+            || p.depth.active()
+            || p.inside.is_some()
+            || p.kind != KindFilter::All
+            || p.label.is_some();
         if !narrowed || p.is_page() || self.preview.is_some() {
             if win.focused() == TYPE_FILTER {
                 win.focus(self.content_focus());
@@ -850,7 +877,10 @@ impl Files {
         let (left, right) = self.toolbar_space(win, self.area(win));
         let y = if self.tab().panes.len() > 1 { 66 } else { 114 };
         // "All types" narrows nothing.
-        let on = p.kind != KindFilter::All || p.label.is_some();
+        let on = p.kind != KindFilter::All
+            || p.label.is_some()
+            || p.inside.is_some()
+            || p.same.is_some();
         if right - 8 - width >= left + 8 {
             win.tool(TYPE_FILTER, Face::Tool, mark, &name, on);
             win.place(TYPE_FILTER, right - 8 - width, y + 2, width, 28);
@@ -1117,7 +1147,13 @@ impl Files {
             return;
         }
         win.turn_page();
-        for id in (PICTURE..PIC_END).chain([PREVIEW, PROPERTIES, operations::SHOW_ITEM]) {
+        for id in (PICTURE..PIC_END).chain([
+            PREVIEW,
+            PROPERTIES,
+            operations::SHOW_ITEM,
+            CARD_TRUST,
+            CARD_SUM,
+        ]) {
             win.hide(id);
         }
         let a = self.area(win);

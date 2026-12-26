@@ -159,7 +159,7 @@ impl Layout<'_> {
             // By the usual number of fields, so it is the same for all files.
             let rows = fields.len().max(USUAL) as i32;
             let edge = (end - top - 90 - 29 * rows - below).clamp(112, w);
-            self.put(DETAIL_THUMB, [x, top, edge, edge]);
+            self.put(DETAIL_THUMB, [x, top, w, edge]);
             self.name(x, top + edge + 17, w - 34);
             self.put(DETAIL_ALL, [x + w - 22, top + edge + 14, 30, 30]);
             self.label(DETAIL_RULE, Text::SideRule, [x, top + edge + 77, w, 1]);

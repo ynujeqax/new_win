@@ -25,6 +25,10 @@ pub(super) enum Empty {
     Unread(&'static str),
 }
 
+/// Before the reason, where the page does not say it.
+pub(super) const CLOSED: (&str, &str) =
+    ("Could not open the folder.", "Не вдалося відкрити папку.");
+
 /// The heading with its sign above it, and alone in a low pane.
 const HEAD: i32 = 68;
 const LOW_HEAD: i32 = 24;
@@ -60,11 +64,16 @@ fn rows(widths: &[i32], w: i32, h: i32) -> Option<i32> {
     (height(HEAD, 1, count) <= h).then_some(count)
 }
 
-/// Whether a note is longer than the place for one line.
-fn long(note: &str, width: i32) -> bool {
+/// The width of a note that is longer than its place. Both lines become about
+/// as long, so no word is left alone below.
+fn halves(note: &str, width: i32) -> Option<i32> {
     controls::themed(|t, dpi, _| {
-        let text = crate::ink::measure(t.body, note).map_or(0, |(w, _)| w);
-        text * 96 > width * dpi.max(96) as i32
+        let wide = |text: &str| {
+            let text = crate::ink::measure(t.body, text).map_or(0, |(w, _)| w);
+            text * 96 / dpi.max(96) as i32
+        };
+        let (whole, word) = (wide(note), note.split(' ').map(wide).max()?);
+        (whole > width).then(|| width.min(whole / 2 + word))
     })
 }
 
@@ -89,8 +98,9 @@ fn notice_with(
 ) -> i32 {
     let tall = h >= 180;
     let head = if tall { HEAD } else { LOW_HEAD };
-    let two = long(note, w - 24) && height(head, 2, buttons) <= h;
-    let lines = if two { 2 } else { 1 };
+    let two = halves(note, w - 24).filter(|_| height(head, 2, buttons) <= h);
+    let lines = if two.is_some() { 2 } else { 1 };
+    let wide = two.unwrap_or(w - 24);
     let above = if tall { 23 } else { 0 };
     let top = y + ((h - height(head, lines, buttons)) / 2 - above).max(0);
     win.lettering(
@@ -104,7 +114,8 @@ fn notice_with(
     win.text(EMPTY_TITLE, title);
     win.place(EMPTY_TITLE, x + 12, top, w - 24, head);
     win.text(EMPTY_NOTE, note);
-    win.place(EMPTY_NOTE, x + 12, top + head + 5, w - 24, lines * LINE);
+    let left = x + (w - wide) / 2;
+    win.place(EMPTY_NOTE, left, top + head + 5, wide, lines * LINE);
     top + head + 5 + lines * LINE + below(head, lines)
 }
 
@@ -125,10 +136,20 @@ impl Empty {
         // Below this folder there may be more. A label has a page for that.
         if self == Self::Filter
             && deeper
-            && (pane.kind != KindFilter::All || !pane.filter.trim().is_empty())
+            && (pane.kind != KindFilter::All
+                || pane.same.is_some()
+                || !pane.filter.trim().is_empty())
         {
             let name = win.tr("Search subfolders", "Шукати в підпапках");
             buttons.push((EMPTY_SEARCH, "\u{e721}", name));
+        }
+        if self == Self::Filter
+            && !pane.is_page()
+            && pane.inside.is_none()
+            && inside::wanted(&pane.filter).is_some()
+        {
+            let name = win.tr("Search inside files", "Шукати всередині файлів");
+            buttons.push((EMPTY_INSIDE, "\u{f000}", name));
         }
         buttons.push(match self {
             Self::Filter => (
@@ -250,7 +271,10 @@ impl Files {
 
     pub(super) fn empty_state(&self, win: &Window) -> Option<Empty> {
         let p = self.pane();
-        if self.preview.is_some() || p.pending.is_some() || p.depth.waiting() || p.view.len() != 0 {
+        let reading = p.inside.as_ref().is_some_and(|inside| inside.reading())
+            || p.same.as_ref().is_some_and(|same| same.reading());
+        let waiting = p.pending.is_some() || p.depth.waiting() || reading;
+        if self.preview.is_some() || waiting || p.view.len() != 0 {
             return None;
         }
         if let Some(text) = self.page_status(win).filter(|_| p.is_page()) {
@@ -301,6 +325,13 @@ impl Files {
                 _ => format!("у папці «{name}»"),
             };
             match (text, kind, label) {
+                (None, None, None) => format!("Немає файлів з однаковим вмістом {place}"),
+                _ if pane.same.is_some() => {
+                    format!("Ніщо {place} не відповідає всім умовам фільтра")
+                }
+                (Some(text), ..) if pane.looks_inside() => {
+                    format!("«{text}» немає ні в назвах, ні всередині файлів {place}")
+                }
                 (Some(text), None, None) => format!("Немає назв із «{text}» {place}"),
                 (None, Some(kind), None) => format!("Немає об’єктів типу «{kind}» {place}"),
                 (None, None, Some(label)) => format!("Немає файлів із міткою «{label}» {place}"),
@@ -313,6 +344,13 @@ impl Files {
                 _ => format!("in the folder “{name}”"),
             };
             match (text, kind, label) {
+                (None, None, None) => format!("No files with the same contents {place}"),
+                _ if pane.same.is_some() => {
+                    format!("Nothing {place} matches every part of the filter")
+                }
+                (Some(text), ..) if pane.looks_inside() => {
+                    format!("“{text}” is neither in the names nor inside the files {place}")
+                }
                 (Some(text), None, None) => format!("No names with “{text}” {place}"),
                 (None, Some(kind), None) => format!("No items of the type “{kind}” {place}"),
                 (None, None, Some(label)) => format!("No files with the label “{label}” {place}"),
@@ -326,15 +364,20 @@ impl Files {
         let mut buttons = state.map_or_else(Vec::new, |s| s.buttons(win, self.pane()));
         let width = |b: &(u16, &str, &str)| controls::command_width(b.2, true);
         let mut widths: Vec<_> = buttons.iter().map(width).collect();
-        let lines = bounds.map_or(Some(0), |[_, _, w, h]| rows(&widths, w, h));
-        let lines = lines.unwrap_or_else(|| {
-            // Subfolders can also be searched from the menu of the type.
-            buttons.remove(0);
-            widths.remove(0);
-            1
-        });
+        let lines = loop {
+            match bounds.map_or(Some(0), |[_, _, w, h]| rows(&widths, w, h)) {
+                Some(lines) => break lines,
+                // The menu of the type has both searches too. The one inside
+                // of files goes first.
+                None => {
+                    let least = usize::from(buttons.len() > 2);
+                    buttons.remove(least);
+                    widths.remove(least);
+                }
+            }
+        };
         let focused = win.focused();
-        let ids = (EMPTY_SEARCH..=EMPTY_RETRY).chain([EMPTY_CREATE]);
+        let ids = (EMPTY_SEARCH..=EMPTY_RETRY).chain([EMPTY_CREATE, EMPTY_INSIDE]);
         let gone = ids.filter(|id| buttons.iter().all(|b| b.0 != *id));
         let mut lost = false;
         for id in gone {
@@ -352,6 +395,14 @@ impl Files {
         let pane = self.pane();
         let note: Cow<str> = match state {
             Empty::Filter => self.missed(win).into(),
+            // The heading has said already that the folder did not open.
+            Empty::Unavailable if pane.unavailable && !pane.message.is_empty() => {
+                let why = pane.message.strip_prefix(win.tr(CLOSED.0, CLOSED.1));
+                why.map_or(pane.message.as_str(), |why| {
+                    why.trim_start().trim_end_matches('.')
+                })
+                .into()
+            }
             _ => state.hint(win).into(),
         };
         let partial = pane.current_listing().skipped > 0
@@ -395,6 +446,10 @@ impl Files {
             EMPTY_SEARCH => {
                 win.focus(self.content_focus());
                 self.toggle_search(win);
+            }
+            EMPTY_INSIDE => {
+                win.focus(self.content_focus());
+                self.toggle_inside(win);
             }
             EMPTY_PICK => self.pick_favorite(win),
             EMPTY_CLEAR => self.clear_filter(win),

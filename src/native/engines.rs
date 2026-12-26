@@ -1,22 +1,28 @@
 //! Graphics load of every process, from the counters that Windows gives to
 //! every user.
-use super::performance::{self, Counter};
+use super::{
+    loads::Cards,
+    performance::{self, Engine, Gpu, Values},
+};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
-};
-use windows::{
-    Win32::{Foundation::ERROR_SUCCESS, System::Performance::*},
-    core::{PCWSTR, w},
 };
 
 /// A longer pause is not averaged into one value.
 const PAUSE: Duration = Duration::from_secs(6);
+/// The parts of a window ask in nearly the same moment, and Windows takes longer
+/// for these counters than for all others together. So they share one answer.
+const SAME: Duration = Duration::from_millis(500);
+/// Values over a shorter time than this are noise. They and those after a pause
+/// are not shared for so long.
+const SPAN: Duration = Duration::from_millis(90);
+const SOON: Duration = Duration::from_millis(20);
 
 /// Percent of every engine that a process uses.
 #[derive(Clone, Debug, Default)]
-pub struct Load(HashMap<u32, BTreeMap<String, f64>>);
+pub struct Load(HashMap<u32, BTreeMap<Arc<str>, f64>>);
 
 impl Load {
     /// Hundredths of a percent on the busiest engine. Processes add up on one
@@ -48,22 +54,36 @@ impl Load {
         self.of(self.0.keys().copied())
     }
 
-    /// "pid_4_luid_0x0_0xABCD_phys_0_eng_3_engtype_3D" is one process on one engine.
-    pub fn from_counters(
-        values: impl IntoIterator<Item = (String, f64)>,
+    /// From names such as "pid_4_luid_0x0_0xABCD_phys_0_eng_3_engtype_3D".
+    pub fn from_counters(values: impl IntoIterator<Item = (String, f64)>) -> Self {
+        let values = values.into_iter();
+        let values = values.map(|(name, value)| (Engine::read(&name), value));
+        let values: Vec<_> = values.collect();
+        Self::of_engines(values.iter().map(|(e, value)| (e, *value)), |_| true)
+    }
+
+    /// The software renderer of Windows has counters too. Leave it out.
+    fn of_hardware(values: Vec<(&Option<Engine>, f64)>) -> Self {
+        let adapters = performance::adapters().ok();
+        Self::of_engines(values, |id| {
+            adapters
+                .as_ref()
+                .is_none_or(|known| known.keys().any(|k| k.eq_ignore_ascii_case(id)))
+        })
+    }
+
+    fn of_engines<'a>(
+        values: impl IntoIterator<Item = (&'a Option<Engine>, f64)>,
         hardware: impl Fn(&str) -> bool,
     ) -> Self {
         let mut load = Self::default();
-        for (name, value) in values {
-            if let Some((pid, engine)) = name
-                .strip_prefix("pid_")
-                .and_then(|rest| rest.split_once("_luid_"))
-                && let Ok(pid) = pid.parse()
-                && let Some((adapter, _)) = engine.split_once("_phys_")
+        for (engine, value) in values {
+            if let Some(engine) = engine
+                && let Some((adapter, _)) = engine.card().split_once("_phys_")
                 && hardware(adapter)
             {
-                let engines = load.0.entry(pid).or_default();
-                *engines.entry(engine.to_owned()).or_default() += value;
+                let engines = load.0.entry(engine.pid).or_default();
+                *engines.entry(engine.name.clone()).or_default() += value;
             }
         }
         load
@@ -71,62 +91,72 @@ impl Load {
 }
 
 pub struct Monitor {
-    query: PDH_HQUERY,
-    engines: Counter,
+    cards: Cards,
     at: Instant,
+    /// The time that the last values cover. Zero before the first ones.
+    span: Duration,
 }
 
-// A query has no thread affinity. The lock lets one worker use it at a time.
-unsafe impl Send for Monitor {}
-
-impl Drop for Monitor {
-    fn drop(&mut self) {
-        unsafe { PdhCloseQuery(self.query) };
-    }
-}
+/// One for all parts of a window. Whoever comes first opens it.
+pub type Shared = Arc<Mutex<Option<Monitor>>>;
 
 impl Monitor {
     fn open() -> Option<Self> {
-        let mut query = PDH_HQUERY::default();
-        let code = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
-        if code != ERROR_SUCCESS.0 {
-            return None;
-        }
-        let mut engines = Counter::new(query, w!(r"\GPU Engine(*)\Utilization Percentage"));
-        unsafe { PdhCollectQueryData(query) };
-        engines.values();
         Some(Self {
-            query,
-            engines,
+            cards: Cards::open()?,
             at: Instant::now(),
+            span: Duration::ZERO,
         })
     }
 
-    fn read(&mut self) -> Load {
-        let paused = self.at.elapsed() > PAUSE;
+    /// Since the last reading, or the values of that one when it was just now.
+    fn values(&mut self) -> Vec<(&Option<Engine>, f64)> {
+        let age = self.at.elapsed();
+        let good = (SPAN..=PAUSE).contains(&self.span);
+        if age < if good { SAME } else { SOON } {
+            return match self.span {
+                Duration::ZERO => Vec::new(),
+                _ => self.cards.shares(),
+            };
+        }
         self.at = Instant::now();
-        let code = unsafe { PdhCollectQueryData(self.query) };
-        if code != ERROR_SUCCESS.0 || paused {
+        self.span = Duration::ZERO;
+        if !self.cards.refresh() {
+            return Vec::new();
+        }
+        self.span = age;
+        self.cards.shares()
+    }
+
+    fn load(&mut self) -> Load {
+        let load = Load::of_hardware(self.values());
+        if self.span > PAUSE {
             return Load::default();
         }
-        // The software renderer of Windows has counters too. Leave it out.
-        let adapters = performance::adapters().ok();
-        Load::from_counters(self.engines.values(), |id| {
-            adapters
-                .as_ref()
-                .is_none_or(|known| known.keys().any(|k| k.eq_ignore_ascii_case(id)))
-        })
+        load
     }
+}
+
+fn with<T: Default>(monitor: &Mutex<Option<Monitor>>, work: impl FnOnce(&mut Monitor) -> T) -> T {
+    let mut slot = monitor.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(monitor) = slot.as_mut() {
+        return work(monitor);
+    }
+    *slot = Monitor::open();
+    T::default()
 }
 
 /// Call from a worker. The first call only starts the measurement.
 pub fn read(monitor: &Mutex<Option<Monitor>>) -> Load {
-    let mut slot = monitor.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(monitor) = slot.as_mut() {
-        return monitor.read();
-    }
-    *slot = Monitor::open();
-    Load::default()
+    with(monitor, Monitor::load)
+}
+
+/// The same for the graphics cards, also over a longer pause. `dedicated` has
+/// the own memory of each.
+pub(super) fn cards(monitor: &Mutex<Option<Monitor>>, dedicated: &Values) -> Vec<Gpu> {
+    let load = |monitor: &mut Monitor| Some(performance::gpus(monitor.values(), dedicated));
+    let known = with(monitor, load);
+    known.unwrap_or_else(|| performance::gpus(Vec::new(), dedicated))
 }
 
 #[cfg(test)]
@@ -147,7 +177,9 @@ mod tests {
             (name(7, "0xB", 0), 90.0),
             ("damaged".into(), 90.0),
         ];
-        let load = Load::from_counters(values, |id| id == "0x0_0xA");
+        let values = values.map(|(name, value): (String, f64)| (Engine::read(&name), value));
+        let values = values.iter().map(|(engine, value)| (engine, *value));
+        let load = Load::of_engines(values, |id| id == "0x0_0xA");
         assert_eq!(load.of([4]), Some(3000));
         assert_eq!(load.of([5]), Some(4500));
         assert_eq!(load.of([4, 5]), Some(5000));
@@ -163,11 +195,28 @@ mod tests {
 
     #[test]
     fn the_first_reading_and_a_long_pause_have_no_values() {
-        let slot = Mutex::new(None);
+        let slot: Mutex<Option<Monitor>> = Mutex::new(None);
         assert!(read(&slot).0.is_empty());
         if let Some(monitor) = slot.lock().unwrap().as_mut() {
             monitor.at -= PAUSE + Duration::from_secs(1);
         }
         assert!(read(&slot).0.is_empty());
+    }
+
+    #[test]
+    fn the_parts_of_a_window_share_one_reading() {
+        let slot: Mutex<Option<Monitor>> = Mutex::new(None);
+        let at = || slot.lock().unwrap().as_ref().map(|m| (m.at, m.span));
+        read(&slot);
+        std::thread::sleep(SPAN + SOON);
+        cards(&slot, &Values::new());
+        let first = at();
+        assert!(first.is_some_and(|(_, span)| span >= SPAN));
+        let load = read(&slot);
+        assert_eq!(at(), first);
+        assert!(load.0.is_empty() || !cards(&slot, &Values::new()).is_empty());
+        std::thread::sleep(SAME);
+        read(&slot);
+        assert_ne!(at(), first);
     }
 }

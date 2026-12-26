@@ -4,7 +4,7 @@
 //! Only the bar of the main display has them, so the counters are read once.
 use super::*;
 use crate::workspace::manager::{Feed, Loads as Values};
-use new_win::{native::performance::Monitor, tracking::Tracking};
+use new_win::{native::loads::Monitor, tracking::Tracking};
 
 /// Without an answer for so long the last value is no longer true.
 const STALE: Duration = Duration::from_secs(5);
@@ -47,22 +47,16 @@ fn measure(wanted: (bool, bool), known: Option<Monitor>) -> Answer {
             values,
         };
     }
-    let monitor = known.or_else(|| {
+    let mut monitor = known.unwrap_or_else(|| {
         // A rate needs two moments. This is the first one.
-        let monitor = Monitor::loads(wanted.0, wanted.1).ok()?;
+        let monitor = Monitor::new(wanted);
         std::thread::sleep(SPAN);
-        Some(monitor)
+        monitor
     });
-    let (monitor, values) = match monitor {
-        Some(mut monitor) => {
-            let reading = monitor.read();
-            (Some(monitor), (reading.cpu, reading.graphics()))
-        }
-        None => (None, (None, None)),
-    };
+    let values = monitor.read();
     Answer {
         wanted,
-        monitor,
+        monitor: Some(monitor),
         values,
     }
 }
@@ -148,7 +142,7 @@ impl Bar {
             let monitor = self.loads.monitor.take();
             self.loads.busy = self
                 .jobs
-                .submit(move || Reply::Loads(Box::new(measure(wanted, monitor))));
+                .submit(move || Reply::Loads(measure(wanted, monitor)));
         }
         if before && self.loads.known.is_none() {
             self.draw_loads(win);
@@ -161,13 +155,20 @@ impl Bar {
     }
 
     fn draw_loads(&mut self, win: &Window) {
+        let mut changed = false;
         for role in [Role::Cpu, Role::Gpu] {
-            if let Some(slot) = self.layout.find(role) {
-                self.system_button(win, &slot)
+            // The name has the number too.
+            if let Some(slot) = self.layout.find(role)
+                && win.value(status::id(role)) != self.loads.text(win, role).1
+            {
+                self.system_button(win, &slot);
+                changed = true;
             }
         }
-        // It repeats the number of the button under the pointer.
-        self.renew_hint(win);
+        if changed {
+            // It repeats the number of the button under the pointer.
+            self.renew_hint(win);
+        }
     }
 }
 

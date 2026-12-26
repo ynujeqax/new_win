@@ -1,7 +1,7 @@
 //! The program that owns the active window, and those that have one at all.
 //! Titles are not read.
-use super::{processes, tasks};
-use std::{collections::HashMap, path::PathBuf};
+use super::{processes::Held, tasks};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM},
@@ -12,7 +12,7 @@ use windows::{
 };
 
 /// The frame of a Store app belongs to Windows, its content to the app.
-const FRAME: &str = "ApplicationFrameWindow";
+pub(super) const FRAME: &str = "ApplicationFrameWindow";
 
 fn owner(window: HWND) -> u32 {
     let mut pid = 0;
@@ -27,12 +27,31 @@ unsafe extern "system" fn hosted(window: HWND, data: LPARAM) -> BOOL {
     BOOL::from(pair.1 == pair.0)
 }
 
-fn guest(frame: HWND, host: u32) -> u32 {
+pub(super) fn guest(frame: HWND, host: u32) -> u32 {
     let mut pair = (host, host);
     unsafe {
         let _ = EnumChildWindows(Some(frame), Some(hosted), LPARAM(&raw mut pair as isize));
     }
     pair.1
+}
+
+/// The file of a process. The history asks every second, mostly for the same one.
+fn image(pid: u32) -> Option<PathBuf> {
+    thread_local! {
+        /// The last program and the one that hosts it.
+        static KNOWN: RefCell<Vec<(u32, Held)>> = const { RefCell::new(Vec::new()) };
+    }
+    KNOWN.with_borrow_mut(|known| {
+        known.retain(|(_, process)| process.runs());
+        if !known.iter().any(|(p, _)| *p == pid) {
+            known.push((pid, Held::new(pid)?));
+            if known.len() > 2 {
+                known.remove(0);
+            }
+        }
+        let process = known.iter().find(|(p, _)| *p == pid);
+        process?.1.image.clone()
+    })
 }
 
 /// None while the computer is locked or when nothing is active.
@@ -42,19 +61,18 @@ pub fn program() -> Option<PathBuf> {
         return None;
     }
     let pid = owner(window);
-    let image = processes::identity(pid)?.1?;
+    let file = image(pid)?;
     let named = |name: &str| {
-        image
-            .file_name()
+        file.file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
     };
     if named("LockApp.exe") {
         return None;
     }
     if named("ApplicationFrameHost.exe") {
-        return processes::identity(guest(window, pid))?.1;
+        return image(guest(window, pid));
     }
-    Some(image)
+    Some(file)
 }
 
 /// The processes with a window that a person can switch to, and whether Windows

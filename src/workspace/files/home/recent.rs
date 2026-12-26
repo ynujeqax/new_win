@@ -12,7 +12,7 @@ pub(super) fn below(
     a: Area,
     all: [usize; 2],
     shown: [usize; 2],
-    filter: &str,
+    filter: &Wanted,
 ) -> Vec<Row> {
     let there = newest.iter().take(grid::room(a, all));
     let matching = there.filter(|row| row.matches(filter));
@@ -71,7 +71,7 @@ impl Files {
             a,
             self.home_cards(),
             [folders, cards - folders],
-            &pane.filter.trim().to_lowercase(),
+            &Wanted::new(&pane.filter),
         );
         if links[cards..] == fresh[..] {
             return;

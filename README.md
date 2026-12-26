@@ -36,6 +36,19 @@
 
 <p align="center"><sub>Put together from pictures of the real windows with made-up files and programs. It shows what is there, not how fast it is. <a href="docs/media/en/tour.mp4?raw=true">Download it as MP4</a></sub></p>
 
+## New in 2.1
+
+Files has all its commands in one window, looks inside documents and archives, and finds words inside files. Task Manager got a page with 13 settings of Windows and a tree of processes. Lists scroll smoothly, and Task Manager does far less work while it only stands open.
+
+<p align="center">
+<img alt="All commands with F1. The list of commands with their keys" src="docs/media/en/new-commands.webp" width="408">
+<img alt="Inside an archive with Space. Names and sizes of the files in a ZIP archive" src="docs/media/en/new-archive.webp" width="408">
+<img alt="Windows settings, 13 switches in one place" src="docs/media/en/new-windows.webp" width="408">
+<img alt="Which process started another one. Processes as a tree" src="docs/media/en/new-tree.webp" width="408">
+</p>
+
+<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.1.0</b></a></p>
+
 ## Start
 
 Press the Windows key and type. Apps, files, settings and sums share one field, and nothing you type leaves the computer.
@@ -48,12 +61,13 @@ Press the Windows key and type. Apps, files, settings and sums share one field, 
 </p>
 
 - Pinned apps, folders and groups on as many pages as you need.
+- Of several apps that match, the one you open more often stands first. The count stays on this computer, and there is none when app launch tracking is off in the privacy settings of Windows.
 - File search only in the folders you allow. The list of names is kept in memory only.
 - A web search starts only when you press its button, in Google, Bing or DuckDuckGo.
 
 ## Files
 
-Tabs, up to four folders side by side, colour labels and a gallery. Space opens a quick look at pictures, video, sound, PDF, text and code.
+Tabs, up to four folders side by side, colour labels and a gallery. Space opens a quick look at pictures, video, sound, PDF, text and code, and at the words of Word, Excel, PowerPoint, OpenDocument and EPUB files. Delete sends the shown file to the Recycle Bin and goes on to the next one, Ctrl+Z brings it back.
 
 <p align="center"><img alt="Quick look at a picture with its size, colours and brightness" src="docs/media/en/files-look.webp" width="100%"></p>
 
@@ -61,17 +75,25 @@ Tabs, up to four folders side by side, colour labels and a gallery. Space opens 
 <img alt="Side by side, two to four folders. Two folders next to each other in one window" src="docs/media/en/files-split.webp" width="408">
 <img alt="Labels and types at a glance. Search results with colour labels" src="docs/media/en/files-find.webp" width="408">
 <img alt="Archives open like folders. A ZIP archive opened in Files" src="docs/media/en/files-zip.webp" width="408">
-<img alt="Text and code with line numbers. A configuration file in the quick look" src="docs/media/en/files-code.webp" width="408">
+<img alt="Text and code in colour, with line numbers. A configuration file in the quick look" src="docs/media/en/files-code.webp" width="408">
 </p>
 
 <details>
 <summary><b>More about Files</b></summary>
 
-- **Copying** can be paused, shows the time left and goes on after a crash. Moves, renames, labels and deletions can be taken back with <kbd>Ctrl</kbd> <kbd>Z</kbd>.
+- **All commands** are in one window with <kbd>F1</kbd>: type a word or the keys, press <kbd>Enter</kbd>.
+- **Copying** can be paused, shows the time left and goes on after a crash. A finished copy can be compared with its original. Moves, renames, labels and deletions can be taken back with <kbd>Ctrl</kbd> <kbd>Z</kbd>.
 - **Archives:** opens ZIP, 7Z, RAR and TAR (also GZ, BZ2, XZ and ZST), makes ZIP, 7Z and TAR, asks for the password of a protected ZIP and can test an archive for damage.
 - **Labels** (approved, review, draft, source) stay with a file when it is renamed or moved. The file itself is not changed.
-- **Search** in subfolders, with a filter by type.
+- **Search** by several words and patterns such as `*.pdf`, in subfolders and inside files, with a filter by type.
+- **Same files:** shows only the copies in a folder and selects all but one of each.
+- **All but these:** <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> selects everything that is not selected now.
+- **Two folders side by side:** <kbd>Ctrl</kbd> <kbd>F5</kbd> copies to the other one, <kbd>Ctrl</kbd> <kbd>F6</kbd> moves there, and what differs can be selected.
+- **Origin and SHA-256** of a file in its properties, where a downloaded file can also be marked as trusted.
+- **Paste** of copied text or a picture makes a file of it. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> opens a closed tab again, and in a new window the tabs of the last one.
+- **The address** knows names too: `Downloads` opens that folder, `cmd` starts the program in the current one.
 - **Sizes of folders**, counted on request, with the largest items first.
+- **Order and view** (a list or a gallery) are kept for every folder together with all folders in it.
 - **Rename many** files by a pattern, with a look at the new names before anything happens.
 - **Recycle Bin**, favourites, pinned folders and the folders of a phone in the same window.
 
@@ -85,7 +107,7 @@ Windows says that a file is open in another program and leaves you to guess in w
 
 ## Task Manager
 
-Thirteen pages, and each answers one question: what is running, what starts with Windows, who talks to the network, is the disk healthy.
+Fourteen pages, and each answers one question: what is running, what starts with Windows, who talks to the network, is the disk healthy.
 
 <p align="center"><img alt="The list of processes with their share of processor, memory, graphics card and disk" src="docs/media/en/processes.webp" width="100%"></p>
 
@@ -97,7 +119,7 @@ Thirteen pages, and each answers one question: what is running, what starts with
 </p>
 
 <details>
-<summary><b>All thirteen pages</b></summary>
+<summary><b>All fourteen pages</b></summary>
 
 | Page | The question it answers |
 |---|---|
@@ -113,7 +135,16 @@ Thirteen pages, and each answers one question: what is running, what starts with
 | Hardware | What is this computer made of? |
 | Sensors | Are temperatures and clocks in order? Only what Windows itself reports |
 | System info | Which Windows is it, is it protected, what went wrong lately? |
+| Windows settings | How should Windows itself look and behave? |
 | Settings | How to measure and what to keep |
+
+- **Search** for processes takes several words: a name, a publisher, a command, a PID or a port like `:8080`.
+- **The process of a window:** drag the aim to a window, or choose the window from a list.
+- **Hold <kbd>Ctrl</kbd>** and the list of processes stands still.
+- **A tree** in Details shows which process started another one.
+- **Several processes** are chosen with <kbd>Ctrl</kbd> or <kbd>Shift</kbd> and ended after one question.
+- **Startup** also shows the tasks of the Task Scheduler that start at sign-in.
+- **Windows settings** puts 13 switches in one place, such as mouse acceleration, file name extensions, tips and the advertising ID. They change only your account, need no administrator rights and go back with the same switch.
 
 </details>
 
@@ -134,10 +165,16 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd> | Task Manager |
 | <kbd>Win</kbd> <kbd>A</kbd> | Quick settings |
 | <kbd>Win</kbd> <kbd>1</kbd> to <kbd>9</kbd> | An app of the bar by its place |
+| <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>1</kbd> to <kbd>9</kbd> | One more window of this app |
+| <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Its last window, then the next one with each press |
+| <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>1</kbd> to <kbd>9</kbd> | The app as administrator |
+| <kbd>Win</kbd> <kbd>Alt</kbd> <kbd>1</kbd> to <kbd>9</kbd> | The menu of the app |
 | <kbd>Win</kbd> <kbd>T</kbd>, <kbd>Win</kbd> <kbd>B</kbd> | The keyboard goes to the apps, or to the status icons |
 | <kbd>Win</kbd> <kbd>X</kbd> | The menu of the Start button |
 
 All other keys stay with Windows.
+
+<kbd>Shift</kbd>, <kbd>Ctrl</kbd> or both do the same with a click on a button. The middle button closes the window of a preview. The menu of an app that does not respond can end it.
 
 </details>
 
@@ -169,7 +206,9 @@ Files against Windows Explorer, with the same folder on the same computer. Short
 - Scrolling through 300 photos, longest pause: **17 ms** against 63 ms.
 - Explorer's process also carries the desktop and the Windows taskbar, so its memory is not only that of one window.
 
-Measured by the author on 23 and 24 December 2026 with builds shortly before the release, not by anyone independent. AMD Ryzen 7 9700X, 32 GB of memory, 2560 × 1440 at 240 Hz, Windows 11 LTSC 2024 (build 26100). The time runs until the finished picture is on the screen, median of 7 openings and of 5 repeats for the rest. Your numbers will be different.
+Measured by the author on 23 and 24 December 2026 with builds shortly before 2.0.0, not by anyone independent. AMD Ryzen 7 9700X, 32 GB of memory, 2560 × 1440 at 240 Hz, Windows 11 LTSC 2024 (build 26100). The time runs until the finished picture is on the screen, median of 7 openings and of 5 repeats for the rest. Your numbers will be different.
+
+**Since then** 2.1.0 opens a window faster than in this table and needs less memory, with 200,000 files 64 MB. [2.1.0 against 2.0.0 in numbers](CHANGELOG.md#less-work-for-the-computer)
 
 </details>
 
@@ -201,8 +240,9 @@ Get-FileHash .\new_win-setup-x64.exe
 - The list of virtual desktops works only on Windows build 26100 (24H2). Elsewhere the button offers the commands of Windows.
 - There is one dark look, and high contrast when Windows asks for it. There is no light theme.
 - *Show in folder* of some programs still opens Explorer.
-- WebP, HEIC, AVIF and SVG pictures are listed without a preview.
+- HEIC, AVIF and JPEG XL pictures are listed without a preview. So is an SVG drawing with text, masks, patterns or filters in it: no picture is better than a wrong one.
 - A real phone, OneDrive folders and display scales between 125 and 175 % have not been tested by hand.
+- Some things that are new in 2.1.0 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
 - The interface has two languages: English, which it starts with, and Ukrainian. The gear in Start changes it later.
 
 Found something else? [Tell me about it](https://github.com/ynujeqax/new_win/issues/new).

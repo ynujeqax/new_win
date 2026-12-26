@@ -36,18 +36,18 @@ pub(super) fn create(win: &mut Window) -> Result<()> {
         ),
         false,
     )?;
-    win.list(
-        LIST,
-        &[
+    win.later(LIST, |win| {
+        let columns = &[
             ("Name", "Назва"),
             ("Type", "Тип"),
             ("Path or object", "Шлях або об’єкт"),
             ("Access", "Доступ"),
             ("Handle", "Дескриптор"),
-        ],
-        &[],
-    )?;
-    win.name_table(LIST, ("Open handles", "Відкриті дескриптори"));
+        ];
+        win.list(LIST, columns, &[])?;
+        win.name_table(LIST, ("Open handles", "Відкриті дескриптори"));
+        Ok(())
+    });
     win.label(COUNT)?;
     win.lettering(COUNT, Text::Heading);
     win.canvas(NOTE)?;

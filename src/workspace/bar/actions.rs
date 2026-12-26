@@ -8,6 +8,34 @@ enum Choice<'a> {
     Closed(&'a Group),
 }
 
+/// What the keys held together with a program ask for, as in Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Wish {
+    Another,
+    Elevated,
+    /// The window that was used longest ago, so more presses go through all.
+    Next,
+}
+
+impl Wish {
+    pub fn of(ctrl: bool, shift: bool) -> Option<Self> {
+        match (ctrl, shift) {
+            (true, true) => Some(Self::Elevated),
+            (false, true) => Some(Self::Another),
+            (true, false) => Some(Self::Next),
+            (false, false) => None,
+        }
+    }
+}
+
+/// Windows asks first, and the answer "No" is not a fault.
+pub(super) fn elevated(owner: usize, file: &std::path::Path) -> bool {
+    match shell::run_elevated(owner, file) {
+        Err(error) => new_win::native::run::refused(&error),
+        Ok(()) => true,
+    }
+}
+
 fn overflow(groups: &[Group]) -> Vec<Choice<'_>> {
     let mut rows = Vec::new();
     for group in groups {
@@ -54,6 +82,38 @@ impl Bar {
         if !self.jobs.submit(move || Reply::Command(action())) {
             self.command_error(win)
         }
+    }
+
+    pub(super) fn grant(&mut self, win: &Window, id: u16, wish: Wish) {
+        if wish == Wish::Next
+            && let Some(group) = self.group(id)
+        {
+            let front = group.windows.iter().any(|t| t.active);
+            let next = if front {
+                group.windows.last()
+            } else {
+                group.windows.first()
+            };
+            if !next.is_some_and(|t| t.target.activate(false)) {
+                self.tick(win, true);
+            }
+            return;
+        }
+        // The second half of a double click would start one more.
+        let interval = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+        if !self.first_launch(id, Instant::now(), interval) {
+            return new_win::native::keys::allow_front();
+        }
+        if wish != Wish::Elevated {
+            return self.new_window(win, id);
+        }
+        let Some(group) = self.buttons.get(usize::from(id - FIRST)) else {
+            return;
+        };
+        let (app, owner) = (group.app.clone(), win.handle.0 as usize);
+        self.start_job(win, move || {
+            shell::opener(&app).is_some_and(|(file, _)| elevated(owner, &file))
+        });
     }
 
     pub(super) fn new_window(&mut self, win: &Window, id: u16) {
@@ -130,7 +190,7 @@ impl Bar {
 
     pub(super) fn perform(&mut self, win: &Window, id: u16) -> Result<()> {
         match id {
-            START => keys::toggle_start(win, false),
+            START => keys::toggle_start(win),
             CPU => launch(win, "--performance", Some("cpu".as_ref())),
             GPU => launch(win, "--performance", Some("gpu".as_ref())),
             MORE => self.more(win, id)?,

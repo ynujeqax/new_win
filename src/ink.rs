@@ -8,7 +8,7 @@ pub mod icons;
 
 use crate::surface::Surface;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
     sync::Mutex,
@@ -19,8 +19,13 @@ use windows::{
         Foundation::*,
         Graphics::{
             Direct2D::{Common::*, *},
+            Direct3D::D3D_DRIVER_TYPE_WARP,
+            Direct3D11::*,
             DirectWrite::*,
-            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Dxgi::{
+                Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
+                IDXGISurface1,
+            },
             Gdi::*,
             Imaging::*,
         },
@@ -131,94 +136,191 @@ fn style(font: HFONT) -> Option<Style> {
     })
 }
 
-/// The picture in memory that Direct2D draws on. `way` has the same pixels for
-/// GDI, which takes them from a device context and back.
+/// A picture in memory for GDI and Direct2D.
 pub struct Stage {
-    target: ID2D1RenderTarget,
-    brush: ID2D1SolidColorBrush,
-    way: RefCell<Surface>,
+    /// Made when Direct2D draws there.
+    canvas: OnceCell<Canvas>,
+    way: Way,
     size: (i32, i32),
-    _section: Owned<HANDLE>,
 }
 
+struct Canvas {
+    target: ID2D1RenderTarget,
+    brush: ID2D1SolidColorBrush,
+}
+
+/// How GDI comes to the pixels of a stage.
+enum Way {
+    /// The same memory for both, with a device context that stays.
+    Kept(RefCell<Surface>, Owned<HANDLE>),
+    /// A device context for each copy.
+    Lent(IDXGISurface1),
+}
+
+const LOOK: D2D1_RENDER_TARGET_PROPERTIES = D2D1_RENDER_TARGET_PROPERTIES {
+    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    pixelFormat: D2D1_PIXEL_FORMAT {
+        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        alphaMode: D2D1_ALPHA_MODE_IGNORE,
+    },
+    dpiX: 96.0,
+    dpiY: 96.0,
+    usage: D2D1_RENDER_TARGET_USAGE_NONE,
+    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+};
+
 impl Stage {
-    fn new(factory: &ID2D1Factory, size: (i32, i32)) -> Result<Self> {
+    /// For a whole page. Direct2D shares the work on it between many threads.
+    fn new(size: (i32, i32)) -> Result<Self> {
         let (w, h) = size;
+        let bytes = (w * h * 4) as u32;
+        let none = INVALID_HANDLE_VALUE;
         unsafe {
-            let bytes = (w * h * 4) as u32;
-            let none = INVALID_HANDLE_VALUE;
             let section = CreateFileMappingW(none, None, PAGE_READWRITE, 0, bytes, None)?;
             let section = Owned::new(section);
-            let way = Surface::over(w, h, Some(*section));
-            let way = way.ok_or_else(|| Error::from(E_OUTOFMEMORY))?;
-            let bitmap = WICCreateBitmapFromSectionEx(
-                w as u32,
-                h as u32,
-                &GUID_WICPixelFormat32bppBGR,
-                *section,
-                w as u32 * 4,
-                0,
-                WICSectionAccessLevelReadWrite,
-            )?;
-            let target = factory.CreateWicBitmapRenderTarget(
-                &bitmap,
-                &D2D1_RENDER_TARGET_PROPERTIES {
-                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_IGNORE,
-                    },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    ..Default::default()
-                },
-            )?;
-            target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let brush = target.CreateSolidColorBrush(&color(COLORREF(0)), None)?;
+            let pixels = Surface::over(w, h, Some(*section));
+            let pixels = pixels.ok_or_else(|| Error::from(E_OUTOFMEMORY))?;
             Ok(Self {
-                target,
-                brush,
-                way: RefCell::new(way),
+                canvas: OnceCell::new(),
+                way: Way::Kept(RefCell::new(pixels), section),
                 size,
-                _section: section,
             })
         }
     }
 
+    fn canvas(&self, factory: &ID2D1Factory) -> Result<&Canvas> {
+        if let Some(canvas) = self.canvas.get() {
+            return Ok(canvas);
+        }
+        let (w, h) = (self.size.0 as u32, self.size.1 as u32);
+        let target = match &self.way {
+            Way::Kept(_, section) => unsafe {
+                let (format, access) =
+                    (&GUID_WICPixelFormat32bppBGR, WICSectionAccessLevelReadWrite);
+                let bitmap =
+                    WICCreateBitmapFromSectionEx(w, h, format, **section, w * 4, 0, access)?;
+                factory.CreateWicBitmapRenderTarget(&bitmap, &LOOK)?
+            },
+            Way::Lent(surface) => {
+                let look = D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    ..LOOK
+                };
+                unsafe { factory.CreateDxgiSurfaceRenderTarget(surface, &look)? }
+            }
+        };
+        let brush = unsafe {
+            target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            target.CreateSolidColorBrush(&color(COLORREF(0)), None)?
+        };
+        Ok(self.canvas.get_or_init(|| Canvas { target, brush }))
+    }
+
+    /// For one button or row. To wake other threads for it takes more than the
+    /// drawing, so `device` does without them.
+    fn small(device: &ID3D11Device, size: (i32, i32)) -> Result<Self> {
+        let texture = D3D11_TEXTURE2D_DESC {
+            Width: size.0 as u32,
+            Height: size.1 as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32,
+        };
+        let mut made = None;
+        unsafe { device.CreateTexture2D(&texture, None, Some(&mut made))? };
+        let surface = made.ok_or_else(|| Error::from(E_FAIL))?;
+        Ok(Self {
+            canvas: OnceCell::new(),
+            way: Way::Lent(surface.cast()?),
+            size,
+        })
+    }
+
+    /// Only the stage of a page has one that stays.
     pub fn dc(&self) -> HDC {
-        self.way.borrow().destination()
+        match &self.way {
+            Way::Kept(pixels, _) => pixels.borrow().destination(),
+            Way::Lent(_) => HDC::default(),
+        }
     }
 
     pub fn fits(&self, (w, h): (i32, i32)) -> bool {
-        self.way.borrow().fits(w, h)
+        w > 0 && h > 0 && w <= self.size.0 && h <= self.size.1
     }
 
-    /// Takes over what the device context already shows there.
-    fn begin(&self, shared: Shared) -> Result<()> {
-        let (r, way) = (shared.area, self.dc());
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
+    /// GDI on the pixels, while Direct2D rests.
+    fn copy(&self, work: impl FnOnce(HDC) -> Result<()>) -> Result<()> {
+        let surface = match &self.way {
+            Way::Kept(..) => return work(self.dc()),
+            Way::Lent(surface) => surface,
+        };
         unsafe {
-            if shared.own.is_none() {
-                BitBlt(way, 0, 0, w, h, Some(shared.dc), r.left, r.top, SRCCOPY)?;
+            let done = work(surface.GetDC(false)?);
+            let _ = GdiFlush();
+            surface.ReleaseDC(None)?;
+            done
+        }
+    }
+
+    /// Takes over what the device context already shows there, or nothing.
+    fn begin(&self, canvas: &Canvas, dc: HDC, place: Option<(RECT, i32)>) -> Result<()> {
+        unsafe {
+            if let Some((r, down)) = place {
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                self.copy(|way| BitBlt(way, 0, down, w, h, Some(dc), r.left, r.top, SRCCOPY))?;
             }
             let _ = GdiFlush();
-            self.target.BeginDraw();
+            canvas.target.BeginDraw();
         }
         Ok(())
     }
 
-    fn end(&self, shared: Shared) -> Result<()> {
-        let (r, way) = (shared.area, self.dc());
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        unsafe {
-            self.target.EndDraw(None, None)?;
-            if shared.own.is_none() {
-                BitBlt(shared.dc, r.left, r.top, w, h, Some(way), 0, 0, SRCCOPY)?;
-            }
+    /// Puts parts of the picture on the device context. Each one is as wide as
+    /// its place there and stands so far down in the picture.
+    fn end(&self, dc: HDC, parts: &[(RECT, i32)]) -> Result<()> {
+        if let Some(canvas) = self.canvas.get() {
+            unsafe { canvas.target.EndDraw(None, None)? };
         }
-        Ok(())
+        if parts.is_empty() {
+            return Ok(());
+        }
+        self.copy(|way| {
+            parts.iter().try_for_each(|&(r, down)| unsafe {
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                BitBlt(dc, r.left, r.top, w, h, Some(way), 0, down, SRCCOPY)
+            })
+        })
     }
+}
+
+/// Direct3D in software that works only on the thread that calls it.
+fn device() -> Result<ID3D11Device> {
+    let mut made = None;
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_WARP,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT
+                | D3D11_CREATE_DEVICE_SINGLETHREADED
+                | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut made),
+            None,
+            None,
+        )?;
+    }
+    made.ok_or_else(|| E_FAIL.into())
 }
 
 /// A drawing on a device context.
@@ -229,7 +331,24 @@ struct Shared {
     /// The device context of a stage needs no copies, see `onto`. Where its
     /// pixels begin and what may change.
     own: Option<((i32, i32), RECT)>,
+    /// How far down in the picture its pixels begin.
+    down: i32,
+    /// A row that `gather` holds back.
+    row: bool,
 }
+
+/// Rows that lie one below the other in the picture until it is full.
+struct Strip {
+    dc: HDC,
+    parts: Vec<(RECT, i32)>,
+    /// The current row has no place in it yet.
+    fresh: bool,
+    /// GDI may have drawn on the current row since.
+    seen: bool,
+}
+
+/// How high the picture is at least that takes several rows.
+const STRIP: i32 = 256;
 
 /// None for a device context with a more complicated shape.
 fn reach(dc: HDC) -> Option<((i32, i32), RECT)> {
@@ -243,20 +362,23 @@ fn reach(dc: HDC) -> Option<((i32, i32), RECT)> {
 
 /// A picture for a whole page. None without memory for it.
 pub fn stage((w, h): (i32, i32)) -> Option<Rc<Stage>> {
-    with(|e| Stage::new(&e.factory, (roomy(w), roomy(h))).map(Rc::new))
+    Stage::new((roomy(w), roomy(h))).ok().map(Rc::new)
 }
 
 /// Everything that `draw` puts on the device context of the stage is drawn there
-/// at once, without the way over another picture.
+/// at once, without the way over another picture. A part of a page can have a
+/// stage of its own.
 pub fn onto(stage: &Rc<Stage>, draw: impl FnOnce()) {
-    with(|e| {
-        e.page = Some(stage.clone());
-        Ok(())
+    let before = with(|e| {
+        let done = e.finish();
+        let before = e.page.replace(stage.clone());
+        done.map(|()| before)
     });
     draw();
     with(|e| {
-        e.page = None;
-        e.finish()
+        let done = e.finish();
+        e.page = before.flatten();
+        done
     });
 }
 
@@ -280,7 +402,10 @@ pub fn rows(dc: HDC, r: RECT, mut work: impl FnMut(&mut [u32], i32)) -> bool {
             return Ok(false);
         }
         e.pause()?;
-        page.way.borrow_mut().rows((right, bottom), |row, y| {
+        let Way::Kept(pixels, _) = &page.way else {
+            return Ok(false);
+        };
+        pixels.borrow_mut().rows((right, bottom), |row, y| {
             if y >= top {
                 work(&mut row[left as usize..], y - top);
             }
@@ -289,15 +414,45 @@ pub fn rows(dc: HDC, r: RECT, mut work: impl FnMut(&mut [u32], i32)) -> bool {
     }) == Some(true)
 }
 
+/// A picture of so many pixels stays between two drawings. To make it again
+/// takes longer than to draw a small panel, and it is at most one megabyte.
+const STAYS: i32 = 512 * 512;
+
+/// A look now and then at what is worth its memory. False when nothing was drawn
+/// since the last one.
+pub fn rest() -> bool {
+    ENGINE.with_borrow_mut(|slot| {
+        let Some(Some(engine)) = slot
+            .as_mut()
+            .filter(|e| e.as_ref().is_some_and(|e| e.open.is_none()))
+        else {
+            return false;
+        };
+        let need = std::mem::take(&mut engine.need);
+        let spare = |stage: &Rc<Stage>| {
+            stage.size.0 * stage.size.1 > STAYS && crate::surface::whole::spare(stage.size, need)
+        };
+        engine.stage = engine.stage.take().filter(|stage| !spare(stage));
+        if need == (0, 0) {
+            engine.older.clear();
+        }
+        need != (0, 0)
+    })
+}
+
 /// Lists and pages come in similar sizes. Do not grow at every step.
-fn roomy(n: i32) -> i32 {
+pub fn roomy(n: i32) -> i32 {
     (n + 127) & !127
 }
 
 struct Engine {
     factory: ID2D1Factory,
+    /// See `Stage::small`. Without it all drawings are like those of a page.
+    device: Option<ID3D11Device>,
     /// As large as the largest drawing so far.
     stage: Option<Rc<Stage>>,
+    /// The largest size since the last `rest`.
+    need: (i32, i32),
     /// The one that `onto` draws on.
     page: Option<Rc<Stage>>,
     round: ID2D1StrokeStyle,
@@ -317,6 +472,8 @@ struct Engine {
     inner: Cell<Option<RECT>>,
     /// Where the coordinates of that part begin.
     shift: Cell<(i32, i32)>,
+    /// The rows of a table, see `gather`.
+    strip: Option<Strip>,
     /// Shapes of the shared drawing wait for its end.
     open: Option<Rc<Stage>>,
 }
@@ -417,6 +574,66 @@ pub fn together<T>(dc: HDC, area: RECT, draw: impl FnOnce() -> T) -> T {
     draw()
 }
 
+/// The rows that `row` draws on this device context from now on reach it a few at
+/// a time, at the latest with the next `settle`. To finish a drawing takes as
+/// long as to draw a row. Nothing else may read the device context until then.
+pub fn gather(dc: HDC) {
+    with(|e| {
+        if e.shared.get().is_some_and(|shared| shared.dc == dc) {
+            return Ok(());
+        }
+        let done = e.finish();
+        e.strip = Some(Strip {
+            dc,
+            parts: Vec::new(),
+            fresh: true,
+            seen: false,
+        });
+        done
+    });
+}
+
+/// Like `together`, for a drawing that begins with a ground for all of `area`.
+pub fn row<T>(dc: HDC, area: RECT, draw: impl FnOnce() -> T) -> T {
+    let gathered = with(|e| {
+        let ours = e.strip.as_ref().is_some_and(|strip| strip.dc == dc);
+        match e.shared.get() {
+            _ if !ours => return Ok(false),
+            Some(shared) if shared.dc == dc => return Ok(false),
+            Some(_) => e.finish()?,
+            None => {}
+        }
+        let Some(strip) = &mut e.strip else {
+            return Ok(false);
+        };
+        (strip.fresh, strip.seen) = (true, false);
+        e.shared.set(Some(Shared {
+            dc,
+            area,
+            own: None,
+            down: 0,
+            row: true,
+        }));
+        Ok(true)
+    });
+    if gathered != Some(true) || empty(&area) {
+        return together(dc, area, draw);
+    }
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            // The shapes stay in the picture.
+            with(|e| {
+                e.shared.set(None);
+                e.inner.set(None);
+                Ok(())
+            });
+        }
+    }
+    let _end = End;
+    draw()
+}
+
 /// Draws a part of a shared drawing with coordinates that begin at the corner of
 /// `r`, and nothing leaves `r`. False without a shared drawing: GDI alone does
 /// not know where to cut.
@@ -459,9 +676,27 @@ fn moved(r: RECT, (x, y): (i32, i32)) -> RECT {
 
 /// Puts the shapes drawn so far on the device context, before GDI goes on there.
 pub fn settle(dc: HDC) {
-    with(|e| match e.shared.get() {
-        Some(shared) if shared.dc == dc => e.pause(),
-        _ => Ok(()),
+    with(|e| {
+        let shared = e.shared.get().is_some_and(|shared| shared.dc == dc);
+        let rows = e.strip.as_ref().is_some_and(|strip| strip.dc == dc);
+        let done = if shared || rows { e.pause() } else { Ok(()) };
+        if let Some(strip) = e.strip.as_mut().filter(|_| rows) {
+            // Also when the row has no shapes yet.
+            (strip.fresh, strip.seen) = (true, true);
+        }
+        done
+    });
+}
+
+/// The end of what `gather` began.
+pub fn scatter(dc: HDC) {
+    with(|e| {
+        if e.strip.as_ref().is_none_or(|strip| strip.dc != dc) {
+            return Ok(());
+        }
+        let done = e.pause();
+        e.strip = None;
+        done
     });
 }
 
@@ -516,18 +751,22 @@ impl Engine {
             let loader = write.CreateInMemoryFontFileLoader()?;
             write.RegisterFontFileLoader(&loader)?;
             let bytes = crate::theme::INTER;
+            // Without an owner of the bytes DirectWrite would copy them. They stay
+            // for as long as the program, so any object will do.
             let file = loader.CreateInMemoryFontFileReference(
                 &write,
                 bytes.as_ptr().cast(),
                 bytes.len() as u32,
-                None,
+                &factory,
             )?;
             let builder: IDWriteFontSetBuilder1 = write.CreateFontSetBuilder()?;
             builder.AddFontFile(&file)?;
             let inter = write.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?;
             Ok(Self {
                 factory,
+                device: device().ok(),
                 stage: None,
+                need: (0, 0),
                 page: None,
                 round,
                 write,
@@ -540,6 +779,7 @@ impl Engine {
                 shared: Cell::new(None),
                 inner: Cell::new(None),
                 shift: Cell::new((0, 0)),
+                strip: None,
                 open: None,
             })
         }
@@ -585,7 +825,13 @@ impl Engine {
         self.finish()?;
         let own = self.page.as_ref().filter(|page| page.dc() == dc);
         let own = own.and_then(|_| reach(dc));
-        self.shared.set(Some(Shared { dc, area, own }));
+        self.shared.set(Some(Shared {
+            dc,
+            area,
+            own,
+            down: 0,
+            row: false,
+        }));
         Ok(())
     }
 
@@ -598,35 +844,80 @@ impl Engine {
     }
 
     fn pause(&mut self) -> Result<()> {
-        match (self.open.take(), self.shared.get()) {
-            (Some(stage), Some(shared)) => stage.end(self.placed(shared)),
-            _ => Ok(()),
+        let Some(stage) = self.open.take() else {
+            return Ok(());
+        };
+        if let Some(strip) = self.strip.as_mut().filter(|strip| !strip.parts.is_empty()) {
+            (strip.fresh, strip.seen) = (true, true);
+            return stage.end(strip.dc, &std::mem::take(&mut strip.parts));
+        }
+        match self.shared.get() {
+            Some(shared) if shared.own.is_some() => stage.end(shared.dc, &[]),
+            Some(shared) => stage.end(shared.dc, &[(self.placed(shared.area), 0)]),
+            None => stage.end(HDC::default(), &[]),
         }
     }
 
-    /// GDI adds the shift itself.
-    fn placed(&self, shared: Shared) -> Shared {
-        let (x, y) = self.shift.get();
-        Shared {
-            area: moved(shared.area, (-x, -y)),
-            ..shared
+    /// Finds a place for the current row below the others.
+    fn line_up(&mut self, shared: Shared) -> Result<Shared> {
+        let r = shared.area;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let end = |strip: &Strip| {
+            let last = strip.parts.last();
+            last.map_or(0, |(r, down)| down + r.bottom - r.top)
+        };
+        let down = self.strip.as_ref().map_or(0, end);
+        let fits = |stage: &Rc<Stage>| stage.fits((w, down + h));
+        let down = if self.open.as_ref().is_some_and(fits) {
+            down
+        } else {
+            let seen = self.strip.as_ref().is_some_and(|strip| strip.seen);
+            self.pause()?;
+            if let Some(strip) = &mut self.strip {
+                strip.seen = seen;
+            }
+            0
+        };
+        if let Some(strip) = &mut self.strip {
+            strip.parts.push((r, down));
+            strip.fresh = false;
         }
+        let shared = Shared { down, ..shared };
+        self.shared.set(Some(shared));
+        Ok(shared)
+    }
+
+    /// GDI adds the shift itself.
+    fn placed(&self, area: RECT) -> RECT {
+        let (x, y) = self.shift.get();
+        moved(area, (-x, -y))
     }
 
     fn begin(&mut self, shared: Shared) -> Result<Rc<Stage>> {
         let r = shared.area;
-        let size = (r.right - r.left, r.bottom - r.top);
+        let high = if shared.row { STRIP } else { 0 };
+        let size = (r.right - r.left, high.max(r.bottom - r.top));
         let own = self.page.clone().filter(|_| shared.own.is_some());
+        if own.is_none() {
+            self.need = (self.need.0.max(size.0), self.need.1.max(size.1));
+        }
         let stage = match own.or(self.stage.clone().filter(|stage| stage.fits(size))) {
             Some(stage) => stage,
             None => {
                 let (w, h) = self.stage.take().map_or((0, 0), |stage| stage.size);
                 let size = (roomy(size.0.max(w)), roomy(size.1.max(h)));
-                let stage = Rc::new(Stage::new(&self.factory, size)?);
+                let small = self.device.as_ref();
+                let small = small.and_then(|d| Stage::small(d, size).ok());
+                let stage = small.map_or_else(|| Stage::new(size), Ok);
+                let stage = Rc::new(stage?);
                 self.stage.insert(stage).clone()
             }
         };
-        stage.begin(self.placed(shared))?;
+        // A new row covers all that was there.
+        let seen = || self.strip.as_ref().is_some_and(|strip| strip.seen);
+        let known = shared.own.is_none() && (!shared.row || seen());
+        let place = known.then(|| (self.placed(r), shared.down));
+        stage.begin(stage.canvas(&self.factory)?, shared.dc, place)?;
         Ok(stage)
     }
 
@@ -653,9 +944,12 @@ impl Engine {
         bounds: RECT,
         draw: impl FnOnce(&ID2D1RenderTarget, &ID2D1SolidColorBrush) -> Result<()>,
     ) -> Result<()> {
-        let Some(shared) = self.shared.get() else {
+        let Some(mut shared) = self.shared.get() else {
             return Err(E_FAIL.into());
         };
+        if shared.row && self.strip.as_ref().is_some_and(|strip| strip.fresh) {
+            shared = self.line_up(shared)?;
+        }
         let stage = match self.open.clone() {
             Some(stage) => stage,
             None => self.begin(shared)?,
@@ -663,7 +957,8 @@ impl Engine {
         self.open = Some(stage.clone());
         let bounds = moved(bounds, self.shift.get());
         let whole = shared.area;
-        let (origin, reach) = shared.own.unwrap_or(((whole.left, whole.top), whole));
+        let corner = (whole.left, whole.top - shared.down);
+        let (origin, reach) = shared.own.unwrap_or((corner, whole));
         // The picture is larger than the part that is taken from it.
         let mut shown = bounds;
         for limit in [Some(whole), Some(reach), self.inner.get()]
@@ -681,13 +976,13 @@ impl Engine {
             return Ok(());
         }
         unsafe {
-            let target = &stage.target;
+            let Canvas { target, brush } = stage.canvas(&self.factory)?;
             target.SetTransform(&Matrix3x2::identity());
             let clip = area(shown, origin);
             target.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
             let (x, y) = (bounds.left - origin.0, bounds.top - origin.1);
             place(target, 1.0, x as f32, y as f32);
-            let drawn = draw(target, &stage.brush);
+            let drawn = draw(target, brush);
             target.PopAxisAlignedClip();
             drawn
         }
@@ -947,6 +1242,36 @@ pub fn framed(dc: HDC, r: RECT, diameter: i32, fill: COLORREF, border: COLORREF)
             let _ = RestoreDC(dc, saved);
         }
     }
+}
+
+thread_local! {
+    static PIXEL: RefCell<Option<Surface>> = const { RefCell::new(None) };
+}
+
+/// A plain rectangle that what lies below it shines through. Direct2D would copy
+/// the ground out and back for every thin line that stands alone.
+pub fn veil(dc: HDC, r: RECT, value: COLORREF) {
+    if empty(&r) {
+        return;
+    }
+    PIXEL.with_borrow_mut(|pixel| {
+        if pixel.is_none() {
+            *pixel = Surface::new(1, 1);
+        }
+        let Some(pixel) = pixel else { return };
+        let [_, b, g, red] = value.0.to_be_bytes();
+        pixel.pixels_mut()[0] = u32::from_be_bytes([255, red, g, b]);
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            SourceConstantAlpha: 255 - (value.0 >> 24) as u8,
+            ..Default::default()
+        };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        unsafe {
+            let from = pixel.destination();
+            let _ = AlphaBlend(dc, r.left, r.top, w, h, from, 0, 0, 1, 1, blend);
+        }
+    });
 }
 
 /// An unfilled ring that keeps the artwork below it visible.
@@ -1617,6 +1942,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_large_picture_goes_while_nothing_is_drawn() {
+        let draw = |w, h| {
+            let image = Surface::new(w, h).unwrap();
+            let whole = RECT {
+                right: w,
+                bottom: h,
+                ..Default::default()
+            };
+            rounded(image.destination(), whole, 8, rgb(0xffffff));
+        };
+        let size = || with(|e| Ok(e.stage.as_ref().map(|stage| stage.size))).unwrap();
+        draw(300, 200);
+        let small = size();
+        assert!(small.is_some_and(|(w, h)| w * h <= STAYS));
+        assert!(rest() && !rest() && !rest());
+        assert_eq!(size(), small);
+        draw(2000, 200);
+        let large = size();
+        assert!(large.is_some_and(|(w, _)| w >= 2000));
+        assert!(rest());
+        assert_eq!(size(), large, "it was needed a moment ago");
+        assert!(!rest());
+        assert_eq!(size(), None);
+    }
+
+    #[test]
     fn the_letter_of_a_user_stays_readable_on_every_accent() {
         let mut theme = Theme::new(96);
         if theme.contrast {
@@ -1884,6 +2235,86 @@ mod tests {
         assert!(same(&shared));
         assert!(same(&moved));
         assert!(with(|e| Ok(e.shared.get().is_none())).unwrap());
+    }
+
+    #[test]
+    fn rows_that_share_a_picture_look_like_single_ones() {
+        let theme = Theme::new(96);
+        let (one, other) = (Surface::new(300, 900).unwrap(), Surface::new(9, 9).unwrap());
+        let draw = |dc, r: RECT, n: i32| {
+            row(dc, r, || {
+                let gdi = || {
+                    settle(dc);
+                    let part = RECT {
+                        left: r.left + 40,
+                        right: r.left + 50,
+                        ..r
+                    };
+                    unsafe {
+                        SetDCBrushColor(dc, COLORREF(0xff));
+                        FillRect(dc, &part, HBRUSH(GetStockObject(DC_BRUSH).0));
+                    }
+                };
+                // GDI can begin a row or go on in the middle of it.
+                if n == 13 {
+                    gdi();
+                } else {
+                    rounded(dc, r, 0, COLORREF(0x15_1515));
+                }
+                framed(dc, r, 14, theme.selected, theme.accent);
+                if n == 5 {
+                    gdi();
+                }
+                if n == 9 {
+                    let whole = RECT {
+                        right: 9,
+                        bottom: 9,
+                        ..Default::default()
+                    };
+                    rounded(other.destination(), whole, 4, theme.accent);
+                }
+                let align = DT_LEFT | DT_VCENTER;
+                text(dc, r, &format!("Row {n}"), theme.body, theme.text, align);
+            });
+        };
+        let whole = RECT {
+            right: 300,
+            bottom: 900,
+            ..Default::default()
+        };
+        let dc = one.destination();
+        let rows = || {
+            // The rows need not follow each other, nor be alike.
+            for n in 0..24 {
+                let top = n * 36 + n % 3;
+                let r = RECT {
+                    left: n % 2 * 7,
+                    top,
+                    right: 300 - n % 5,
+                    bottom: top + 30 + n % 4,
+                };
+                draw(dc, r, n);
+            }
+        };
+        let all = |way: &dyn Fn()| {
+            fill_all(dc, 300, 900, 0x33_6699);
+            way();
+            assert!(with(|e| Ok(e.strip.is_none() && e.open.is_none())).unwrap());
+            one.pixels()
+                .0
+                .iter()
+                .map(|p| p & 0xffffff)
+                .collect::<Vec<_>>()
+        };
+        let gathered = || {
+            gather(dc);
+            rows();
+            scatter(dc);
+        };
+        let expected = all(&rows);
+        assert!(all(&gathered) == expected);
+        // Inside of a shared drawing they are a part of it.
+        assert!(all(&|| together(dc, whole, gathered)) == expected);
     }
 
     #[test]

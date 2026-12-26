@@ -482,7 +482,7 @@ impl Files {
             Err(error) if saving => win.error(&format!(
                 "{}\n\n{}",
                 win.tr("Could not save the choice", "Не вдалося зберегти вибір"),
-                crate::message::reason(&error)
+                win.why(&error)
             )),
             // An unreadable choice leaves the careful one.
             Err(_) => {}

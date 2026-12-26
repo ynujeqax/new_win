@@ -77,6 +77,7 @@ fn package(family: &str, states: &[(String, u32)]) -> Option<Vec<Entry>> {
             command: command.trim_end().into(),
             program: Some(program).filter(|p| p.is_file()),
             enabled: enabled(*state),
+            more: false,
         })
     };
     Some(

@@ -197,7 +197,27 @@ impl Selection {
         }
     }
 
-    pub(super) fn restore(&self, hwnd: HWND, count: usize, multiple: bool, reveal: bool) {
+    /// The same rows in a list that is read again every second. Only what is
+    /// different changes, so a screen reader stays silent about the rest.
+    pub(super) fn follow(&self, hwnd: HWND, count: usize) {
+        allow_several(hwnd, true);
+        let old = Self::read(hwnd).rows;
+        let wanted = |row: &usize| self.rows.binary_search(row).is_ok();
+        for &row in old.iter().filter(|row| **row >= count || !wanted(row)) {
+            state(hwnd, row, LVIS_SELECTED, false);
+        }
+        // With the same count Windows would still draw the last row again.
+        if send(hwnd, LVM_GETITEMCOUNT, 0, 0) as usize != count {
+            send(hwnd, LVM_SETITEMCOUNT, count, LVSICF_NOSCROLL as isize);
+        }
+        for &row in self.rows.iter().filter(|row| **row < count) {
+            if old.binary_search(&row).is_err() {
+                state(hwnd, row, LVIS_SELECTED, true);
+            }
+        }
+    }
+
+    pub(super) fn restore(&self, hwnd: HWND, count: usize, multiple: bool) {
         // Pane controls are reused for folders, collection pages and search.
         // Drop old selections before changing style or shrinking the list.
         let old_count = send(hwnd, LVM_GETSELECTEDCOUNT, 0, 0);
@@ -211,12 +231,7 @@ impl Selection {
         if !same && old_count > 0 {
             state(hwnd, usize::MAX, LVIS_SELECTED, false);
         }
-        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
-        if (style & LVS_SINGLESEL == 0) != multiple {
-            unsafe {
-                SetWindowLongW(hwnd, GWL_STYLE, (style ^ LVS_SINGLESEL) as i32);
-            }
-        }
+        allow_several(hwnd, multiple);
         if same || self.rows.is_empty() || (!multiple && self.rows.len() > 1) {
             // With the same count Windows would still draw the last row again.
             let same = send(hwnd, LVM_GETITEMCOUNT, 0, 0) as usize == count;
@@ -226,6 +241,10 @@ impl Selection {
         } else {
             self.restore_rows(hwnd, count, multiple);
         }
+    }
+
+    /// The row with the focus and the one where Shift begins.
+    pub(super) fn lead(&self, hwnd: HWND, count: usize, reveal: bool) {
         let focus = self.focus.filter(|&n| n < count);
         let old_focus = next(hwnd, usize::MAX, LVNI_FOCUSED);
         if focus != old_focus {
@@ -293,6 +312,15 @@ impl Selection {
     }
 }
 
+fn allow_several(hwnd: HWND, several: bool) {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    if (style & LVS_SINGLESEL == 0) != several {
+        unsafe {
+            SetWindowLongW(hwnd, GWL_STYLE, (style ^ LVS_SINGLESEL) as i32);
+        }
+    }
+}
+
 // Preselecting p rows with k hits saves k individual selections but costs
 // p-k deselections. The best boundary always follows a selected row.
 fn dense_prefix(rows: &[usize]) -> usize {
@@ -355,7 +383,7 @@ mod tests {
                 Ok(())
             }
         }
-        let mut win = Window::isolated(Surface::Files)?;
+        let win = Window::isolated(Surface::Files)?;
         win.resize_hidden(900, 640)?;
         win.list(LIST, &[("Name", "Назва")], &[])?;
         win.place(LIST, 12, 110, 650, 405);
@@ -379,7 +407,7 @@ mod tests {
     #[test]
     fn virtual_ranges_and_gaps_round_trip_without_changing_the_next_list()
     -> windows::core::Result<()> {
-        let mut win = Window::isolated(Surface::Files)?;
+        let win = Window::isolated(Surface::Files)?;
         win.list(123, &[("Name", "Назва")], &[])?;
         let hwnd = win.child(123);
         let data: Rc<dyn Rows> = Rc::new(Virtual(9));
@@ -413,7 +441,7 @@ mod tests {
     #[test]
     fn scattered_batches_yield_to_other_panes_and_never_transfer_to_a_new_list()
     -> windows::core::Result<()> {
-        let mut win = Window::isolated(Surface::Files)?;
+        let win = Window::isolated(Surface::Files)?;
         let data: Rc<dyn Rows> = Rc::new(Virtual(20_000));
         let sel = Selection {
             rows: (0..20_000).step_by(2).collect(),
@@ -457,7 +485,7 @@ mod tests {
 
     #[test]
     fn large_select_all_can_keep_a_gap_and_both_anchors() -> windows::core::Result<()> {
-        let mut win = Window::isolated(Surface::Files)?;
+        let win = Window::isolated(Surface::Files)?;
         win.list(123, &[("Name", "Назва")], &[])?;
         let hwnd = win.child(123);
         let data: Rc<dyn Rows> = Rc::new(Virtual(100_000));

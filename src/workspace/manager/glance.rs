@@ -95,6 +95,11 @@ pub(super) fn create(win: &mut Window) -> Result<()> {
     win.lettering(GLANCE_TITLE, Text::Section);
     win.canvas(GLANCE_COUNT)?;
     win.enable(GLANCE_COUNT, false);
+    win.later(GLANCE, table);
+    win.button(GLANCE_ALL, "")
+}
+
+fn table(win: &Window) -> Result<()> {
     win.list(
         GLANCE,
         &[
@@ -124,7 +129,7 @@ pub(super) fn create(win: &mut Window) -> Result<()> {
         cards: false,
     };
     controls::grid(list, GLANCE, grid);
-    win.button(GLANCE_ALL, "")
+    Ok(())
 }
 
 /// What has room under `rows` processes of a table that would go from `top` to

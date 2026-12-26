@@ -43,6 +43,14 @@ impl Files {
             self.copy_shown(win, copy);
             return Some(true);
         }
+        if key == VK_DELETE && mods.plain() && !edit {
+            self.recycle_shown(win);
+            return Some(true);
+        }
+        if key == VK_Z && mods.ctrl && !mods.shift && !edit {
+            self.bring_back(win);
+            return Some(true);
+        }
         if key == VK_RETURN && mods.plain() && matches!(id, PICTURE | PREVIEW) {
             self.picture_button(win, PIC_OPEN);
             return Some(true);
@@ -118,6 +126,10 @@ impl Files {
             PIC_COPY | PIC_ROUTE | PIC_GRAB | PIC_COLOR..PIC_COLOR_END
         ) {
             self.copy_shown(win, id);
+            return;
+        }
+        if id == PIC_BIN {
+            self.recycle_shown(win);
             return;
         }
         if matches!(id, PIC_BEFORE | PIC_AFTER) {
@@ -298,7 +310,11 @@ impl Files {
             return false;
         }
         match message {
-            WM_LBUTTONDBLCLK if video => self.player_button(win, PIC_FULL),
+            // The first click has played or paused it, and that is taken back.
+            WM_LBUTTONDBLCLK if video => {
+                self.toggle_playing(win);
+                self.player_button(win, PIC_FULL);
+            }
             WM_LBUTTONDBLCLK if on_image => self.picture_button(win, PICTURE),
             WM_LBUTTONDOWN => {
                 win.focus(PICTURE);

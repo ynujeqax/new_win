@@ -1,5 +1,6 @@
 use super::amount;
 use new_win::native::{
+    connections::Ports,
     engines::Load,
     processes::{Process, System},
 };
@@ -21,6 +22,18 @@ pub struct Sample {
 pub enum Key {
     Group(PathBuf),
     Process(u32, u64),
+}
+
+/// Where a process stands in the tree of the page Details.
+#[derive(Clone, Debug, Default)]
+pub struct Place {
+    /// The process that started it.
+    pub parent: Option<(u32, u64)>,
+    pub depth: usize,
+    /// Whether those that it started are shown. None if there are none.
+    pub below: Option<bool>,
+    /// A search shows it only because of one below it.
+    pub way: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +67,7 @@ pub struct Row {
     pub group: Option<(usize, bool)>,
     /// A member of the open group above.
     pub child: bool,
+    pub place: Place,
 }
 
 impl Row {
@@ -77,7 +91,34 @@ impl Row {
             single_of: None,
             group: None,
             child: false,
+            place: Place::default(),
         }
+    }
+}
+
+/// What a search looks at beside the names. It is read when somebody searches and
+/// forgotten afterwards, as a command can hold private words.
+#[derive(Default)]
+pub struct Clues {
+    /// In small letters.
+    pub commands: HashMap<(u32, u64), String>,
+    /// None until a query names one.
+    pub ports: Option<Ports>,
+}
+
+impl Clues {
+    /// Whether a word of a query is in the command of a process or is its port.
+    /// `443` is a port that it has itself, `:443` also one that it talks to.
+    pub fn found(&self, word: &str, query: &str, (pid, started): (u32, Option<u64>)) -> bool {
+        // Commands are full of numbers. One alone is a PID or a port.
+        let command = started.filter(|_| query_pid(query).is_none());
+        let command = command.and_then(|started| self.commands.get(&(pid, started)));
+        let open = || {
+            let (port, any) = query_port(word)?;
+            let mut open = self.ports.as_ref()?.get(&pid)?.iter();
+            Some(open.any(|&(own, to)| own == port || any && to == Some(port)))
+        };
+        command.is_some_and(|c| c.contains(word)) || open().unwrap_or(false)
     }
 }
 
@@ -103,6 +144,7 @@ pub struct Model {
     pub signs: HashMap<u32, PathBuf>,
     /// Publishers as the files claim them, only for the search.
     pub companies: HashMap<PathBuf, String>,
+    pub clues: Clues,
     pub sort: usize,
     pub descending: bool,
     /// The next rebuild keeps the lines where they are.
@@ -165,6 +207,7 @@ impl Default for Model {
             parts: HashMap::new(),
             signs: HashMap::new(),
             companies: HashMap::new(),
+            clues: Clues::default(),
             sort: 2,
             descending: true,
             steady: false,
@@ -198,6 +241,14 @@ pub fn percent(v: Option<u32>, uk: bool) -> String {
     amount(uk, text)
 }
 
+/// The order of two names in small letters. A list compares its names thousands
+/// of times a second, so no copies are made, and mostly few letters are read.
+pub fn by_letters(a: &str, b: &str) -> Ordering {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
+}
+
 fn compare<T: Ord>(a: Option<T>, b: Option<T>, desc: bool) -> Ordering {
     match (a, b) {
         (Some(a), Some(b)) => {
@@ -213,12 +264,19 @@ fn compare<T: Ord>(a: Option<T>, b: Option<T>, desc: bool) -> Ordering {
     }
 }
 
-fn query_pid(query: &str) -> Option<u32> {
+pub fn query_pid(query: &str) -> Option<u32> {
     let query = query.trim();
     if !query.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     query.parse().ok().filter(|&pid| pid != 0)
+}
+
+/// The port that a word means, and whether it may be at the other end.
+pub fn query_port(word: &str) -> Option<(u16, bool)> {
+    let far = word.strip_prefix(':');
+    let port = query_pid(far.unwrap_or(word))?;
+    Some((port.try_into().ok()?, far.is_some()))
 }
 
 impl Model {
@@ -309,8 +367,24 @@ impl Model {
                 }
             }
         }
+        if !self.clues.commands.is_empty() {
+            let runs = |p: &Process| Some((p.pid, p.started?));
+            let now: HashSet<_> = sample.rows.iter().filter_map(runs).collect();
+            self.clues
+                .commands
+                .retain(|process, _| now.contains(process));
+        }
         self.last = Some(sample);
         self.rebuild();
+    }
+
+    /// The processes whose command a search does not know yet.
+    pub fn unread_commands(&self) -> Vec<(u32, u64)> {
+        let all = self.last.iter().flat_map(|s| &s.rows);
+        let known = &self.clues.commands;
+        all.filter_map(|p| Some((p.pid, p.started?)))
+            .filter(|process| !known.contains_key(process))
+            .collect()
     }
 
     /// Share of one process between the last two samples.
@@ -422,6 +496,7 @@ impl Model {
             single_of: None,
             group: Some((members.len(), open)),
             child: false,
+            place: Place::default(),
         }
     }
 
@@ -450,17 +525,31 @@ impl Model {
         rows
     }
 
-    /// Whether a query in small letters means this process: its name, publisher
-    /// and file by a part, its number only as a whole.
-    pub fn found(&self, query: &str, pid: u32, name: &str, image: Option<&PathBuf>) -> bool {
-        let has = |s: &str| s.to_lowercase().contains(query);
-        let known = |s: Option<&String>| s.is_some_and(|s| has(s));
-        query.is_empty()
-            || has(name)
-            || query_pid(query) == Some(pid)
-            || known(self.named(pid, image))
-            || known(image.and_then(|path| self.companies.get(path)))
-            || image.is_some_and(|path| has(&path.to_string_lossy()))
+    /// Whether every word of a query in small letters means this process: its
+    /// name, publisher, file and command by a part, its number and its ports only
+    /// as a whole.
+    pub fn found(
+        &self,
+        query: &str,
+        process: (u32, Option<u64>),
+        name: &str,
+        image: Option<&PathBuf>,
+    ) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let known = |s: Option<&String>| s.map(|s| s.to_lowercase());
+        let texts = [
+            Some(name.to_lowercase()),
+            known(self.named(process.0, image)),
+            known(image.and_then(|path| self.companies.get(path))),
+            image.map(|path| path.to_string_lossy().to_lowercase()),
+        ];
+        query.split_whitespace().all(|word| {
+            texts.iter().flatten().any(|text| text.contains(word))
+                || query_pid(word) == Some(process.0)
+                || self.clues.found(word, query, process)
+        })
     }
 
     pub fn rebuild(&mut self) {
@@ -499,7 +588,7 @@ impl Model {
                     *total += 1;
                     matches
                 });
-            if !self.found(&query, p.pid, &p.name, p.image.as_ref()) {
+            if !self.found(&query, (p.pid, p.started), &p.name, p.image.as_ref()) {
                 continue;
             }
             self.matched += 1;
@@ -559,15 +648,12 @@ impl Model {
                     compare(state(a), state(b), desc)
                 }
                 8 => compare(a.engine.as_ref(), b.engine.as_ref(), desc),
-                _ => compare(
-                    Some(a.title.to_lowercase()),
-                    Some(b.title.to_lowercase()),
-                    desc,
-                ),
+                _ if desc => by_letters(&b.title, &a.title),
+                _ => by_letters(&a.title, &b.title),
             };
             (place(a).cmp(&place(b)))
                 .then(value)
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                .then_with(|| by_letters(&a.title, &b.title))
                 .then_with(|| a.pid.cmp(&b.pid))
                 .then_with(|| a.image.cmp(&b.image))
         };
@@ -582,6 +668,28 @@ impl Model {
                 }
             }
         }
+    }
+
+    /// Gives a process a line of its own, also in a closed group or without a
+    /// window. False when the last sample does not have it.
+    pub fn reveal(&mut self, pid: u32, started: u64) -> bool {
+        let key = Key::Process(pid, started);
+        let rows = self.last.iter().flat_map(|s| &s.rows);
+        let found = rows
+            .into_iter()
+            .find(|p| p.pid == pid && p.started == Some(started));
+        let Some(image) = found.map(|p| p.image.clone()) else {
+            return false;
+        };
+        for windowed in [self.windowed, false] {
+            if self.index(Some(&key)).is_none() {
+                self.windowed = windowed;
+                // A group that is out of sight does not stay open.
+                self.expanded.extend(image.clone());
+                self.rebuild();
+            }
+        }
+        self.index(Some(&key)).is_some()
     }
 
     /// The running instances behind a row.
@@ -888,6 +996,30 @@ mod tests {
     }
 
     #[test]
+    fn names_have_the_order_of_their_small_letters() {
+        let names = [
+            "",
+            "a",
+            "B",
+            "ab",
+            "Їжак",
+            "їжа",
+            "Файли",
+            "файл 2",
+            "Zoom",
+            "İ",
+            "ß",
+            "_x",
+        ];
+        for a in names {
+            for b in names {
+                let small = a.to_lowercase().cmp(&b.to_lowercase());
+                assert_eq!(by_letters(a, b), small, "{a} {b}");
+            }
+        }
+    }
+
+    #[test]
     fn a_known_program_name_is_shown_sorted_and_found() {
         let mut m = Model {
             sort: 0,
@@ -917,6 +1049,51 @@ mod tests {
         m.rebuild();
         assert_eq!((m.rows.len(), m.rows[0].pid), (1, Some(7)));
         assert_eq!(m.rows[0].title, "Editor");
+    }
+
+    #[test]
+    fn several_words_find_a_process_by_its_names_its_command_and_its_ports() {
+        let mut m = Model::default();
+        let node = |pid, start| proc(pid, start, 0, "c:/Web/node.exe");
+        let rows = vec![node(6, 1), node(7, 1), proc(443, 1, 0, "b")];
+        m.update(sample(Instant::now(), 100, rows));
+        assert_eq!(m.unread_commands().len(), 3);
+        m.clues.commands = [
+            ((6, 1), "node server.js --port 3000".into()),
+            ((7, 1), "node build.js 443".into()),
+        ]
+        .into();
+        m.clues.ports = Some(
+            [
+                (6, vec![(3000, None), (50001, Some(443))]),
+                (7, vec![(50002, Some(80))]),
+            ]
+            .into(),
+        );
+        for (query, pids) in [
+            ("web node", &[6, 7][..]),
+            ("SERVER  node", &[6]),
+            ("node nothing", &[]),
+            ("--port", &[6]),
+            // Alone it is a PID or an own port, never a part of a command.
+            ("443", &[443]),
+            ("3000", &[6]),
+            ("300", &[]),
+            (":443", &[6]),
+            ("node 443", &[7]),
+            ("node :80", &[7]),
+        ] {
+            m.set_filter(query.into());
+            m.expanded.insert("c:/Web/node.exe".into());
+            m.rebuild();
+            let mut found: Vec<_> = m.rows.iter().filter_map(|r| r.pid).collect();
+            found.sort();
+            assert_eq!(found, pids, "{query}");
+        }
+        // A new process with an old number has a command of its own.
+        m.update(sample(Instant::now(), 200, vec![node(6, 2), node(7, 1)]));
+        assert_eq!(m.unread_commands(), [(6, 2)]);
+        assert_eq!(m.clues.commands.len(), 1);
     }
 
     #[test]

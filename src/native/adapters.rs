@@ -3,7 +3,7 @@
 use std::{io, net::IpAddr};
 use windows::Win32::{
     Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, NO_ERROR},
-    NetworkManagement::IpHelper::*,
+    NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH},
     Networking::WinSock::{
         AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS,
     },
@@ -13,6 +13,8 @@ use windows::Win32::{
 pub struct Adapter {
     /// A GUID without its brackets.
     pub id: String,
+    /// The number that Windows gave it.
+    pub luid: u64,
     /// The name of the device.
     pub name: String,
     pub addresses: Vec<IpAddr>,
@@ -27,17 +29,29 @@ impl Adapter {
     pub fn is(&self, counter: &str) -> bool {
         counted(&self.name, counter)
     }
+
+    /// Only what an adapter has moved is new every second.
+    pub fn count(&mut self) {
+        self.moved = moved(self.luid);
+    }
 }
 
 /// The performance counters replace some characters in the name of an adapter.
-pub fn counted(name: &str, counter: &str) -> bool {
-    let plain = |c| match c {
+fn plain(name: &str) -> impl Iterator<Item = char> {
+    name.chars().map(|c| match c {
         '(' => '[',
         ')' => ']',
         '#' | '/' | '\\' => '_',
         c => c,
-    };
-    name.chars().map(plain).eq(counter.chars())
+    })
+}
+
+pub fn counted(name: &str, counter: &str) -> bool {
+    plain(name).eq(counter.chars())
+}
+
+pub(super) fn counter_name(name: &str) -> String {
+    plain(name).collect()
 }
 
 fn address(from: &SOCKET_ADDRESS) -> Option<IpAddr> {
@@ -97,9 +111,9 @@ pub fn list() -> io::Result<Vec<Adapter>> {
     Err(io::ErrorKind::WouldBlock.into())
 }
 
-fn moved(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<[u64; 2]> {
+fn moved(luid: u64) -> Option<[u64; 2]> {
     let mut row = MIB_IF_ROW2 {
-        InterfaceLuid: adapter.Luid,
+        InterfaceLuid: NET_LUID_LH { Value: luid },
         ..Default::default()
     };
     let known = unsafe { GetIfEntry2(&mut row) } == NO_ERROR;
@@ -114,8 +128,10 @@ fn read(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Adapter {
     let name = unsafe { adapter.Description.to_string() };
     let id = unsafe { adapter.AdapterName.to_string() };
     let id = id.unwrap_or_default();
+    let luid = unsafe { adapter.Luid.Value };
     Adapter {
         id: id.trim_matches(['{', '}']).into(),
+        luid,
         name: name.unwrap_or_default(),
         addresses: own.iter().filter_map(|a| address(&a.Address)).collect(),
         gateways: gateways
@@ -123,7 +139,7 @@ fn read(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Adapter {
             .filter_map(|a| address(&a.Address))
             .collect(),
         dns: dns.iter().filter_map(|a| address(&a.Address)).collect(),
-        moved: moved(adapter),
+        moved: moved(luid),
     }
 }
 
@@ -137,6 +153,16 @@ mod tests {
         assert!(all.iter().all(|a| !a.name.is_empty()));
         let own: IpAddr = [127, 0, 0, 1].into();
         assert!(all.iter().any(|a| a.addresses.contains(&own)));
+        // The bytes alone are those of the same adapter.
+        for adapter in &all {
+            let mut again = adapter.clone();
+            again.count();
+            let grown = adapter.moved.is_none_or(|before| {
+                let now = again.moved.unwrap();
+                now[0] >= before[0] && now[1] >= before[1]
+            });
+            assert!(grown, "{adapter:?} {again:?}");
+        }
         Ok(())
     }
 
@@ -144,6 +170,7 @@ mod tests {
     fn a_counter_names_the_same_adapter_with_other_characters() {
         let adapter = Adapter {
             id: String::new(),
+            luid: 0,
             name: "Some(R) Wi-Fi 7 a/b #2".into(),
             addresses: Vec::new(),
             gateways: Vec::new(),

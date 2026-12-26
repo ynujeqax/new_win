@@ -2,7 +2,7 @@
 //! owns every progress, conflict and confirmation dialog.
 use super::{bin::noun, model::entry_icon, *};
 use crate::{
-    clipboard,
+    clipboard::{self, Loose},
     message::{
         choice::{self, Choice as Question, Detail, Side, Style},
         rename as names,
@@ -11,7 +11,9 @@ use crate::{
 };
 use new_win::{files::labels::Key, native::tasks::kept as notice};
 use shell::{
-    operations::{Change, Outcome, Source, change, create_folder, file_name, kept, shared_badly},
+    operations::{
+        Change, Outcome, Source, change, create_folder, file_name, gather, kept, shared_badly,
+    },
     rename,
     templates::Template,
     undo::{Kind, Undo, undo},
@@ -39,6 +41,16 @@ pub(super) const SHOW_ITEM: u16 = UNDO + 1;
 /// The field over a name in the list.
 pub(super) const NAME: u16 = SHOW_ITEM + 1;
 pub(super) const OPEN_OUTSIDE: u16 = NAME + 1;
+/// The chosen items go to the pane that F6 would open.
+pub(super) const COPY_ACROSS: u16 = OPEN_OUTSIDE + 1;
+pub(super) const MOVE_ACROSS: u16 = COPY_ACROSS + 1;
+/// The chosen items go into a new folder beside them.
+pub(super) const GATHER: u16 = MOVE_ACROSS + 1;
+/// Selects what the next pane does not have.
+pub(super) const DIFFERENT: u16 = GATHER + 1;
+pub(super) const REDO: u16 = DIFFERENT + 1;
+/// Selects all copies of a file but one.
+pub(super) const EXTRA: u16 = REDO + 1;
 
 thread_local! {
     /// The state of the clipboard after the cut, and what was cut.
@@ -109,6 +121,8 @@ pub(super) struct Operations {
     created: Option<OsString>,
     /// Changes made in this window, the latest one last.
     done: Vec<Done>,
+    /// What takes back the last Ctrl+Z, until something else is changed.
+    undone: Vec<Done>,
     pub(super) offer: Option<offer::Offer>,
     kept: Option<Kept>,
 }
@@ -148,6 +162,28 @@ impl Operations {
         self.jobs.iter().all(JoinHandle::is_finished)
     }
 
+    /// The change that Ctrl+Y makes again.
+    fn redo_name(&self, win: &Window) -> Option<String> {
+        let (name, n) = match self.undone.last()? {
+            Done::Files(back) => {
+                // This is how it goes back, so a deletion looks like new items.
+                let name = match back.kind() {
+                    Some(Kind::Moved) => win.tr("Redo move", "Повторити переміщення"),
+                    Some(Kind::Renamed) => win.tr("Redo rename", "Повторити перейменування"),
+                    Some(Kind::Created) => win.tr("Redo deletion", "Повторити видалення"),
+                    Some(Kind::Recycled) => win.tr("Redo creation", "Повторити створення"),
+                    None => win.tr("Redo last change", "Повторити останню зміну"),
+                };
+                (name, back.len())
+            }
+            Done::Labels(changes) => (
+                win.tr("Redo label change", "Повторити зміну мітки"),
+                changes.len(),
+            ),
+        };
+        Some(counted(name, n))
+    }
+
     /// The change that Ctrl+Z takes back now.
     fn undo_name(&self, win: &Window) -> String {
         let (name, n) = match self.done.last() {
@@ -167,16 +203,38 @@ impl Operations {
             ),
             None => (win.tr("Undo", "Скасувати"), 0),
         };
-        if n > 1 {
-            format!("{name} ({n})")
-        } else {
-            name.to_owned()
-        }
+        counted(name, n)
+    }
+
+    /// Whether Ctrl+Z would bring back one file of this folder.
+    pub(super) fn recycled_last(&self, folder: &Path) -> bool {
+        let Some(Done::Files(undo)) = self.done.last() else {
+            return false;
+        };
+        undo.recycled()
+            .is_some_and(|(path, count)| count == 1 && path.parent() == Some(folder))
     }
 
     pub(super) fn remember(&mut self, done: Done) {
         self.offer = None;
+        self.undone.clear();
         self.done.push(done);
+    }
+
+    /// The changes that Ctrl+Z takes, or those of Ctrl+Y.
+    fn stack(&mut self, redo: bool) -> &mut Vec<Done> {
+        if redo {
+            &mut self.undone
+        } else {
+            &mut self.done
+        }
+    }
+}
+
+fn counted(name: &str, n: usize) -> String {
+    match n {
+        0 | 1 => name.to_owned(),
+        n => format!("{name} ({n})"),
     }
 }
 
@@ -199,14 +257,22 @@ pub(super) struct Finished {
     result: io::Result<Outcome>,
     /// What became of the items that were renamed together.
     group: Option<rename::Report>,
-    /// None after undoing: there is nothing new to take back.
+    /// None after Ctrl+Z and Ctrl+Y.
     undo: Option<Undo>,
-    /// What undoing has left as it was. Ctrl+Z tries it again.
-    again: Option<Undo>,
+    turned: Option<Turned>,
     pub(super) labels: Option<labels::Update>,
     /// A file that another program kept from being removed, or the item that
     /// did not get its new name.
     refused: Option<(Source, Change)>,
+}
+
+/// After Ctrl+Z or Ctrl+Y.
+struct Turned {
+    redo: bool,
+    /// What it has left as it was. The same keys try it again.
+    left: Option<Undo>,
+    /// What takes it back.
+    back: Undo,
 }
 
 impl Finished {
@@ -225,7 +291,7 @@ impl Finished {
             result,
             group: None,
             undo: Some(undo),
-            again: None,
+            turned: None,
             labels,
             refused: None,
         }
@@ -273,7 +339,19 @@ impl Files {
 
     /// The folder on screen, unless another one has taken its place.
     fn destination(&self) -> Option<PathBuf> {
-        let pane = self.pane();
+        self.folder_of(self.pane())
+    }
+
+    /// The number of the pane that F6 would open, and its folder.
+    pub(super) fn across(&self) -> Option<(usize, PathBuf)> {
+        let tab = self.tab();
+        let rank = tab.active_number() % tab.panes.len();
+        let folder = self.folder_of(&tab.panes[tab.visual_order()[rank]])?;
+        // The only pane, and one with the same folder, are not another place.
+        (self.pane().location.folder() != Some(&folder)).then_some((rank + 1, folder))
+    }
+
+    fn folder_of(&self, pane: &Pane) -> Option<PathBuf> {
         let folder = pane.location.folder()?;
         let origin = pane.location.listing.origin;
         (self.preview.is_none()
@@ -302,6 +380,40 @@ impl Files {
         };
         menu.option(RENAME, name, false, self.can_rename())
             .mark("\u{e70f}");
+        if !single {
+            menu.action(
+                GATHER,
+                win.tr("Move to a new folder", "Перемістити в нову папку"),
+            )
+            .mark("\u{e8f4}");
+        }
+        if self.tab().panes.len() > 1 {
+            let across = self.across();
+            let place = across.as_ref().map_or_else(
+                || win.tr("another pane", "іншу панель").to_owned(),
+                |(n, folder)| {
+                    let name = folder.file_name().unwrap_or(folder.as_os_str());
+                    format!("{} {n}: {}", win.tr("pane", "панель"), name.display())
+                },
+            );
+            for (id, name, key, mark) in [
+                (
+                    COPY_ACROSS,
+                    win.tr("Copy to", "Копіювати в"),
+                    "F5",
+                    "\u{e8c8}",
+                ),
+                (
+                    MOVE_ACROSS,
+                    win.tr("Move to", "Перемістити в"),
+                    "F6",
+                    "\u{e72a}",
+                ),
+            ] {
+                let name = format!("{name} {place}\tCtrl+{key}");
+                menu.option(id, &name, false, across.is_some()).mark(mark);
+            }
+        }
         menu.action(
             RECYCLE,
             win.tr("Move to Recycle Bin\tDel", "Перемістити до Кошика\tDel"),
@@ -335,7 +447,7 @@ impl Files {
             PASTE,
             win.tr("Paste\tCtrl+V", "Вставити\tCtrl+V"),
             false,
-            clipboard::has_files(),
+            clipboard::has_files() || clipboard::has_loose(),
         )
         .mark("\u{e77f}");
         menu.option(
@@ -345,6 +457,10 @@ impl Files {
             !self.operations.done.is_empty(),
         )
         .mark("\u{e7a7}");
+        if let Some(name) = self.operations.redo_name(win) {
+            let name = format!("{name}\tCtrl+Y");
+            menu.option(REDO, &name, false, true).mark("\u{e7a6}");
+        }
     }
 
     pub(super) fn change_key(
@@ -373,6 +489,9 @@ impl Files {
             (VK_DELETE, false, true, false) => DELETE,
             (VK_N, true, true, false) => NEW_FOLDER,
             (VK_Z, true, false, false) => UNDO,
+            (VK_Y, true, false, false) | (VK_Z, true, true, false) => REDO,
+            (VK_F5, true, false, false) if self.tab().panes.len() > 1 => COPY_ACROSS,
+            (VK_F6, true, false, false) if self.tab().panes.len() > 1 => MOVE_ACROSS,
             _ => return false,
         };
         self.change_files(win, command);
@@ -383,7 +502,7 @@ impl Files {
         match command {
             PASTE => return self.paste(win),
             NEW_FOLDER => return self.new_folder(win),
-            UNDO => return self.undo_last(win),
+            UNDO | REDO => return self.turn_last(win, command == REDO),
             _ => {}
         }
         let Some(mut sources) = self.sources(win) else {
@@ -415,6 +534,13 @@ impl Files {
                 }
             }
             RENAME if self.can_rename() => self.rename_group(win, sources),
+            COPY_ACROSS | MOVE_ACROSS => {
+                if let Some((_, folder)) = self.across() {
+                    let paths = sources.iter().map(|s| s.path().to_owned()).collect();
+                    self.receive_files(win, paths, folder, command == MOVE_ACROSS, None);
+                }
+            }
+            GATHER => self.gather(win, sources),
             PACK => self.pack(win, sources),
             EXTRACT if sources.len() == 1 => {
                 let path = sources.remove(0).path().to_owned();
@@ -462,11 +588,40 @@ impl Files {
         let Some(folder) = self.destination() else {
             return;
         };
-        // An empty clipboard, or text, is simply nothing to paste.
-        let Ok((paths, cut)) = clipboard::read_files(win.handle) else {
-            return;
+        // The names of copied files are often there as words too.
+        let done = if clipboard::has_files() {
+            clipboard::read_files(win.handle).map(|(paths, cut)| {
+                self.receive_files(win, paths, folder, cut, cut.then(clipboard::sequence));
+            })
+        } else if clipboard::has_loose() {
+            clipboard::read_loose(win.handle).map(|loose| self.paste_loose(win, folder, loose))
+        } else {
+            // An empty clipboard is simply nothing to paste.
+            Ok(())
         };
-        self.receive_files(win, paths, folder, cut, cut.then(clipboard::sequence));
+        if done.is_err() {
+            win.error(win.tr(
+                "Another program is using the clipboard. Try again.",
+                "Буфер обміну зайнятий іншою програмою. Спробуйте ще раз.",
+            ));
+        }
+    }
+
+    /// Words and pictures become a new file.
+    fn paste_loose(&mut self, win: &Window, folder: PathBuf, loose: Loose) {
+        let name = match &loose {
+            Loose::Text(text) if text.is_empty() => return,
+            Loose::Text(_) => win.tr("Pasted text", "Вставлений текст"),
+            Loose::Png(_) | Loose::Dib(_) => win.tr("Pasted picture", "Вставлене зображення"),
+        };
+        self.create(win, folder, move |parent| {
+            let file = match loose {
+                Loose::Text(text) => Template::with("txt", text),
+                Loose::Png(png) => Template::with("png", png),
+                Loose::Dib(dib) => Template::with("png", local::image::png(&dib)?),
+            };
+            file.create(parent, name)
+        });
     }
 
     pub(super) fn receive_files(
@@ -477,7 +632,7 @@ impl Files {
         moving: bool,
         cut: Option<u32>,
     ) {
-        if paths.is_empty() || moving && !self.accepts_loss(win, &paths) {
+        if paths.is_empty() || moving && !self.accepts_loss(win, &paths, &folder) {
             return;
         }
         self.start_transfer(win, paths, folder, moving, cut);
@@ -489,6 +644,33 @@ impl Files {
         };
         let name = win.tr("New folder", "Нова папка");
         self.create(win, folder, move |parent| create_folder(parent, name));
+    }
+
+    fn gather(&mut self, win: &Window, sources: Vec<Source>) {
+        let Some(folder) = self.destination() else {
+            return;
+        };
+        let name = win.tr("New folder", "Нова папка");
+        self.operations.kept = None;
+        self.release_folders();
+        let store = self.label_store();
+        let started = self.submit(win, move || {
+            let (result, reveal, undo) = gather(&sources, &folder, name);
+            Reply::Changed(Box::new(Finished {
+                name_it: reveal.is_some(),
+                labels: labels::Update::follow(store.as_ref(), &undo.shifts),
+                folder,
+                held: true,
+                reveal,
+                cut: None,
+                result,
+                group: None,
+                undo: Some(undo),
+                turned: None,
+                refused: None,
+            }))
+        });
+        self.operations.holding += usize::from(started);
     }
 
     pub(super) fn new_file(&mut self, win: &Window, kind: Template) {
@@ -517,7 +699,7 @@ impl Files {
                     .as_ref()
                     .ok()
                     .map(|name| Undo::created(parent.join(name))),
-                again: None,
+                turned: None,
                 labels: None,
                 refused: None,
                 group: None,
@@ -542,9 +724,17 @@ impl Files {
         }
         let folder = self.pane().location.path.clone();
         let store = self.label_store();
+        let removing = matches!(action, Change::Recycle | Change::Delete);
+        let spared = if removing {
+            self.pane().spared()
+        } else {
+            Default::default()
+        };
         let started = self.submit(win, move || {
-            let (result, undo) = change(&sources, &action);
-            let removing = matches!(action, Change::Recycle | Change::Delete);
+            let (result, undo) = match spared.holds() {
+                true => change(&sources, &action),
+                false => (Err(io::ErrorKind::InvalidData.into()), Undo::default()),
+            };
             let refused = removing && result.as_ref().is_err_and(shared_badly)
                 || matches!(action, Change::Rename(_))
                     && undo.is_empty()
@@ -565,7 +755,7 @@ impl Files {
                 result,
                 group: None,
                 undo: Some(undo),
-                again: None,
+                turned: None,
             }))
         });
         self.operations.holding += usize::from(started && held);
@@ -641,7 +831,7 @@ impl Files {
                 refused: None,
                 group: Some(report),
                 undo: Some(undo),
-                again: None,
+                turned: None,
             }))
         });
         self.operations.holding += usize::from(started);
@@ -673,7 +863,7 @@ impl Files {
                 _ => "",
             };
             text += &if reason.is_empty() {
-                format!("\n{name}: {}", crate::message::reason(error))
+                format!("\n{name}: {}", win.why(error))
             } else {
                 format!("\n{name}: {reason}")
             };
@@ -693,26 +883,31 @@ impl Files {
         }
     }
 
-    fn undo_last(&mut self, win: &Window) {
+    /// Ctrl+Z takes the last change back, Ctrl+Y makes it again.
+    fn turn_last(&mut self, win: &Window, redo: bool) {
         // A running operation will be the latest one when it ends.
         if self.operations.jobs.iter().any(|job| !job.is_finished()) {
             return;
         }
         if self.queue.active() > 0 {
             let text = win.tr(
-                "Undo is available when all transfers have ended",
-                "Скасувати зміну можна, коли завершаться всі операції",
+                "Available when all transfers have ended",
+                "Це можна зробити, коли завершаться всі операції",
             );
             self.pane_mut().message = text.into();
             return self.detail(win);
         }
-        let Some(last) = self.operations.done.pop() else {
+        let Some(last) = self.operations.stack(redo).pop() else {
             return;
         };
         self.end_offer(win);
         let last = match last {
             Done::Files(last) => last,
-            Done::Labels(changes) => return self.undo_labels(win, changes),
+            Done::Labels(changes) => {
+                let back = changes.iter().map(|change| change.reversed()).collect();
+                self.operations.stack(!redo).push(Done::Labels(back));
+                return self.undo_labels(win, changes);
+            }
         };
         // One item comes back selected.
         let reveal = last
@@ -725,19 +920,24 @@ impl Files {
         let folder = self.pane().location.path.clone();
         let store = self.label_store();
         let started = self.submit(win, move || {
-            let (result, shifts) = undo(&last);
+            let (result, mut back) = undo(&last);
+            let labels = labels::Update::follow(store.as_ref(), &std::mem::take(&mut back.shifts));
             Reply::Changed(Box::new(Finished {
                 folder,
                 held: true,
                 reveal,
                 name_it: false,
                 cut: None,
-                again: last.again(&result),
+                turned: Some(Turned {
+                    redo,
+                    left: last.again(&result),
+                    back,
+                }),
                 result,
                 group: None,
                 refused: None,
                 undo: None,
-                labels: labels::Update::follow(store.as_ref(), &shifts),
+                labels,
             }))
         });
         self.operations.holding += usize::from(started);
@@ -776,7 +976,8 @@ impl Files {
             && self.preview.is_none()
             && self.operations.naming.is_none();
         let failed = done.result.is_err();
-        let undoing = done.undo.is_none();
+        let turned = done.turned.is_some();
+        let removed = done.undo.as_ref().is_some_and(|undo| !undo.is_empty());
         // The user can say no in the window of Windows as well.
         let unnamed = match &done.refused {
             Some((source, Change::Rename(name))) => Some((source.clone(), name.clone())),
@@ -800,17 +1001,32 @@ impl Files {
                 if let Some(text) = text {
                     self.offer(win, crate::workspace::chrome::Offer::Done, text);
                 }
+                self.operations.undone.clear();
                 self.operations.done.push(Done::Files(undo));
             } else if undo.incomplete {
                 // Ctrl+Z must not quietly take back an older change instead.
+                self.operations.undone.clear();
                 self.operations.done.clear();
                 self.end_offer(win);
             }
         }
-        if let Some(undo) = done.again {
-            self.operations.done.push(Done::Files(undo));
+        if let Some(Turned { redo, left, back }) = done.turned {
+            if !back.is_empty() {
+                self.operations.stack(!redo).push(Done::Files(back));
+            }
+            let left = left.map(Done::Files);
+            self.operations.stack(redo).extend(left);
         }
-        if here && unnamed.is_none() {
+        if self.watch.follow {
+            if turned {
+                self.watch.back = done.reveal;
+            } else if !removed {
+                self.forget_remark(win);
+            }
+            // The next look at the folder would come only in a moment.
+            self.watch.due = None;
+            self.watch_timer(win);
+        } else if here && unnamed.is_none() {
             if self.pane().depth.active() {
                 self.action(win, REFRESH);
             } else if let Some(name) = done.reveal.filter(|_| !failed) {
@@ -837,9 +1053,9 @@ impl Files {
         }
         if let Err(error) = done.result {
             let text = match error.kind() {
-                io::ErrorKind::AlreadyExists if undoing => win.tr(
-                    "Could not undo: another item now has the old name. A deleted item can be restored in the Recycle Bin.",
-                    "Не вдалося скасувати: старе ім’я вже зайняте іншим об’єктом. Видалений об’єкт можна відновити в Кошику.",
+                io::ErrorKind::AlreadyExists if turned => win.tr(
+                    "Nothing was done: another item now has this name. A deleted item can be restored in the Recycle Bin.",
+                    "Нічого не зроблено: це ім’я вже має інший об’єкт. Видалений об’єкт можна відновити в Кошику.",
                 ),
                 io::ErrorKind::NotFound | io::ErrorKind::InvalidData => win.tr(
                     "An item changed or is unavailable. Nothing was done.",
@@ -854,7 +1070,7 @@ impl Files {
                     "Windows не змогла завершити дію",
                 ),
             };
-            win.error(&format!("{text}\n\n{}", crate::message::reason(&error)));
+            win.error(&format!("{text}\n\n{}", win.why(&error)));
         }
         // What was typed is not lost, unless the user went on to something else.
         if let Some((source, name)) = unnamed.filter(|_| here)
@@ -1156,6 +1372,7 @@ mod tests {
     #[test]
     fn a_group_gets_new_names_and_ctrl_z_brings_the_old_ones() -> Result<()> {
         let root = std::env::temp_dir().join(format!("nw-group-{}", std::process::id()));
+        let _swept = shell::bin::Swept::new(&root);
         fs::create_dir_all(&root).unwrap();
         for name in ["a.txt", "b.txt", "c.txt"] {
             fs::write(root.join(name), name).unwrap();
@@ -1202,6 +1419,32 @@ mod tests {
         assert!(files.change_key(&win, VK_Z, LIST, ctrl));
         settle(&mut files, &win, |f| f.operations.holding == 0);
         assert!(root.join("a.txt").exists() && !root.join("n01.txt").exists());
+
+        // All of them go into a new folder, which then asks for its name.
+        files.action(&win, REFRESH);
+        settle(&mut files, &win, |f| {
+            f.pane().ready() && f.pane().view.value(0, 0) == "a.txt"
+        });
+        Selection::select_all(win.child(LIST));
+        files.select(&win, LIST);
+        files.action(&win, GATHER);
+        settle(&mut files, &win, Files::naming);
+        assert_eq!(win.value(NAME), "New folder");
+        assert!(files.name_key(&win, VK_ESCAPE));
+        assert_eq!(files.pane().view.len(), 1);
+        let inside = root.join(r"New folder\c.txt");
+        assert!(inside.exists() && files.operations.redo_name(&win).is_none());
+        assert!(files.change_key(&win, VK_Z, LIST, ctrl));
+        settle(&mut files, &win, |f| f.operations.holding == 0);
+        assert!(root.join("c.txt").exists() && !root.join("New folder").exists());
+        // Ctrl+Y makes it again, and then Ctrl+Z works as before.
+        assert!(files.operations.redo_name(&win).is_some());
+        for (key, there) in [(VK_Y, true), (VK_Z, false), (VK_Y, true)] {
+            assert!(files.change_key(&win, key, LIST, ctrl));
+            settle(&mut files, &win, |f| f.operations.holding == 0);
+            assert_eq!(inside.exists(), there);
+        }
+        assert!(files.operations.undone.is_empty());
         drop(files);
         fs::remove_dir_all(root).unwrap();
         Ok(())
@@ -1347,7 +1590,7 @@ mod tests {
         settle(&mut files, &win, |f| f.pane().ready());
         for file in [false, true] {
             if file {
-                files.new_file(&win, Template::sample("txt", b"text"));
+                files.new_file(&win, Template::with("txt", b"text"));
             } else {
                 files.change_files(&win, NEW_FOLDER);
             }
@@ -1370,7 +1613,7 @@ mod tests {
             result,
             group: None,
             undo: Some(Undo::default()),
-            again: None,
+            turned: None,
             labels: None,
             refused: Some((source.clone(), Change::Rename("new.txt".into()))),
         };
@@ -1433,7 +1676,7 @@ mod tests {
         assert!(root.join("Звіти").is_dir());
 
         // A new file asks for its name the same way.
-        files.new_file(&win, Template::sample("txt", b"text"));
+        files.new_file(&win, Template::with("txt", b"text"));
         settle(&mut files, &win, Files::naming);
         assert_eq!(win.value(NAME), "New file.txt");
         assert!(files.name_key(&win, VK_ESCAPE));
@@ -1442,6 +1685,19 @@ mod tests {
         settle(&mut files, &win, |f| f.operations.holding == 0);
         assert!(!root.join("New file.txt").exists());
         assert_eq!(files.operations.undo_name(&win), "Undo rename");
+
+        // Copied words become a file in the same way.
+        files.paste_loose(&win, root.clone(), Loose::Text("Привіт\r\n".into()));
+        settle(&mut files, &win, Files::naming);
+        assert_eq!(win.value(NAME), "Pasted text.txt");
+        assert!(files.name_key(&win, VK_ESCAPE));
+        assert_eq!(
+            fs::read(root.join("Pasted text.txt")).unwrap(),
+            "Привіт\r\n".as_bytes()
+        );
+        files.change_files(&win, UNDO);
+        settle(&mut files, &win, |f| f.operations.holding == 0);
+        assert!(!root.join("Pasted text.txt").exists());
 
         // Only the name goes back. The folder was a separate change.
         let ctrl = Modifiers {

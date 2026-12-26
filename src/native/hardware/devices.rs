@@ -166,8 +166,8 @@ pub fn of_class(class: GUID) -> Vec<Installed> {
         .collect()
 }
 
-/// The lanes of every disk that is a card on PCI Express, by its number.
-pub(super) fn disk_links(number: impl Fn(&File) -> Option<u32>) -> Vec<(u32, Link)> {
+/// The path of every disk, by which it can be opened.
+pub(super) fn disk_paths() -> Vec<String> {
     use windows::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
     let kind = GUID_DEVINTERFACE_DISK;
     let present = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
@@ -181,14 +181,18 @@ pub(super) fn disk_links(number: impl Fn(&File) -> Option<u32>) -> Vec<(u32, Lin
     {
         return Vec::new();
     }
-    let paths = words(&list);
+    words(&list)
+}
+
+/// The lanes of every disk that is a card on PCI Express, by its number.
+pub(super) fn disk_links(number: impl Fn(&File) -> Option<u32>) -> Vec<(u32, Link)> {
     let link = |path: &String| {
         let file = super::device(path).ok()?;
         // The disk stands below the controller, which is the card.
         let card = Node::find(&instance(path)?)?.parent()?;
         Some((number(&file)?, card.link()?))
     };
-    paths.iter().filter_map(link).collect()
+    disk_paths().iter().filter_map(link).collect()
 }
 
 /// "\\?\SCSI#Disk&Ven#5&1#{class}" belongs to the device "SCSI\Disk&Ven\5&1".

@@ -13,7 +13,7 @@ struct Block(Vec<u16>);
 
 impl Block {
     fn read(path: &Path) -> Option<Self> {
-        let path = HSTRING::from(path);
+        let path = super::local::long(path);
         let size = unsafe { GetFileVersionInfoSizeW(&path, None) };
         if size == 0 || size > LIMIT {
             return None;
@@ -131,5 +131,13 @@ mod tests {
         let path = Path::new(&system).join(r"System32\cmd.exe");
         assert!(program_name(&path).is_some_and(|name| !name.ends_with(".exe")));
         assert!(describe(&path).company.unwrap().contains("Microsoft"));
+
+        // Longer than the function of Windows takes without a prefix.
+        let root = std::env::temp_dir().join(format!("nw-version-{}", std::process::id()));
+        let far = root.join("a".repeat(150)).join("b".repeat(150));
+        std::fs::create_dir_all(&far).unwrap();
+        std::fs::copy(&path, far.join("cmd.exe")).unwrap();
+        assert_eq!(program_name(&far.join("cmd.exe")), program_name(&path));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

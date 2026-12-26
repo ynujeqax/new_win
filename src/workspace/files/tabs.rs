@@ -2,23 +2,119 @@
 //! Directory replies follow their pane's token, never its former position.
 use super::*;
 use crate::workspace::window::Menu;
+use new_win::files::last;
 use windows::Win32::Foundation::POINT;
 
+/// More than anybody closes by mistake.
+const CLOSED: usize = 20;
+
 impl Files {
-    pub(super) fn remove_tab(&mut self, win: &Window, index: usize) {
-        if index >= self.tabs.len() {
+    /// Unlike a tab that has gone to another window, a closed one can come back.
+    pub(super) fn close_tab(&mut self, win: &Window, index: usize) {
+        let Some(tab) = self.remove_tab(win, index) else {
             return;
+        };
+        self.closed
+            .push((index, tab.bare(win.tr("Folder", "Папка"))));
+        if self.closed.len() > CLOSED {
+            self.closed.remove(0);
+        }
+    }
+
+    /// For another window. One without a folder has nothing to come back to.
+    pub(super) fn keep_tabs(&self) {
+        let pane = |pane: &Pane| pane.location.folder().map_or_default(Path::to_owned);
+        let tabs = self.tabs.iter().enumerate().map(|(n, tab)| last::Tab {
+            front: n == self.active,
+            left: tab.left,
+            panes: tab.panes.iter().map(pane).collect(),
+        });
+        let tabs: Vec<_> = tabs
+            .filter(|tab| tab.panes.iter().any(|p| !p.as_os_str().is_empty()))
+            .collect();
+        if let Some(store) = self.command_store().filter(|_| !tabs.is_empty()) {
+            // Without them the window still has to close.
+            let _ = last::keep(&store.0, tabs);
+        }
+    }
+
+    /// The tabs of the window that was closed last.
+    fn recall_tabs(&mut self, win: &Window) {
+        let Some(store) = self.command_store() else {
+            return;
+        };
+        let tabs = last::take(&store.0).unwrap_or_default();
+        if tabs.is_empty() {
+            return;
+        }
+        let alone = self.tabs.len() == 1 && self.tab().panes.len() == 1 && self.pane().is_home();
+        let mut front = self.tabs.len();
+        for old in tabs {
+            let index = self.tabs.len();
+            if old.front {
+                front = index;
+            }
+            let panes = old.panes.into_iter().map(|path| {
+                if path.as_os_str().is_empty() {
+                    Pane::home(win)
+                } else {
+                    Pane::new(path, win.tr("Folder", "Папка"))
+                }
+            });
+            let tab = Tab {
+                panes: panes.collect(),
+                left: old.left,
+                ..Tab::new(Pane::home(win))
+            };
+            self.bring_tab(win, index, tab);
+        }
+        self.remember_tab(win);
+        self.active = front;
+        if alone {
+            self.tabs.remove(0);
+            self.active -= 1;
+        }
+        self.show_tab(win);
+    }
+
+    /// The tab that was closed last, in its old place.
+    pub(super) fn reopen_tab(&mut self, win: &Window) {
+        match self.closed.pop() {
+            Some((index, tab)) => self.bring_tab(win, index, tab),
+            None => self.recall_tabs(win),
+        }
+    }
+
+    /// Its folders are read again.
+    fn bring_tab(&mut self, win: &Window, index: usize, tab: Tab) {
+        self.cancel_handoff(win);
+        self.remember_tab(win);
+        self.active = index.min(self.tabs.len());
+        let pane = tab.active;
+        self.tabs.insert(self.active, tab);
+        self.show_tab(win);
+        for index in 0..self.tab().panes.len() {
+            self.activate_pane(win, index);
+            self.action(win, REFRESH);
+        }
+        self.activate_pane(win, pane);
+    }
+
+    pub(super) fn remove_tab(&mut self, win: &Window, index: usize) -> Option<Tab> {
+        if index >= self.tabs.len() {
+            return None;
         }
         if self.tabs.len() == 1 {
             win.close();
-            return;
+            return None;
         }
-        self.tabs.remove(index);
+        let tab = self.tabs.remove(index);
         if index < self.active {
             self.active -= 1;
         }
         self.active = self.active.min(self.tabs.len() - 1);
         self.show_tab(win);
+        Some(tab)
     }
 
     pub(super) fn move_tab(&mut self, win: &Window, from: usize, to: usize) {
@@ -58,6 +154,7 @@ impl Files {
         const RIGHT: u16 = 2;
         const CLOSE: u16 = 3;
         const DETACH: u16 = 4;
+        const REOPEN: u16 = 5;
         let slot = id - TAB;
         let Some(index) = self.tab_context(win, id, point) else {
             return Ok(());
@@ -94,6 +191,7 @@ impl Files {
             win.tr("Close tab", "Закрити вкладку")
         };
         menu.action(CLOSE, close).mark("\u{e711}");
+        self.reopen_command(win, &mut menu, REOPEN);
         let command = match point {
             Some(p) => menu.at(win, p)?,
             None => menu.show(win, id)?,
@@ -102,8 +200,29 @@ impl Files {
             LEFT | RIGHT => self.shift_tab(win, index, command == RIGHT),
             DETACH => self.detach(win, index),
             CLOSE => self.change(win, TAB_X + slot),
+            REOPEN => self.reopen_tab(win),
             _ => {}
         }
         Ok(())
+    }
+
+    pub(super) fn reopen_command(&self, win: &Window, menu: &mut Menu, id: u16) {
+        let earlier = self.closed.is_empty()
+            && self
+                .command_store()
+                .is_some_and(|store| last::any(&store.0));
+        let reopen = if earlier {
+            win.tr(
+                "Tabs of the last window\tCtrl+Shift+T",
+                "Вкладки минулого вікна\tCtrl+Shift+T",
+            )
+        } else {
+            win.tr(
+                "Reopen closed tab\tCtrl+Shift+T",
+                "Відкрити закриту вкладку\tCtrl+Shift+T",
+            )
+        };
+        let can = earlier || !self.closed.is_empty();
+        menu.option(id, reopen, false, can).mark("\u{e7a7}");
     }
 }

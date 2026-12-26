@@ -132,7 +132,7 @@ impl Transfer {
             if node.state != State::Waiting {
                 continue;
             }
-            let state = if !known {
+            let state = if !known || node.misread() {
                 State::Failed(Problem::Name)
             } else if node.link {
                 State::Failed(Problem::Link)

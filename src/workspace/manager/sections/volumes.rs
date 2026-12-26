@@ -32,7 +32,7 @@ pub(in crate::workspace::manager) const IDS: std::ops::Range<u16> =
     TITLE_OF_VOLUMES..FOLDER + FOLDERS;
 /// The third button of the header.
 pub(super) const FREE_UP: u16 = ACTION + 2;
-const VOLUMES: Caption = ("Volumes", "Томи");
+pub(super) const VOLUMES: Caption = ("Volumes", "Томи");
 /// The page of Windows that cleans up.
 const CLEAN: &str = "ms-settings:storagesense";
 /// Of thousand parts. A volume with less room than this needs attention.
@@ -270,7 +270,6 @@ pub(super) fn create(win: &mut Window) -> windows::core::Result<()> {
     }
     win.enable(TITLE_OF_VOLUMES, false);
     win.enable(TITLE_OF_FOLDERS, false);
-    win.name_table(Storage.list(), VOLUMES);
     Ok(())
 }
 

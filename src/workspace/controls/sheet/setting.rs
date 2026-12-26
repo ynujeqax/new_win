@@ -31,8 +31,8 @@ pub fn note_room(width: i32) -> i32 {
 }
 
 impl Setting {
-    pub(super) fn paint(&self, pen: &Pen, r: RECT, hot: bool, off: bool) {
-        let t = pen.t;
+    pub(super) fn paint(&self, info: &DRAWITEMSTRUCT, pen: &Pen, hot: bool, off: bool) {
+        let (t, r) = (pen.t, info.rcItem);
         let height = r.bottom * 96 / pen.dpi.max(1) as i32;
         let (middle, right) = (height / 2, pen.width - EDGE);
         let text = if off { t.disabled(t.muted) } else { t.text };
@@ -118,25 +118,23 @@ impl Setting {
                     ..field
                 };
                 let edge = if off { quiet } else { t.accent };
-                let (fill, edge, knob) = match on {
-                    true if off || t.contrast => (edge, edge, panel(t)),
-                    true => (edge, edge, rgb(0x222222)),
-                    false if t.contrast => (t.bg, t.text, quiet),
-                    false => (t.edge(0xffffff15), t.edge(0xffffff45), quiet),
+                let dark = match off || t.contrast {
+                    true => panel(t),
+                    false => rgb(0x222222),
                 };
-                ink::framed(pen.dc, track, pen.px(18), fill, edge);
-                let left = if *on {
-                    track.right - pen.px(15)
-                } else {
-                    track.left + pen.px(3)
+                let still = match t.contrast {
+                    true => [t.bg, t.text, quiet],
+                    false => [t.edge(0xffffff15), t.edge(0xffffff45), quiet],
                 };
-                let knob_at = RECT {
-                    left,
-                    right: left + pen.px(12),
-                    top: top + pen.px(3),
-                    bottom: top + pen.px(15),
-                };
-                block(pen.dc, knob_at, pen.px(12), knob);
+                let looks = [still, [edge, edge, dark]];
+                knob::draw(
+                    info.hwndItem,
+                    pen.dc,
+                    track,
+                    pen.dpi,
+                    (&self.name, *on),
+                    looks,
+                );
             }
         }
     }

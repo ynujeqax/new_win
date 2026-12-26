@@ -2,6 +2,7 @@
 //! enough to be blurred at once. Nothing is read from the screen.
 use super::{
     local::image::{self, Bitmap},
+    session_mutex::SessionMutex,
     shell::{Apartment, folder, take_string},
 };
 use crate::storage::replace;
@@ -281,6 +282,37 @@ fn decode(bytes: &[u8]) -> Option<(u64, Vec<Scene>)> {
     Some((key, scenes))
 }
 
+/// Another picture than the known one, if the desktop has it. All new_win hear of
+/// a change together, and it is enough when one of them asks Windows and decodes.
+pub fn latest(
+    folder: &Path,
+    known: Option<u64>,
+    changed: Option<SystemTime>,
+) -> io::Result<Option<(u64, Vec<Scene>)>> {
+    // Without a turn every one makes the picture for itself.
+    let _turn = SessionMutex::acquire("Local\\new_win.wallpaper", 3000);
+    let file = folder.join(FILE);
+    let now = SystemTime::now();
+    // The time of the file says when somebody looked at the desktop.
+    let looked = fs::metadata(&file).and_then(|about| about.modified()).ok();
+    let mut saved = load(folder).ok();
+    let fresh = changed.is_some_and(|c| looked.is_some_and(|at| (c..=now).contains(&at)));
+    if !fresh || saved.is_none() {
+        let sources = Sources::read()?;
+        let key = sources.key();
+        saved = saved.filter(|(made, _)| *made == key);
+        if saved.is_none() {
+            let scenes = sources.render();
+            // Without the file the next window only opens later with it.
+            let _ = save(folder, key, &scenes);
+            saved = Some((key, scenes));
+        }
+        let kept = fs::File::options().write(true).open(&file);
+        let _ = kept.and_then(|file| file.set_modified(now));
+    }
+    Ok(saved.filter(|(key, _)| known != Some(*key)))
+}
+
 /// The scenes that some new_win made last, and the key of their sources.
 pub fn load(directory: &Path) -> io::Result<(u64, Vec<Scene>)> {
     decode(&fs::read(directory.join(FILE))?).ok_or_else(|| ErrorKind::InvalidData.into())
@@ -363,6 +395,29 @@ mod tests {
         assert_eq!(decode(&bytes), Some((7, vec![scene])));
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
         assert_eq!(decode(b"another file"), None);
+    }
+
+    #[test]
+    fn one_look_at_the_desktop_is_enough_for_all() {
+        let folder = std::env::temp_dir().join(format!("nw-look-{}", std::process::id()));
+        let scene = scene(DISPLAY, DISPLAY, None, DWPOS_FILL, 0x102030);
+        save(&folder, 7, &[scene]).unwrap();
+        let before = SystemTime::now() - std::time::Duration::from_secs(9);
+        let key = |known, changed| {
+            let next = latest(&folder, known, changed);
+            next.map(|next| next.map(|(key, _)| key))
+        };
+        // Somebody has looked after the change.
+        assert_eq!(key(None, Some(before)).unwrap(), Some(7));
+        assert_eq!(key(Some(7), Some(before)).unwrap(), None);
+        // The file is older than the change, or nobody knows. There is no
+        // desktop on a build server.
+        if let Ok(own) = key(Some(7), Some(SystemTime::now())) {
+            assert!(own.is_some());
+            assert_eq!(key(own, None).unwrap(), None);
+            assert_eq!(key(None, Some(before)).unwrap(), own);
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

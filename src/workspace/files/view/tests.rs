@@ -56,10 +56,141 @@ fn no_control_is_missing_in_the_picture_of_a_page() {
                     f.ready(&win);
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                let covered = win.covered();
-                if !covered.is_empty() {
-                    wrong.push(format!("{w} {page}: {covered:?}"));
+                win.finish_page();
+                let (stale, covered) = (win.stale(), win.covered());
+                if !stale.is_empty() || !covered.is_empty() {
+                    wrong.push(format!("{w} {page}: {stale:?} {covered:?}"));
                 }
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    };
+    std::thread::spawn(move || crate::message::tests::unseen(work))
+        .join()
+        .unwrap();
+}
+
+/// Only what has changed is drawn for a new page.
+#[test]
+fn nothing_of_the_page_before_stays_on_the_display() {
+    use crate::workspace::controls::send;
+    use new_win::start::settings::Language;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+        SetWindowPos, WM_KEYDOWN, WM_KEYUP, WM_TIMER,
+    };
+    let work = || {
+        let root = std::env::temp_dir().join(format!("nw-stale-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Folder").join("Inner")).unwrap();
+        for n in 0..60 {
+            std::fs::write(root.join(format!("{n:02}.txt")), "words\n".repeat(n)).unwrap();
+        }
+        for name in ["y.png", "z.png"] {
+            std::fs::write(root.join(name), images::tagged_png()).unwrap();
+        }
+        let mut win = Window::isolated(Surface::Files).unwrap();
+        win.resize_hidden(1184, 896).unwrap();
+        let mut f = Files::new(&mut win, root.clone(), Vec::new()).unwrap();
+        f.layout(&win);
+        win.unhide();
+        f.initial_read(&win, None, None);
+        let press = |key: VIRTUAL_KEY| {
+            let list = win.child(LIST);
+            send(list, WM_KEYDOWN, key.0 as usize, 0);
+            send(list, WM_KEYUP, key.0 as usize, 0);
+        };
+        type Step<'a> = (&'a str, &'a dyn Fn(&mut Files));
+        let find = |f: &mut Files, words: &str| {
+            win.text(FIND, words);
+            f.event(&win, Event::Change(FIND)).unwrap();
+            f.event(&win, Event::Timer(FILTER_TIMER)).unwrap();
+        };
+        let act = |f: &mut Files, id| f.event(&win, Event::Button(id)).unwrap();
+        let speak = |f: &mut Files, language| {
+            win.test_language(language);
+            f.event(&win, Event::Preferences).unwrap();
+            f.event(&win, Event::Layout).unwrap();
+        };
+        let size = |f: &mut Files, w, h| {
+            let only = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            unsafe { SetWindowPos(win.handle, None, 0, 0, win.px(w), win.px(h), only) }.unwrap();
+            f.event(&win, Event::Layout).unwrap();
+        };
+        let steps: &[Step] = &[
+            ("first", &|_| {}),
+            ("a folder is chosen", &|_| press(VK_HOME)),
+            ("a file is chosen", &|_| press(VK_DOWN)),
+            ("the next file", &|_| press(VK_DOWN)),
+            ("the end of the list", &|_| press(VK_END)),
+            ("the details", &|f| act(f, DETAILS)),
+            ("a file with details", &|_| press(VK_UP)),
+            ("a folder with details", &|_| press(VK_HOME)),
+            ("a filter", &|f| find(f, "1")),
+            ("a file of the filter", &|_| press(VK_DOWN)),
+            ("nothing is found", &|f| find(f, "nothing")),
+            ("no filter", &|f| find(f, "")),
+            ("a file again", &|_| press(VK_DOWN)),
+            ("a preview", &|f| f.preview(&win)),
+            ("no preview", &|f| f.preview(&win)),
+            ("another file", &|_| press(VK_DOWN)),
+            ("Ukrainian", &|f| speak(f, Language::Ukrainian)),
+            ("a file in Ukrainian", &|_| press(VK_DOWN)),
+            ("English", &|f| speak(f, Language::English)),
+            ("the theme", &|f| {
+                assert!(!win.deliver(f, Event::Theme).unwrap());
+            }),
+            ("a file with the theme", &|_| press(VK_DOWN)),
+            ("smaller", &|f| size(f, 900, 700)),
+            ("a file of the smaller one", &|_| press(VK_DOWN)),
+            ("larger", &|f| size(f, 1300, 800)),
+            ("another folder", &|f| {
+                f.event(&win, Event::Open(LIST, 0)).unwrap()
+            }),
+            ("its folder", &|_| press(VK_HOME)),
+            ("back", &|f| act(f, BACK)),
+            ("the gallery", &|f| f.switch_view(&win, true)),
+            ("a tile", &|_| press(VK_RIGHT)),
+            ("the list", &|f| f.switch_view(&win, false)),
+            ("no details", &|f| act(f, DETAILS)),
+            ("the last file", &|_| press(VK_DOWN)),
+            ("a photo", &|_| press(VK_END)),
+            ("details beside the photo", &|f| act(f, DETAILS)),
+            ("another photo", &|_| press(VK_UP)),
+            ("a text after it", &|_| press(VK_UP)),
+            ("a photo with details", &|_| press(VK_DOWN)),
+            ("no room for the details", &|f| size(f, 900, 700)),
+            ("a photo without room", &|_| press(VK_DOWN)),
+            ("room for the details", &|f| size(f, 1300, 800)),
+            ("no details again", &|f| act(f, DETAILS)),
+        ];
+        let mut wrong = Vec::new();
+        // The second time every step begins before the one before is painted.
+        for painted in [true, false] {
+            for (name, step) in steps {
+                step(&mut f);
+                for _ in 0..12 {
+                    let mut msg = MSG::default();
+                    while unsafe { PeekMessageW(&mut msg, None, WM_TIMER, WM_TIMER, PM_REMOVE) }
+                        .as_bool()
+                    {
+                        unsafe { DispatchMessageW(&msg) };
+                    }
+                    for event in win.take_events() {
+                        win.deliver(&mut f, event).unwrap();
+                    }
+                    f.ready(&win);
+                    win.finish_page();
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                let stale = if painted { win.stale() } else { Vec::new() };
+                if !stale.is_empty() {
+                    wrong.push(format!("{name}: {stale:?}"));
+                }
+            }
+            let stale = win.stale();
+            if !stale.is_empty() {
+                wrong.push(format!("painted {painted}, at the end: {stale:?}"));
             }
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -290,7 +421,8 @@ fn empty_states_distinguish_a_failed_refresh_hidden_items_and_partial_results() 
         !f.can_detach(0),
         "a failed refresh leaves no confirmed folder to transfer"
     );
-    assert!(win.value(STATUS).contains("Could not open"));
+    assert_eq!(win.value(EMPTY_NOTE), "Access is denied");
+    assert_eq!(win.value(STATUS), "");
     f.event(&win, Event::Button(EMPTY_ADDRESS))?;
     assert!(f.pane().pending.is_none());
     reply(
@@ -663,7 +795,7 @@ fn rejected_navigation_cancels_old_read_and_keeps_split_status_visible() -> Resu
     );
     assert_eq!(f.pane().location.path, Path::new("A"));
     assert!(f.pane().pending.is_none());
-    assert!(win.value(STATUS).contains("full folder path"));
+    assert!(win.value(STATUS).contains("no such folder or program"));
     assert!(win.placed(STATUS).is_some());
     f.action(&win, DETAILS);
     assert!(win.placed(STATUS).is_some());
@@ -891,7 +1023,9 @@ fn preview_arrows_follow_the_filtered_order_and_coalesce_fast_requests() -> Resu
     assert!(!win.value(PREVIEW).contains("show-c.txt"));
     receive(&mut f, &win);
     assert_eq!(win.value(PREVIEW), "show-a.txt");
-    assert!(f.preview_job.is_none() && f.jobs.inbox.try_recv().is_err());
+    // The name of the program can still be on its way.
+    let next = f.jobs.inbox.try_recv();
+    assert!(f.preview_job.is_none() && !matches!(next, Ok(Reply::Preview(..))));
     fs::remove_file(root.join("show-b.txt"))?;
     f.event(&win, Event::Button(PREVIEW_PREV))?;
     receive(&mut f, &win);
@@ -1270,7 +1404,7 @@ fn typed_request_rejects_a_replacement_before_or_during_the_initial_read() -> Re
     complete(&mut target, &win);
     assert!(target.pane().selected().is_none());
     assert_eq!(target.pane().view.len(), 0);
-    assert!(win.value(STATUS).contains("changed"));
+    assert!(win.value(EMPTY_NOTE).contains("changed"));
     assert!(!target.can_detach(0));
     let folder = resolve(&root);
     let incoming = Item::from_request(folder.path(), &folder.stamp()).unwrap();
@@ -1407,7 +1541,7 @@ fn explicit_folder_destinations_are_independent_and_cannot_replace_the_source() 
     assert_eq!(f.tab().panes.len(), 3);
     assert_eq!(f.tab().active, 1);
     assert_eq!(f.pane().location.path, child);
-    assert!(win.value(STATUS).contains("Could not open"));
+    assert_eq!(win.value(EMPTY_NOTE), "Windows cannot find it");
     f.activate_pane(&win, 0);
     f.action(&win, OPEN_PANE); // no free slot in this column
     assert_eq!(f.tab().panes.len(), 3);
@@ -1760,6 +1894,144 @@ fn background_tab_close_preserves_selected_tab_and_windows_buttons() -> Result<(
     f.change(&win, TAB_X);
     assert_eq!(f.active, 7);
     assert_eq!(f.pane().location.path, PathBuf::from("Test 8"));
+    Ok(())
+}
+
+#[test]
+fn the_tabs_of_a_closed_window_come_back_in_another_one() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("nw-last-window-{}", std::process::id()));
+    let [first, second] = ["first", "second"].map(|name| root.join(name));
+    for folder in [&first, &second] {
+        std::fs::create_dir_all(folder)?;
+        std::fs::write(folder.join("a.txt"), b"a")?;
+    }
+    let store = || Some(new_win::files::menu::Store(root.join("store")));
+    let settle = |win: &Window, f: &mut Files| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while f
+            .tabs
+            .iter()
+            .flat_map(|t| &t.panes)
+            .any(|p| p.pending.is_some())
+        {
+            assert!(std::time::Instant::now() < end, "a folder was not read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            f.ready(win);
+        }
+    };
+    let looks = || Some(looks::Store::new(root.join("data")));
+    let (win, mut f) = fixture()?;
+    (f.commands.store, f.looks) = (store(), looks());
+    f.read(&win, first.clone(), Move::Open);
+    settle(&win, &mut f);
+    f.change(&win, SPLIT);
+    f.activate_pane(&win, 1);
+    f.read(&win, second.clone(), Move::Open);
+    settle(&win, &mut f);
+    // The folder is shown like that from now on.
+    let newest = Sort {
+        column: Column::Modified,
+        descending: true,
+    };
+    f.switch_view(&win, true);
+    f.apply_sort(&win, newest);
+    f.change(&win, ADD_TAB);
+    settle(&win, &mut f);
+    f.read(&win, second.clone(), Move::Open);
+    settle(&win, &mut f);
+    f.change(&win, ADD_TAB);
+    f.change(&win, PREV_TAB);
+    f.change(&win, PREV_TAB);
+    // The file has it too, whatever the workers have done until now.
+    f.looks.as_ref().unwrap().write()?;
+    // Windows can end the session and still ask the window to close.
+    f.event(&win, Event::SessionEnds)?;
+    assert!(new_win::files::last::any(&root.join("store")));
+    assert!(f.close(&win));
+
+    // A new window with nothing but Home gives its place to them.
+    let (win, mut f) = fixture()?;
+    (f.commands.store, f.looks) = (store(), looks());
+    f.tabs = vec![Tab::new(Pane::home(&win))];
+    f.show_tab(&win);
+    // It has nothing that another window could need.
+    assert!(f.close(&win));
+    f.reopen_tab(&win);
+    settle(&win, &mut f);
+    assert_eq!((f.tabs.len(), f.active), (2, 0));
+    let shown: Vec<_> = (f.tabs.iter().flat_map(|t| &t.panes))
+        .map(|p| (&p.location.path, p.view.len(), p.gallery, p.sort))
+        .collect();
+    let other = (&second, 1, true, newest);
+    assert_eq!(shown, [(&first, 1, false, Sort::default()), other, other]);
+    // Only once.
+    f.reopen_tab(&win);
+    assert_eq!(f.tabs.len(), 2);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn a_closed_tab_comes_back_to_its_place_with_its_panes_and_history() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("nw-closed-tab-{}", std::process::id()));
+    let [first, second] = ["first", "second"].map(|name| root.join(name));
+    for folder in [&first, &second] {
+        std::fs::create_dir_all(folder)?;
+        std::fs::write(folder.join("a.txt"), b"a")?;
+    }
+    let (win, mut f) = fixture()?;
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    // Pictures and other parts of a page come between the folders.
+    let settle = |f: &mut Files| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while f.tab().panes.iter().any(|p| p.pending.is_some()) {
+            assert!(std::time::Instant::now() < end, "a folder was not read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            f.ready(&win);
+        }
+    };
+    // Nothing was closed yet.
+    f.key_with_modifiers(&win, VK_T, LIST, ctrl_shift);
+    assert_eq!(f.tabs.len(), 1);
+    f.change(&win, ADD_TAB);
+    f.read(&win, root.clone(), Move::Open);
+    settle(&mut f);
+    f.read(&win, first.clone(), Move::Open);
+    settle(&mut f);
+    f.change(&win, SPLIT);
+    f.activate_pane(&win, 1);
+    f.read(&win, second.clone(), Move::Open);
+    settle(&mut f);
+    f.pane_mut().gallery = true;
+    f.change(&win, PREV_TAB);
+    f.change(&win, TAB_X + 1);
+    assert_eq!((f.tabs.len(), f.closed.len()), (1, 1));
+    // Without the rows of its folders.
+    let lists = f.closed[0].1.panes.iter();
+    assert!(
+        lists
+            .map(|p| p.location.listing.entries.len())
+            .sum::<usize>()
+            == 0
+    );
+
+    f.key_with_modifiers(&win, VK_T, LIST, ctrl_shift);
+    settle(&mut f);
+    assert_eq!((f.tabs.len(), f.active, f.closed.len()), (2, 1, 0));
+    assert_eq!((f.tab().panes.len(), f.tab().active), (2, 1));
+    let shown = f.tab().panes.iter();
+    let shown: Vec<_> = shown
+        .map(|p| (&p.location.path, p.view.len(), p.gallery))
+        .collect();
+    assert_eq!(shown, [(&first, 1, false), (&second, 1, true)]);
+    f.action(&win, BACK);
+    settle(&mut f);
+    assert_eq!(f.pane().location.path, first);
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }
 

@@ -52,8 +52,6 @@ pub(super) struct Sensors {
     recent: HashMap<Key, VecDeque<(Instant, f64)>>,
     /// The second since 1970 from which the ranges count.
     pub(super) since: Option<u64>,
-    /// The last reading gave nothing.
-    failed: bool,
 }
 
 pub(super) struct Shown {
@@ -218,14 +216,13 @@ impl Sensors {
             }
         }
         self.since.get_or_insert(second(now));
-        self.failed = false;
         self.devices = devices;
     }
 
     fn fresh(&self) -> bool {
         let last = |points: &VecDeque<(Instant, f64)>| points.back().map(|p| p.0);
         let last = self.recent.values().filter_map(last).max();
-        !self.failed && self.known() && last.is_some_and(|at| at.elapsed() < performance::SHORT)
+        self.known() && last.is_some_and(|at| at.elapsed() < performance::SHORT)
     }
 
     pub(super) fn known(&self) -> bool {
@@ -377,12 +374,8 @@ impl Sensors {
     }
 
     /// Whether everything is fine: how far the temperatures are from the limits
-    /// that the devices themselves have. None when no device names one, or when
-    /// the last reading failed and nobody knows.
+    /// that the devices themselves have. None when no device names one.
     pub(super) fn verdict(&self, win: &Window) -> Option<(String, Sheet)> {
-        if self.failed {
-            return None;
-        }
         /// A temperature with a limit.
         struct Heat {
             name: String,
@@ -476,9 +469,13 @@ fn limit_text(win: &Window, kind: Kind, sensor: Sensor, limit: Limit, reached: b
     }
 }
 
-/// The name of a device without its maker, which is clear from its kind.
+/// The name of a device without its maker, which is clear from its kind, and
+/// without the last words of an adapter, which are the same for all of them.
 pub(super) fn brief(name: String) -> String {
-    let name = sections::tidy(name);
+    let mut name = sections::tidy(name);
+    for end in [" LAN Card", " Network Adapter", " Wireless"] {
+        name.truncate(name.trim_end_matches(end).len());
+    }
     match name.split_once(' ') {
         Some(("AMD" | "NVIDIA" | "Intel", model)) => model.into(),
         _ => name,
@@ -575,24 +572,22 @@ impl Manager {
         // Another page has just asked. A speed over so short a time is noise.
         if self.sensors.fresh() {
             if self.sections.shown == Some(Section::Sensors) {
-                self.show_sensors(win, None);
+                self.show_sensors(win);
             }
             return;
         }
-        let monitor = self.sensors.monitor.take();
+        let (monitor, engines) = (self.sensors.monitor.take(), self.engines.clone());
         self.sensors.asked = Some(Instant::now());
         let shown = self.sections.shown;
         let aside =
-            win.minimized() || !matches!(shown, Some(Section::Sensors | Section::Performance));
+            sight::unseen(win) || !matches!(shown, Some(Section::Sensors | Section::Performance));
         self.sensors.reading = self.jobs.submit(move || {
-            let monitor = monitor.map_or_else(Monitor::open, Ok);
-            Reply::Sensors(monitor.map(|mut monitor| {
-                let devices = monitor.sample(aside);
-                (Box::new(monitor), devices)
-            }))
+            let mut monitor = monitor.unwrap_or_else(|| Monitor::open(engines));
+            let devices = monitor.sample(aside);
+            Reply::Sensors(Box::new(monitor), devices)
         });
         if !self.sensors.known() && self.sections.shown == Some(Section::Sensors) {
-            self.show_sensors(win, None);
+            self.show_sensors(win);
         }
     }
 
@@ -606,26 +601,13 @@ impl Manager {
         }
     }
 
-    pub(super) fn sensors_read(
-        &mut self,
-        win: &Window,
-        result: Result<(Box<Monitor>, Vec<Device>)>,
-    ) {
+    pub(super) fn sensors_read(&mut self, win: &Window, monitor: Monitor, devices: Vec<Device>) {
         self.sensors.reading = false;
-        let error = match result {
-            Ok((monitor, devices)) => {
-                self.sensors.limits = monitor.limits().clone();
-                self.sensors.monitor = Some(*monitor);
-                self.sensors_found(win, devices);
-                None
-            }
-            Err(error) => {
-                self.sensors.failed = true;
-                Some(error.message())
-            }
-        };
+        self.sensors.limits = monitor.limits().clone();
+        self.sensors.monitor = Some(monitor);
+        self.sensors_found(win, devices);
         if self.sections.shown == Some(Section::Sensors) {
-            self.show_sensors(win, error);
+            self.show_sensors(win);
         }
     }
 
@@ -653,7 +635,7 @@ impl Manager {
         );
         if win.confirm_action(text, win.tr("Reset", "Скинути"), false) {
             self.sensors.reset();
-            self.show_sensors(win, None);
+            self.show_sensors(win);
         }
     }
 }
@@ -752,9 +734,6 @@ mod tests {
         s.limits.push(("b".into(), Sensor::Temperature, most));
         let (words, _) = s.verdict(&win).unwrap();
         assert!(words.starts_with("Other is dangerously hot"), "{words}");
-        // An old value says nothing about now.
-        s.failed = true;
-        assert!(s.verdict(&win).is_none());
         Ok(())
     }
 
@@ -896,6 +875,7 @@ mod tests {
         let short = [
             ("NVIDIA GeForce RTX 5070", "GeForce RTX 5070"),
             ("Samsung 990 PRO", "Samsung 990 PRO"),
+            ("MediaTek MT7925 Wireless LAN Card", "MediaTek MT7925"),
         ];
         for (name, model) in short {
             assert_eq!(brief(name.into()), model);
@@ -932,7 +912,7 @@ mod tests {
         for keyboard in [false, true] {
             m.open_section(&win, sections::Section::Sensors);
             m.sensors.update(disk("a", Some(40.0)));
-            m.show_sensors(&win, None);
+            m.show_sensors(&win);
             m.layout(&win);
             // The line of the device leads there, no button repeats it.
             assert!(!win.tab_stop(sections::ACTION + 1));
@@ -962,7 +942,7 @@ mod tests {
         let more = [(Sensor::Read, Some(0.0)), (Sensor::Write, None)];
         found[0].sensors.extend(more);
         m.sensors.update(found);
-        m.show_sensors(&win, None);
+        m.show_sensors(&win);
         let list = sections::Section::Sensors.list();
         let mut seek = |text: &str| {
             win.text(SEARCH, text);
@@ -982,7 +962,7 @@ mod tests {
         let mut found = m.sensors.devices.clone();
         found.extend(disk("b", None));
         m.sensors.update(found);
-        m.show_sensors(&win, None);
+        m.show_sensors(&win);
         let line = win.value(settings::BELOW);
         assert!(line.ends_with("disk temperature (Storage)"), "{line}");
         Ok(())

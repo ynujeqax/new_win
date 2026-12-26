@@ -43,7 +43,7 @@ pub struct Tracking {
     pub page: u8,
 }
 
-pub const PAGES: u8 = 12;
+pub const PAGES: u8 = 13;
 
 impl Default for Tracking {
     fn default() -> Self {
@@ -173,7 +173,7 @@ mod tests {
             "tracking.v1\t1\t30\t1\t3\n",
             "tracking.v1\t1\t30\t1\t1\t1\t2\n",
             "tracking.v1\t1\t30\t1\t1\t1\t1\t0\n",
-            "tracking.v1\t1\t30\t1\t1\t1\t1\t12\n",
+            "tracking.v1\t1\t30\t1\t1\t1\t1\t13\n",
             "tracking.v1\t1\t30\t1\t1\t1\t1\t1\t1\n",
             "tracking.v2\t1\t30\t1\n",
         ] {

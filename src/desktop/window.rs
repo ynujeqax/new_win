@@ -313,7 +313,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             OPEN_SETTINGS => emit(Event::OpenSettings),
             tasks::OPEN_START if LEAVING.get() => {}
             tasks::OPEN_START => {
-                paint::keys(w.0 != 0);
                 emit(Event::Open);
                 // A sent message does not return from GetMessage.
                 let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
@@ -321,11 +320,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             tasks::SETTINGS_CHANGED => emit(Event::Settings),
             WM_CLOSE => emit(Event::Close),
+            WM_SETTINGCHANGE if w.0 as u32 == SPI_SETDESKWALLPAPER.0 => glass::changed(),
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 glass::changed();
                 emit(Event::Reflow)
             }
-            glass::CHANGED => whole::refresh(hwnd),
+            glass::CHANGED if IsWindowVisible(hwnd).as_bool() => whole::refresh(hwnd),
+            // It is painted anew when it opens. Only the glass takes long.
+            glass::CHANGED => paint::renew_glass(),
             WM_DESTROY if GetDlgCtrlID(hwnd) as u16 != PANEL => PostQuitMessage(0),
             _ => return DefWindowProcW(hwnd, msg, w, l),
         }
@@ -765,6 +767,14 @@ impl Window {
     }
 
     pub fn uncover(&self) {
+        // The menu can grow later.
+        let mut area = RECT::default();
+        if self.effects && !self.glass && unsafe { GetWindowRect(self.handle, &mut area) }.is_ok() {
+            area.top = area.top.min(self.area.top);
+            glass::arrive(self.handle, area);
+        }
+        // Out of the bar.
+        halo::rise(self.handle, 24);
         halo::uncover_with(self.handle, tasks::show_bar);
     }
 
@@ -861,7 +871,7 @@ impl Window {
         }
         let left = self.area.left + (self.area.right - self.area.left - w) / 2;
         let top = self.area.bottom - p(12) - h;
-        frame.glass = (wanted && !self.glass).then(|| (left, top + p(pad)));
+        frame.glass = (wanted && !self.glass).then(|| (self.handle, (left, top + p(pad))));
         self.field = if frame.covered {
             RECT::default()
         } else {
@@ -1156,6 +1166,26 @@ mod tests {
                 assert!(paint::hint_text(POWER).is_none());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_pointer_that_only_lies_there_marks_nothing_until_it_moves() -> Result<()> {
+        use new_win::start::{menu::Menu, settings::Settings};
+        let mut window = Window::new()?;
+        let menu = Menu::new(window.layout()?, Settings::default());
+        let frame = Frame::build(&menu, window.dpi, Notice::Idle, &Default::default());
+        window.render(frame)?;
+        let at = POINT { x: 5, y: 5 };
+        // Windows tells the place of the pointer only on the desktop in use.
+        window.stationary = Some(at);
+        window.mouse(window.child(POWER), at);
+        assert_eq!(paint::hover(0), 0);
+        window.mouse(window.child(POWER), POINT { x: 6, ..at });
+        assert_eq!(paint::hover(0), POWER);
+        // Back at the same place it is a pointer in use.
+        window.mouse(window.child(POWER), at);
+        assert_eq!(paint::hover(0), POWER);
         Ok(())
     }
 

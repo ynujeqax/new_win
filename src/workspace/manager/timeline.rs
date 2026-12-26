@@ -51,12 +51,18 @@ impl Default for Timeline {
     }
 }
 
-impl Drop for Timeline {
-    fn drop(&mut self) {
+impl Timeline {
+    pub(super) fn keep(&self) {
         if let (Some(store), Some(data)) = (&self.store, &self.data) {
             // The window is gone, there is nobody left to tell.
             let _ = store.save(data);
         }
+    }
+}
+
+impl Drop for Timeline {
+    fn drop(&mut self) {
+        self.keep();
     }
 }
 
@@ -242,7 +248,7 @@ impl Manager {
                 self.expire_records();
             }
             // Without the old parts nothing is recorded and nothing overwritten.
-            Err(error) => self.timeline.error = Some(error.to_string()),
+            Err(error) => self.timeline.error = Some(win.why(&error)),
         }
         self.show_timeline(win);
     }
@@ -452,7 +458,7 @@ impl Manager {
                     "Could not clear the history.",
                     "Не вдалося очистити історію.",
                 );
-                win.error(&format!("{note}\n\n{error}"));
+                win.error(&format!("{note}\n\n{}", win.why(&error)));
             }
         }
     }

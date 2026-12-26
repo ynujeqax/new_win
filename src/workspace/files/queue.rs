@@ -59,6 +59,16 @@ enum Part {
     Done,
 }
 
+/// Whoever started a transfer that takes longer has turned to something else.
+const LONG: Duration = Duration::from_secs(10);
+
+/// Marks the button on the taskbar while another program is in front.
+fn beckon(win: &Window) {
+    if unsafe { GetForegroundWindow() } != win.handle {
+        let _ = unsafe { FlashWindow(win.handle, true) };
+    }
+}
+
 struct Job {
     id: u64,
     transfer: Arc<Transfer>,
@@ -72,6 +82,7 @@ struct Job {
     /// The last question that was on screen.
     asked: u32,
     samples: VecDeque<(Instant, u64)>,
+    began: Instant,
     ended: Option<SystemTime>,
     /// Cut off together with its program. It waits for the user to decide.
     interrupted: bool,
@@ -94,6 +105,18 @@ impl Job {
 
     fn paused(&self) -> bool {
         self.ended.is_none() && (self.status.phase == Phase::Paused || self.status.pausing)
+    }
+
+    /// Both the copies and their originals are here. After an incomplete copy
+    /// "all of them match" would be said about a part, in the place of what is
+    /// missing.
+    fn can_check(&self) -> bool {
+        let s = &self.status;
+        let copied = self.transfer.task == Task::Files && !self.transfer.moving;
+        let whole = s.bytes > 0 && s.files == s.count && s.failed.is_empty();
+        self.ended.is_some()
+            && !self.interrupted
+            && (copied && whole || self.transfer.task == Task::Check)
     }
 
     /// Of ten thousand. Only a finished transfer is complete.
@@ -143,7 +166,7 @@ pub(super) struct Queue {
     /// What each slot shows: the transfer and everything drawn for it.
     slots: Vec<(u64, String)>,
     /// The window was closed and waits for the end.
-    closing: bool,
+    pub(super) closing: bool,
     /// Unfinished transfers of other Files windows.
     others: usize,
     ticked: Option<Instant>,
@@ -180,7 +203,7 @@ impl Queue {
 
     /// The transfer behind a control of the page.
     fn slot(&self, id: u16) -> Option<usize> {
-        let slot = usize::from(id.checked_sub(QUEUE_MAIN)?) % QUEUE_SLOTS;
+        let slot = usize::from(id.checked_sub(QUEUE_CHECK)?) % QUEUE_SLOTS;
         self.at(self.slots.get(slot)?.0)
     }
 
@@ -238,11 +261,11 @@ pub(super) fn title(win: &Window) -> &'static str {
 pub(super) fn create(win: &mut Window) -> Result<()> {
     for id in [QUEUE_NAV, QUEUE_CLEAR]
         .into_iter()
-        .chain(QUEUE_MAIN..QUEUE_ITEM)
+        .chain(QUEUE_CHECK..QUEUE_ITEM)
     {
         win.button(id, "")?;
     }
-    for id in QUEUE_PART..QUEUE_MAIN {
+    for id in QUEUE_PART..QUEUE_CHECK {
         win.label(id)?;
         win.lettering(id, Text::Section);
     }
@@ -338,6 +361,7 @@ fn last_name(path: &Path) -> String {
 fn reason(win: &Window, problem: &Problem) -> String {
     let text = match problem {
         Problem::Changed => win.tr("changed while it was copied", "змінився під час копіювання"),
+        Problem::Differs => win.tr("differs from the original", "відрізняється від оригіналу"),
         Problem::Inside => win.tr(
             "a folder cannot go into itself",
             "папку не можна помістити в неї саму",
@@ -362,7 +386,7 @@ fn reason(win: &Window, problem: &Problem) -> String {
         ),
         Problem::Link => win.tr("links are left out", "посилання пропускаються"),
         Problem::Archive(fault) => return archive::explain(win, fault),
-        Problem::Os(code) => return crate::message::reason(&io::Error::from_raw_os_error(*code)),
+        Problem::Os(code) => return win.why(&io::Error::from_raw_os_error(*code)),
     };
     text.into()
 }
@@ -557,6 +581,7 @@ impl Files {
             worker: None,
             asked: 0,
             samples: VecDeque::new(),
+            began: Instant::now(),
             ended: transfer.interrupted,
             interrupted: transfer.interrupted.is_some(),
             transfer,
@@ -608,6 +633,7 @@ impl Files {
         };
         let job = &mut self.queue.jobs[n];
         job.worker = Some(worker);
+        job.began = Instant::now();
         job.ended = None;
         job.interrupted = false;
         win.timer(QUEUE_TIMER, PERIOD);
@@ -641,8 +667,10 @@ impl Files {
         job.status = job.transfer.status();
         job.ended = Some(SystemTime::now());
         job.samples.clear();
+        let long = job.began.elapsed() >= LONG;
         let (part, failed) = (job.part(), done.failed());
         let unpacks = job.transfer.task == Task::Extract;
+        let checks = job.transfer.task == Task::Check;
         let count = job.status.failed.len() + job.status.left.len();
         // The error says that nothing was done.
         if failed || part == Part::Done && job.status.count == 0 && !job.status.cancelled {
@@ -653,6 +681,9 @@ impl Files {
         }
         self.changed(win, *done);
         self.queue_changed(win);
+        if long {
+            beckon(win);
+        }
         if part == Part::Problem && !failed && !self.queue_shown() {
             let s = &self.queue.jobs[n].status;
             let (files, all) = (s.files, s.count);
@@ -662,6 +693,10 @@ impl Files {
                 format!(
                     "Not everything was extracted\nDone: {files} of {all}. The archive has not changed."
                 )
+            } else if checks && win.uk() {
+                format!("Не всі копії збігаються з оригіналами\nФайлів із проблемами: {count}.")
+            } else if checks {
+                format!("Not every copy matches its original\nFiles with problems: {count}.")
             } else if win.uk() {
                 format!("Не все вдалося\nОб’єктів із проблемами: {count}. Решту завершено.")
             } else {
@@ -817,11 +852,8 @@ impl Files {
             self.queue.told = told;
         }
         signal::publish(win.handle, signal);
-        if !asking
-            && signal.is_some_and(|s| s.asking)
-            && unsafe { GetForegroundWindow() } != win.handle
-        {
-            let _ = unsafe { FlashWindow(win.handle, true) };
+        if !asking && signal.is_some_and(|s| s.asking) {
+            beckon(win);
         }
         self.queue_said(win);
         if self.queue_shown() {
@@ -902,7 +934,12 @@ impl Files {
         } else if signal.paused {
             win.tr("Transfer paused", "Операцію призупинено").into()
         } else {
-            let verb = win.tr("Transferring", "Перенесення файлів");
+            let mut active = self.queue.jobs.iter().filter(|j| j.ended.is_none());
+            let verb = if active.all(|j| j.transfer.task == Task::Check) {
+                win.tr("Comparing files", "Порівняння файлів")
+            } else {
+                win.tr("Transferring", "Перенесення файлів")
+            };
             format!("{verb} {}", percent(win, signal.share / 100))
         };
         Some((Text::StatusTransfer, text, 220))
@@ -1006,7 +1043,7 @@ impl Files {
 
     fn queue_rows(&mut self, win: &Window, a: Area) {
         let focused = win.focused();
-        let focus = (QUEUE_MAIN..QUEUE_END)
+        let focus = (QUEUE_CHECK..QUEUE_END)
             .contains(&focused)
             .then(|| self.queue.slot(focused).map(|n| self.queue.jobs[n].id))
             .flatten();
@@ -1095,7 +1132,7 @@ impl Files {
         }
         self.queue.slots.truncate(slot);
         for slot in slot..QUEUE_SLOTS {
-            for group in [QUEUE_ITEM, QUEUE_MAIN, QUEUE_STOP] {
+            for group in [QUEUE_ITEM, QUEUE_CHECK, QUEUE_MAIN, QUEUE_STOP] {
                 win.hide(group + slot as u16);
             }
         }
@@ -1117,7 +1154,7 @@ impl Files {
         // The focus stays with its transfer when the others move.
         if let Some(id) = focus {
             let at = self.queue.slots.iter().position(|(job, _)| *job == id);
-            let group = focused - (focused - QUEUE_MAIN) % QUEUE_SLOTS as u16;
+            let group = focused - (focused - QUEUE_CHECK) % QUEUE_SLOTS as u16;
             let same = at.map(|slot| group + slot as u16);
             let near = [same, at.map(|slot| QUEUE_ITEM + slot as u16)];
             let next = near.into_iter().flatten().find(|&id| win.tab_stop(id));
@@ -1185,7 +1222,9 @@ impl Files {
         } else {
             win.tr("Remove from the list", "Прибрати зі списку")
         };
-        let commands = [main, Some(("\u{e711}", stop, active))];
+        let compare = win.tr("Compare with the original", "Порівняти з оригіналом");
+        let check = job.can_check().then_some(("\u{e928}", compare, false));
+        let commands = [check, main, Some(("\u{e711}", stop, active))];
         let width = |name: &str, words: bool| match words {
             true => controls::command_width(name, true),
             false => size::TOOL,
@@ -1238,11 +1277,11 @@ impl Files {
         let at = slot as u16;
         let mut right = x + w - if active { 22 } else { 8 };
         let middle = y + if active { 39 } else { 41 };
-        let mut buttons = [QUEUE_MAIN + at, QUEUE_STOP + at].into_iter().zip(commands);
-        let [main, stop] = [buttons.next(), buttons.next()];
+        let [check, main, stop] = commands;
+        let [main, stop] = [(QUEUE_MAIN + at, main), (QUEUE_STOP + at, stop)];
         // From the right end. The crosses of ended transfers are one column.
-        let buttons = if active { [main, stop] } else { [stop, main] };
-        for (id, command) in buttons.into_iter().flatten() {
+        let [first, second] = if active { [main, stop] } else { [stop, main] };
+        for (id, command) in [first, second, (QUEUE_CHECK + at, check)] {
             let Some((mark, name, words)) = command.filter(|_| middle + 16 <= y + h) else {
                 win.hide(id);
                 continue;
@@ -1297,11 +1336,13 @@ impl Files {
             let verb = match (job.transfer.task, job.transfer.moving) {
                 (Task::Extract, _) => win.tr("Extracting", "Розпаковую"),
                 (Task::Pack, _) => win.tr("Archiving", "Архівую"),
+                (Task::Check, _) => win.tr("Comparing", "Порівнюю"),
                 (_, true) => win.tr("Moving", "Переміщую"),
                 (_, false) => win.tr("Copying", "Копіюю"),
             };
             let place = self
                 .place_title(win, &s.destination)
+                .filter(|_| job.transfer.task != Task::Check)
                 .map_or(String::new(), |p| format!(" {} {p}", win.tr("to", "на")));
             format!("{verb} {}{place}", items(win, s.count))
         };
@@ -1361,6 +1402,7 @@ impl Files {
             [one] => last_name(one),
             all => items(win, all.len()),
         };
+        let checks = job.transfer.task == Task::Check;
         let verb = match (s.cancelled, job.transfer.moving) {
             _ if job.interrupted => match (job.transfer.task, job.transfer.moving) {
                 (Task::Extract, _) => win.tr("Extraction interrupted", "Розпакування перервано"),
@@ -1376,12 +1418,25 @@ impl Files {
                 win.tr("Archiving cancelled", "Архівацію скасовано")
             }
             (false, _) if job.transfer.task == Task::Pack => win.tr("Archived", "Додано в архів"),
+            (true, _) if checks => win.tr("Comparison cancelled", "Порівняння скасовано"),
+            (false, _) if checks => win.tr("Compared", "Порівняно"),
             (true, true) => win.tr("Moving cancelled", "Переміщення скасовано"),
             (true, false) => win.tr("Copying cancelled", "Копіювання скасовано"),
             (false, true) => win.tr("Moved", "Переміщено"),
             (false, false) => win.tr("Copied", "Скопійовано"),
         };
         let mut facts = Vec::new();
+        if checks && s.count > 0 && s.files == s.count {
+            let one = win.tr(
+                "the copy matches its original",
+                "копія збігається з оригіналом",
+            );
+            let all = win.tr(
+                "all copies match their originals",
+                "усі копії збігаються з оригіналами",
+            );
+            facts.push(if s.count == 1 { one } else { all }.to_owned());
+        }
         if job.interrupted {
             if job.transfer.task != Task::Files {
                 let again = win.tr("start it again if you need it", "за потреби почніть знову");
@@ -1461,6 +1516,13 @@ impl Files {
         let job = &self.queue.jobs[n];
         let active = job.part() == Part::Active;
         match id {
+            QUEUE_CHECK..QUEUE_MAIN if job.can_check() => {
+                let check = Arc::new(job.transfer.check());
+                let old = std::mem::replace(&mut self.queue.jobs[n].transfer, check);
+                if !self.run_transfer(win, n) {
+                    self.queue.jobs[n].transfer = old;
+                }
+            }
             QUEUE_MAIN..QUEUE_STOP if active => {
                 if job.asking() {
                     return self.ask_transfer(win, n);

@@ -25,18 +25,17 @@ pub(super) fn start() -> Option<HWND> {
     tasks::own_window(Surface::Start).filter(|&h| unsafe { IsWindowVisible(h) }.as_bool())
 }
 
-/// `keys` when a key opens it. Start then shows at once where the text goes.
-pub(super) fn toggle_start(win: &Window, keys: bool) {
+pub(super) fn toggle_start(win: &Window) {
     if let Some(start) = start() {
         let _ = unsafe { PostMessageW(Some(start), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     } else {
-        open_start(win, keys);
+        open_start(win);
     }
 }
 
 /// An open Start only comes to the front.
-fn open_start(win: &Window, keys: bool) {
-    if !tasks::own_window(Surface::Start).is_some_and(|h| tasks::open_start(h, keys)) {
+fn open_start(win: &Window) {
+    if !tasks::own_window(Surface::Start).is_some_and(tasks::open_start) {
         launch(win, "--start", None);
     }
 }
@@ -118,6 +117,14 @@ impl Bar {
         win.focus(id);
     }
 
+    fn grant_numbered(&mut self, win: &Window, number: u8, wish: Wish) {
+        if let Some(id) = self.numbered(number.into()) {
+            self.hide_panel(win);
+            self.dismiss(win);
+            self.grant(win, id, wish);
+        }
+    }
+
     pub(super) fn key_command(&mut self, win: &Window, command: Command) -> Result<()> {
         allow_front();
         match command {
@@ -125,13 +132,13 @@ impl Bar {
                 self.remember_front(win);
                 self.hide_panel(win);
                 self.dismiss(win);
-                toggle_start(win, true);
+                toggle_start(win);
             }
             Command::Search => {
                 self.remember_front(win);
                 self.hide_panel(win);
                 self.dismiss(win);
-                open_start(win, true);
+                open_start(win);
             }
             Command::System => {
                 self.keyboard_to(win, START);
@@ -145,6 +152,17 @@ impl Bar {
                 if let Some(id) = self.numbered(n.into()) {
                     self.held = None;
                     self.together(win, |bar| bar.click(win, id))?;
+                }
+            }
+            Command::Another(n) => self.grant_numbered(win, n, Wish::Another),
+            Command::Elevated(n) => self.grant_numbered(win, n, Wish::Elevated),
+            Command::Next(n) => self.grant_numbered(win, n, Wish::Next),
+            Command::Menu(n) => {
+                if let Some(id) = self.numbered(n.into()) {
+                    self.keyboard_to(win, id);
+                    if !self.hidden() {
+                        self.jump_panel(win, id, true)?;
+                    }
                 }
             }
             Command::Programs => {
@@ -202,6 +220,27 @@ mod tests {
                 assert_eq!(GetActiveWindow(), other);
                 DestroyWindow(other)?;
             }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_number_with_alt_opens_the_menu_of_its_program() -> Result<()> {
+        crate::message::tests::unseen(|| {
+            let mut win = Window::isolated(Surface::Bar)?;
+            let mut bar = Bar::build(&mut win, None, Writers::new())?;
+            win.resize_hidden(1440, 48)?;
+            bar.layout(&win);
+            let open = |bar: &Bar| match &bar.overlay {
+                Some(Overlay::Jump(view)) => Some((view.panel.from, view.panel.keyboard())),
+                _ => None,
+            };
+            assert!(bar.visible_app(FIRST + 1) && !bar.visible_app(FIRST + 8));
+            bar.key_command(&win, Command::Menu(1))?;
+            assert_eq!(open(&bar), Some((FIRST + 1, true)));
+            // There is no such program, so nothing changes.
+            bar.key_command(&win, Command::Menu(8))?;
+            assert_eq!(open(&bar), Some((FIRST + 1, true)));
             Ok(())
         })
     }

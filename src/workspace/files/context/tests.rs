@@ -242,7 +242,7 @@ fn the_menu_of_a_folder_and_of_a_file_hold_only_their_own_commands() -> Result<(
         assert!(!labels.contains(&name), "{name}: {labels:?}");
     }
     assert_eq!(menu.labels_of("View")[..2], ["List", "Gallery"]);
-    assert_eq!(menu.labels_of("Sort by").len(), 7);
+    assert_eq!(menu.labels_of("Sort by").len(), 8);
     assert_eq!(menu.labels_of("New")[0], "Folder");
 
     // A file, then a folder.
@@ -393,5 +393,47 @@ fn replacing_a_tab_in_the_same_slot_expires_its_secondary_press() -> Result<()> 
     assert_eq!(f.tab_context(&win, TAB, None), Some(0));
     assert_eq!(f.tab_context(&win, TAB + 1, None), Some(1));
     assert_eq!(f.tab_context(&win, TAB + 2, None), None);
+    Ok(())
+}
+
+#[test]
+fn all_commands_come_once_with_the_thing_that_they_are_about() -> Result<()> {
+    let (_root, win, mut f) = sample("all")?;
+    let list = |f: &mut Files| {
+        let (targets, items, sources) = f.every_command(&win, &[]);
+        assert_eq!(items.len(), sources.len());
+        assert!(items.iter().all(|item| item.row.marked()));
+        let names = items.into_iter().map(|item| (item.row.label, item.from));
+        (targets.len(), names.collect::<Vec<_>>())
+    };
+    let count = |names: &[(String, String)], label: &str| {
+        names.iter().filter(|(name, _)| name == label).count()
+    };
+    let has = |names: &[(String, String)], label: &str, from: &str| {
+        names.contains(&(label.to_owned(), from.to_owned()))
+    };
+    let (targets, names) = list(&mut f);
+    assert_eq!(targets, 1);
+    assert!(!has(&names, "Copy path", "a.txt"));
+    select(&mut f, &win, 1);
+    let (targets, names) = list(&mut f);
+    assert_eq!(targets, 2);
+    for from in ["a.txt", "Renders"] {
+        assert!(has(&names, "Copy path", from), "{names:?}");
+    }
+    assert!(has(&names, "Size", "Sort by") && has(&names, "Home", "Locations"));
+    assert!(has(&names, "Select all", "") && has(&names, "Rename", ""));
+    for label in ["Customize menu…", "Refresh", "Split pane", "New tab"] {
+        assert_eq!(count(&names, label), 1, "{label}");
+    }
+    // What cannot be done now, and the window itself.
+    for label in ["Back", "Next tab", "Next pane", "All commands…"] {
+        assert_eq!(count(&names, label), 0, "{label}");
+    }
+    f.window_command(&win, ADD_TAB)?;
+    assert_eq!((f.tabs.len(), f.pane().is_page()), (2, true));
+    let (targets, names) = list(&mut f);
+    assert_eq!((targets, count(&names, "Next tab")), (0, 1));
+    assert_eq!(count(&names, "Select all"), 0);
     Ok(())
 }

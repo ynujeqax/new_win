@@ -18,7 +18,7 @@ use shell::{
     bin::{Deleted, conflicts, drive_missing, erase, list, missing_folders, restore},
     transfer::{Answer as Reaction, Choice, Conflict},
 };
-use std::{rc::Rc, thread::JoinHandle};
+use std::{collections::HashSet, rc::Rc, thread::JoinHandle};
 use windows::Win32::Foundation::POINT;
 
 const NAMES: [(&str, &str); 4] = [
@@ -359,14 +359,14 @@ impl Files {
                 format!(
                     "{} {}",
                     win.tr("Could not restore.", "Не вдалося відновити."),
-                    crate::message::reason(&e)
+                    win.why(e)
                 )
             }
             (Err(e), Action::Erase) => {
                 format!(
                     "{} {}",
                     win.tr("Could not delete.", "Не вдалося видалити."),
-                    crate::message::reason(&e)
+                    win.why(e)
                 )
             }
             (Ok(_), _) if done < total => {
@@ -393,6 +393,7 @@ impl Files {
 
     /// Filter and sort again. Selected items are found by their place in the bin.
     fn bin_rows(&mut self, win: &Window, kept: &[PathBuf], focus: Option<usize>) {
+        let kept: HashSet<_> = kept.iter().collect();
         let all = self.bin.table.all.clone();
         let (column, descending) = self.bin.sort;
         let sort = Sort {

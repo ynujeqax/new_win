@@ -124,14 +124,15 @@ impl Entry {
             _ => None,
         };
         let order = local::name_order(shown.unwrap_or(&name));
+        let key = name.to_string_lossy().to_lowercase();
         Self {
             folder,
             hidden,
             system: hidden && flags & FILE_ATTRIBUTE_SYSTEM.0 != 0,
             attributes: flags & told.0,
             link,
-            key: name.to_string_lossy().to_lowercase(),
-            order,
+            split: order.len() as u32,
+            keys: [&order[..], key.as_bytes()].concat().into(),
             name,
             size: (!folder && !link).then_some(length),
             modified,
@@ -237,7 +238,7 @@ pub(super) fn entry(row: &FILE_ID_EXTD_DIR_INFO, name: &[u16]) -> io::Result<Ent
 }
 
 /// Opens exactly this folder, not another one that took its place.
-pub(super) fn open_item(folder: &Item) -> io::Result<File> {
+pub(crate) fn open_item(folder: &Item) -> io::Result<File> {
     let (handle, id, _) = local::identity_from_handle(open(folder.path())?, true)?;
     if id != folder.id() {
         return Err(io::ErrorKind::InvalidData.into());
@@ -273,6 +274,8 @@ pub(super) fn read(
         }
         append(data, &mut rows, cancelled)
     })?;
+    // The room for more files would stay as long as the window.
+    rows.shrink_to_fit();
     Ok(known.then_some(rows))
 }
 

@@ -1,12 +1,16 @@
 //! Which processes read and write now, beside the volumes of the Storage page.
 //! Windows counts files, network and devices together here. The disk share alone
 //! needs administrator rights, so the heading must not call this disk activity.
-use super::{performance::bytes, sections::Section, *};
+use super::{
+    performance::bytes,
+    sections::{NAV, Section},
+    *,
+};
 use crate::{
     theme::size,
     workspace::{
         controls::{self, Grid},
-        process_model::Row,
+        process_model::{Row, by_letters},
     },
 };
 use new_win::native::{
@@ -33,6 +37,8 @@ const TOTAL: usize = 5;
 /// Files are read and written in bursts. A line stays between two of them, or
 /// the table would blink.
 const REST: Duration = Duration::from_secs(10);
+/// A speed over a longer pause would not be the present one.
+const PAUSE: Duration = Duration::from_secs(3);
 
 /// The column that sorts the table and whether its greatest value is first.
 #[derive(Clone, Copy)]
@@ -79,7 +85,11 @@ struct Rate {
     moved: Instant,
 }
 
-pub(super) fn create(win: &mut Window) -> Result<()> {
+pub(super) fn create(win: &Window) {
+    win.later(LIST, table);
+}
+
+fn table(win: &Window) -> Result<()> {
     win.list(LIST, &COLUMNS, &[1, 3, 4, 5])?;
     win.name_table(LIST, ("Activity by process", "Активність процесів"));
     let list = win.child(LIST);
@@ -104,6 +114,20 @@ pub(super) fn create(win: &mut Window) -> Result<()> {
 }
 
 impl Activity {
+    /// Forgets the speeds, not what the user has chosen.
+    fn begin(&mut self) {
+        *self = Self {
+            reading: self.reading,
+            order: self.order,
+            chosen: self.chosen.take(),
+            ..Default::default()
+        };
+    }
+
+    fn recent(&self) -> bool {
+        self.at.is_some_and(|at| at.elapsed() < PAUSE)
+    }
+
     fn chosen(&self) -> Option<Instance> {
         match self.chosen.as_ref()?.key {
             Some(Key::Process(pid, started)) => Some((pid, started)),
@@ -153,15 +177,22 @@ impl Activity {
 }
 
 impl Manager {
-    /// A pause on another page must not be averaged into the first value.
-    pub(super) fn restart_activity(&mut self, win: &Window) {
-        let Activity { reading, order, .. } = self.activity;
-        self.activity = Activity {
-            reading,
-            order,
-            chosen: self.activity.chosen.take(),
-            ..Default::default()
-        };
+    /// The mouse comes to the name of the page. A speed needs two moments, and
+    /// the first of them can be now, so the page has less to wait for.
+    pub(super) fn foresee_activity(&mut self, id: u16, msg: &MSG) {
+        let comes = msg.message == WM_MOUSEMOVE && id == NAV + Section::Storage as u16;
+        let known = self.activity.reading || self.activity.recent();
+        if comes && !known && self.sections.shown != Some(Section::Storage) {
+            self.activity.begin();
+            self.activity.reading = self.jobs.submit(|| Reply::Activity(vec![take()]));
+        }
+    }
+
+    /// A long pause on another page must not be averaged into the first value.
+    pub(super) fn open_activity(&mut self, win: &Window) {
+        if !self.activity.recent() {
+            self.activity.begin();
+        }
         self.render_activity(win);
         self.read_activity();
     }
@@ -170,19 +201,22 @@ impl Manager {
         if self.activity.reading {
             return;
         }
-        let first = self.activity.at.is_none();
+        let last = self.activity.at;
         self.activity.reading = self.jobs.submit(move || {
-            let mut found = vec![take()];
-            if first {
-                std::thread::sleep(reading::SPAN);
+            let mut found = Vec::new();
+            if last.is_none() {
                 found.push(take());
             }
+            let passed = last.map_or_default(|at| at.elapsed());
+            std::thread::sleep(reading::SPAN.saturating_sub(passed));
+            found.push(take());
             Reply::Activity(found)
         });
     }
 
     pub(super) fn activity_read(&mut self, win: &Window, found: Vec<Taken>) {
         self.activity.reading = false;
+        let foreseen = self.activity.at.is_none() && found.len() == 1;
         // The lines must not change places under the mouse.
         let steady = self.pointing(LIST);
         let lines = self.activity.rows.iter().filter(|_| steady);
@@ -202,6 +236,10 @@ impl Manager {
         self.sort_activity(&places);
         self.follow_chosen();
         if self.sections.shown == Some(Section::Storage) {
+            if foreseen {
+                // The page has opened meanwhile and needs the other moment.
+                return self.read_activity();
+            }
             self.render_activity(win);
             self.load_icons(win);
             self.section_detail(win, Section::Storage);
@@ -213,20 +251,27 @@ impl Manager {
         let query = self.sections.query(Section::Storage);
         let rows = self.activity.rows.iter();
         rows.filter(|r| {
+            let (pid, started) = r.instance;
             let image = r.image.as_ref();
-            self.model.found(&query, r.instance.0, &r.name, image)
+            self.model
+                .found(&query, (pid, Some(started)), &r.name, image)
         })
         .collect()
     }
 
     /// In the chosen order, below the lines that keep their places.
     fn sort_activity(&mut self, places: &HashMap<Instance, usize>) {
-        let title = |r: &Rate| self.model.title(r.instance.0, &r.name).to_lowercase();
+        // Every title is looked up among all processes, so only once.
+        let rows = self.activity.rows.iter();
+        let titles: HashMap<_, _> = rows
+            .map(|r| (r.instance, self.model.title(r.instance.0, &r.name)))
+            .collect();
+        let by_title = |a: &Rate, b: &Rate| by_letters(&titles[&a.instance], &titles[&b.instance]);
         let place = |r: &Rate| places.get(&r.instance).copied().unwrap_or(usize::MAX);
         let Order(column, descending) = self.activity.order;
         self.activity.rows.sort_by(|a, b| {
             let order = match column {
-                0 => title(a).cmp(&title(b)),
+                0 => by_title(a, b),
                 1 => a.instance.0.cmp(&b.instance.0),
                 2 => a.image.cmp(&b.image),
                 3 => a.read.total_cmp(&b.read),
@@ -238,7 +283,7 @@ impl Manager {
             place(a)
                 .cmp(&place(b))
                 .then(order)
-                .then_with(|| title(a).cmp(&title(b)))
+                .then_with(|| by_title(a, b))
                 .then(a.instance.0.cmp(&b.instance.0))
         });
     }
@@ -307,7 +352,12 @@ impl Manager {
         let icons = self.icons.shared();
         win.rows(
             LIST,
-            Rc::new(rows::Lines { rows, marks, icons }),
+            Rc::new(rows::Lines {
+                rows,
+                marks,
+                icons,
+                several: false,
+            }),
             selected,
             false,
         );
@@ -422,6 +472,7 @@ mod tests {
             cpu_ticks: None,
             bytes,
             paused: false,
+            session: None,
         }
     }
 
@@ -479,12 +530,39 @@ mod tests {
                 assert_eq!(order(&m), expected, "{column}");
             }
             // A pause starts the speeds again but keeps the order.
-            m.restart_activity(&win);
-            assert_eq!(m.activity_order(), (0, false));
+            m.activity.at = Some(start - PAUSE);
+            m.open_activity(&win);
+            assert_eq!((order(&m), m.activity_order()), (vec![], (0, false)));
         };
         std::thread::spawn(move || crate::message::tests::unseen(work))
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn the_mouse_on_the_name_of_the_page_begins_the_speeds() -> Result<()> {
+        let mut win = Window::isolated(Surface::Manager)?;
+        let mut m = Manager::new(&mut win)?;
+        let moved = MSG {
+            message: WM_MOUSEMOVE,
+            ..Default::default()
+        };
+        m.foresee_activity(NAV + Section::Services as u16, &moved);
+        assert!(!m.activity.reading);
+        m.foresee_activity(NAV + Section::Storage as u16, &moved);
+        assert!(m.activity.reading);
+        m.open_section(&win, Section::Storage);
+        let start = Instant::now();
+        read(&mut m, &win, start, &[(1, [0, 0])]);
+        assert!(m.activity.reading, "the other moment");
+        let later = start + Duration::from_secs(1);
+        read(&mut m, &win, later, &[(1, [5, 0])]);
+        assert_eq!(order(&m), [1]);
+        // A moment later the speeds are still there.
+        m.open_section(&win, Section::Services);
+        m.open_section(&win, Section::Storage);
+        assert_eq!(order(&m), [1]);
+        Ok(())
     }
 
     #[test]
@@ -557,7 +635,8 @@ mod tests {
         assert_eq!(chosen(&m), Some(2));
         // The page starts to measure again. It still knows the process, but
         // Delete waits until there is a line to see.
-        m.restart_activity(&win);
+        m.activity.at = Some(start - PAUSE);
+        m.open_activity(&win);
         read(&mut m, &win, second(17), &[(2, [51, 0]), (3, [11, 0])]);
         assert_eq!((order(&m), chosen(&m)), (vec![], None));
         read(&mut m, &win, second(18), &[(2, [51, 0]), (3, [11, 0])]);

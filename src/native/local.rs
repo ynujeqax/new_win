@@ -1,7 +1,9 @@
 //! Shared limits for background work on the local file system.
+pub mod contents;
 pub mod image;
 mod listed;
 pub mod media;
+pub mod origin;
 pub mod pdf;
 mod stream;
 mod volume;
@@ -28,7 +30,7 @@ use windows::{
         Storage::FileSystem::*,
         System::{SystemInformation::GetLocalTime, Time::*, WindowsProgramming::DRIVE_FIXED},
     },
-    core::PCWSTR,
+    core::{HSTRING, PCWSTR},
 };
 const SKIP: u32 = FILE_ATTRIBUTE_REPARSE_POINT.0
     | FILE_ATTRIBUTE_OFFLINE.0
@@ -83,10 +85,14 @@ pub(crate) fn name_order(name: &OsStr) -> Vec<u8> {
             LPARAM(0),
         )
     };
-    key.iter()
-        .flat_map(|w| w.to_ne_bytes())
-        .take(len.max(0) as usize)
-        .collect()
+    let len = len.max(0) as usize;
+    let words = &key[..len.div_ceil(2).min(key.len())];
+    let mut bytes = Vec::with_capacity(2 * words.len());
+    for word in words {
+        bytes.extend_from_slice(&word.to_ne_bytes());
+    }
+    bytes.truncate(len);
+    bytes
 }
 
 pub(crate) fn equal_name(first: &[u16], second: &[u16]) -> bool {
@@ -102,6 +108,43 @@ impl std::fmt::Display for Excluded {
     }
 }
 impl std::error::Error for Excluded {}
+
+/// The flags of a file or folder itself, never of what a link leads to. Asked
+/// for every folder above a file, so they are read without opening it.
+fn attributes(path: &Path) -> io::Result<u32> {
+    // Longer paths need a prefix, which the standard library adds.
+    const SHORT: usize = 240;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut flags = INVALID_FILE_ATTRIBUTES;
+    if name.len() <= SHORT {
+        flags = unsafe { GetFileAttributesW(PCWSTR(name.as_ptr())) };
+    }
+    if flags == INVALID_FILE_ATTRIBUTES {
+        // The long way also finds the reason.
+        return Ok(fs::symlink_metadata(path)?.file_attributes());
+    }
+    Ok(flags)
+}
+
+/// Functions outside the standard library need the prefix for long paths.
+pub(crate) fn long(path: &Path) -> HSTRING {
+    let text = path.as_os_str();
+    let known = path.to_string_lossy();
+    if text.encode_wide().count() < 240 || known.starts_with(r"\\?\") {
+        return text.into();
+    }
+    let mut full = OsString::from(r"\\?\");
+    match known.strip_prefix(r"\\") {
+        Some(_) => {
+            full.push("UNC");
+            // One of the two leading separators stays.
+            let share: Vec<u16> = text.encode_wide().skip(1).collect();
+            full.push(OsString::from_wide(&share));
+        }
+        None => full.push(text),
+    }
+    full.as_os_str().into()
+}
 
 fn local_metadata(path: &Path, excluded: &[FILE_ID_INFO]) -> io::Result<fs::Metadata> {
     let mut components = path.components();
@@ -147,8 +190,7 @@ fn local_metadata(path: &Path, excluded: &[FILE_ID_INFO]) -> io::Result<fs::Meta
             }
         }
         current.push(name);
-        let attributes = fs::symlink_metadata(&current)?.file_attributes();
-        if attributes & SKIP != 0 {
+        if attributes(&current)? & SKIP != 0 {
             return Err(io::ErrorKind::Unsupported.into());
         }
     }
@@ -381,10 +423,25 @@ pub fn preview(path: &Path) -> io::Result<crate::files::Text> {
     crate::files::text_preview(file)
 }
 
+/// A damaged file may surprise the code that reads it. Then only this file
+/// cannot be shown, and whoever waits for it still gets an answer.
+pub fn guarded<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
+        .unwrap_or_else(|_| Err(io::ErrorKind::InvalidData.into()))
+}
+
 /// Match the open handle before reading, then check that the path still
 /// names that file before allowing the result to be displayed.
 pub fn preview_item(item: &crate::start::paths::Item) -> io::Result<crate::files::Text> {
-    read_item(item, |file| crate::files::text_preview(file))
+    read_item(item, |file| words(item.path(), file))
+}
+
+/// The beginning of a text file, or the first words of a document.
+fn words(path: &Path, file: &File) -> io::Result<crate::files::Text> {
+    match guarded(|| contents::beginning(path))? {
+        Some(text) => Ok(text),
+        None => crate::files::text_preview(file),
+    }
 }
 
 /// The names in an archive. A file that is only in the cloud stays there.
@@ -395,6 +452,16 @@ pub fn archive_item(
 ) -> io::Result<Result<super::archive::Summary, super::archive::Fault>> {
     read_item(item, |_| {
         Ok(super::archive::inspect(item.path(), limit, stop))
+    })
+}
+
+pub fn archive_names(
+    item: &crate::start::paths::Item,
+    limit: std::time::Duration,
+    go: impl Fn() -> bool,
+) -> io::Result<Result<super::archive::List, super::archive::Fault>> {
+    read_item(item, |_| {
+        Ok(super::archive::names(item.path(), Some(limit), go))
     })
 }
 
@@ -435,16 +502,10 @@ fn ticks(time: SystemTime) -> Option<u64> {
     }
 }
 
-/// "Today, 15:10" for recent files and "19 Dec 2026, 18:09" for older ones.
+/// "Today, 15:10" or "Yesterday, 09:40" for recent files and "19 Dec 2026, 18:09"
+/// for the others.
 pub fn short_date(time: SystemTime, uk: bool) -> Option<String> {
     short_filetime(ticks(time)?, uk)
-}
-
-/// The clock of a time that was today.
-fn today(ticks: u64) -> Option<String> {
-    let (at, now) = (local_time(ticks)?, unsafe { GetLocalTime() });
-    ((at.wYear, at.wMonth, at.wDay) == (now.wYear, now.wMonth, now.wDay))
-        .then(|| format!("{:02}:{:02}", at.wHour, at.wMinute))
 }
 
 fn month(names: &'static str, at: &SYSTEMTIME) -> Option<&'static str> {
@@ -470,15 +531,16 @@ pub fn full_date(time: SystemTime, uk: bool) -> Option<String> {
 /// names that Windows gives them, as in all other dates.
 pub fn short_filetime(ticks: u64, uk: bool) -> Option<String> {
     let at = local_time(ticks)?;
-    let clock = format!("{:02}:{:02}", at.wHour, at.wMinute);
-    if let Some(clock) = today(ticks) {
-        return Some(format!(
-            "{}, {clock}",
-            if uk { "Сьогодні" } else { "Today" }
-        ));
-    }
-    let day = Date::new(at.wYear, at.wMonth, at.wDay)?;
-    Some(format!("{}, {clock}", clock::full_date(day, uk)))
+    let date = |at: SYSTEMTIME| Date::new(at.wYear, at.wMonth, at.wDay);
+    let day = date(at)?;
+    let words = match (day.until(date(unsafe { GetLocalTime() })?), uk) {
+        (0, true) => "Сьогодні".into(),
+        (0, false) => "Today".into(),
+        (1, true) => "Учора".into(),
+        (1, false) => "Yesterday".into(),
+        _ => clock::full_date(day, uk),
+    };
+    Some(format!("{words}, {:02}:{:02}", at.wHour, at.wMinute))
 }
 
 fn local_time(ticks: u64) -> Option<SYSTEMTIME> {
@@ -685,6 +747,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reader_that_fails_unexpectedly_only_loses_its_file() {
+        let failed = guarded(|| -> io::Result<()> { panic!("this one is meant to fail") });
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(guarded(|| Ok(1)).unwrap(), 1);
+    }
+
+    #[test]
     fn measurement_lock_also_covers_a_second_process() -> io::Result<()> {
         use std::process::{Command, id};
         const PARENT: &str = "NEW_WIN_MEASUREMENT_TEST_PARENT";
@@ -744,6 +813,24 @@ mod tests {
         let [en, uk] = [false, true].map(|uk| short_filetime(at, uk).unwrap());
         assert!(en.starts_with("20 Dec 2024, "), "{en}");
         assert!(uk.starts_with("20 гру 2024, "), "{uk}");
+    }
+
+    #[test]
+    fn a_day_ends_at_midnight_here_and_only_the_last_two_have_names() {
+        let now = unsafe { GetLocalTime() };
+        let today = Date::new(now.wYear, now.wMonth, now.wDay).unwrap();
+        let begins = |days| clock::midnight(today.by(days).unwrap()).unwrap();
+        let text = |seconds: u64, uk| {
+            let ticks = WINDOWS_EPOCH + seconds * 10_000_000;
+            short_filetime(ticks, uk).unwrap()
+        };
+        assert_eq!(text(begins(0), true), "Сьогодні, 00:00");
+        assert_eq!(text(begins(0) - 1, true), "Учора, 23:59");
+        assert_eq!(text(begins(-1), false), "Yesterday, 00:00");
+        for other in [begins(-1) - 1, begins(1)] {
+            let year = clock::year(other).unwrap().to_string();
+            assert!(text(other, true).contains(&year));
+        }
     }
 
     #[test]

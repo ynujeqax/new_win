@@ -55,6 +55,17 @@ pub struct Item {
     pub progress: Option<super::transfers::Progress>,
 }
 impl Item {
+    /// Whether both look the same. The cards draw pictures that change.
+    pub fn same(&self, other: &Self) -> bool {
+        let look = |i: &Self| {
+            let marks = (i.insert, i.after, i.alert, i.waiting, i.open, i.landing);
+            (i.role, i.mark, i.side, marks, i.progress)
+        };
+        self.card.is_none()
+            && other.card.is_none()
+            && look(self) == look(other)
+            && self.detail == other.detail
+    }
     pub fn program(&self) -> bool {
         matches!(self.role, Role::Icon(_))
     }
@@ -80,16 +91,24 @@ impl Item {
 struct Base {
     /// Windows puts the glass below the pixels that let light through.
     glass: bool,
-    /// The glass of new_win is a part of the ground.
-    own: bool,
+    /// The glass of new_win is a part of the ground of this window.
+    own: Option<HWND>,
     /// The bar on the screen while it is not hidden.
     at: (i32, i32),
+    size: (i32, i32),
     dpi: u32,
     contrast: bool,
     buffer: Option<surface::Surface>,
     /// The dividers with their colours.
     lines: Vec<(RECT, u32)>,
+    /// Drawn loads, the last one used at the end.
+    loads: Vec<(Load, Vec<u32>)>,
 }
+/// What a load is drawn from while nothing touches it: its number, its size and
+/// its place on the bar. The rest changes only together with the whole bar.
+type Load = (Role, String, (i32, i32), i32);
+/// The same few numbers come again and again.
+const LOADS: usize = 16;
 thread_local! {static BASE:RefCell<Base>=RefCell::default();}
 const KEY: u32 = 0x121213;
 
@@ -108,9 +127,15 @@ pub fn material(win: &Window) {
     let glass = surface::backdrop(win.handle, system);
     BASE.with_borrow_mut(|s| {
         s.glass = glass;
-        s.own = wanted && !glass;
+        s.own = (wanted && !glass).then_some(win.handle);
         s.contrast = contrast;
+        s.loads.clear();
     });
+}
+
+/// Whether new_win makes the glass of the bar.
+pub fn own() -> bool {
+    BASE.with_borrow(|s| s.own.is_some())
 }
 
 pub fn update(win: &Window, layout: &Layout) {
@@ -146,16 +171,22 @@ pub fn update(win: &Window, layout: &Layout) {
     }
     let mut place = RECT::default();
     let _ = unsafe { GetWindowRect(win.handle, &mut place) };
-    BASE.with_borrow_mut(|s| {
+    let size = (place.right - place.left, place.bottom - place.top);
+    let at = (place.left, win.bounds.get().bottom - size.1);
+    let changed = BASE.with_borrow_mut(|s| {
+        let new = (&lines, at, size, win.dpi());
+        let changed = (&s.lines, s.at, s.size, s.dpi) != new;
+        (s.at, s.size, s.dpi) = (at, size, win.dpi());
         s.lines = lines;
-        s.at = (
-            place.left,
-            win.bounds.get().bottom - (place.bottom - place.top),
-        );
-        s.dpi = win.dpi();
+        if changed {
+            s.loads.clear();
+        }
+        changed
     });
-    unsafe {
-        let _ = InvalidateRect(Some(win.handle), None, true);
+    if changed {
+        unsafe {
+            let _ = InvalidateRect(Some(win.handle), None, true);
+        }
     }
 }
 
@@ -189,8 +220,8 @@ fn pane(row: &mut [u32], pane: &Pane, at: (i32, i32), y: i32, h: i32) {
     }
 }
 
-/// `x` is where the drawing starts on the bar.
-fn render(dc: HDC, area: RECT, x: i32, paint: impl Fn(HDC), base: &mut Base) {
+/// `x` is where the drawing starts on the bar. False without the buffer.
+fn render(dc: HDC, area: RECT, x: i32, paint: impl Fn(HDC), base: &mut Base) -> bool {
     let size = (area.right, area.bottom);
     let glass = base.glass;
     let contrast = base.contrast;
@@ -214,7 +245,9 @@ fn render(dc: HDC, area: RECT, x: i32, paint: impl Fn(HDC), base: &mut Base) {
     let ok = base.buffer.as_mut().is_some_and(|surface| {
         clear(surface.destination());
         if solid {
-            let own = base.own.then(|| glass::pane(GLASS, base.dpi));
+            let own = base
+                .own
+                .map(|window| glass::pane_for(window, GLASS, base.dpi));
             let at = (base.at.0 + x, base.at.1);
             surface.rows(size, |row, y| match &own {
                 Some(own) => pane(row, own, at, y, size.1),
@@ -236,6 +269,33 @@ fn render(dc: HDC, area: RECT, x: i32, paint: impl Fn(HDC), base: &mut Base) {
         clear(dc);
         draw(dc);
     }
+    ok
+}
+
+/// A load comes every second. One that was drawn before is only copied.
+fn load(dc: HDC, area: RECT, key: Load, paint: impl Fn(HDC), base: &mut Base) {
+    let (size, x) = (key.2, key.3);
+    let width = size.0 as usize;
+    let known = base.loads.iter().position(|(k, _)| *k == key);
+    let known = known.map(|n| base.loads.remove(n));
+    if let (Some((_, pixels)), Some(buffer)) = (&known, &mut base.buffer) {
+        let copy = |row: &mut [u32], y| {
+            row.copy_from_slice(&pixels[y as usize * width..][..width]);
+        };
+        if buffer.draw(dc, size, |_| {}, copy) {
+            return base.loads.extend(known);
+        }
+    }
+    if render(dc, area, x, paint, base)
+        && let Some(buffer) = &mut base.buffer
+    {
+        let mut pixels = Vec::with_capacity(width * size.1 as usize);
+        buffer.rows(size, |row, _| pixels.extend_from_slice(row));
+        if base.loads.len() == LOADS {
+            base.loads.remove(0);
+        }
+        base.loads.push((key, pixels));
+    }
 }
 
 pub fn background(hwnd: HWND, dc: HDC) {
@@ -244,6 +304,8 @@ pub fn background(hwnd: HWND, dc: HDC) {
         let _ = GetClientRect(hwnd, &mut r);
     }
     BASE.with_borrow_mut(|base| {
+        // New glass comes with a new ground.
+        base.loads.clear();
         let lines = base.lines.clone();
         let own = COLORREF(unsafe { GetSysColor(COLOR_WINDOWTEXT) });
         let contrast = base.contrast;
@@ -254,7 +316,7 @@ pub fn background(hwnd: HWND, dc: HDC) {
             }
         };
         render(dc, r, 0, paint, base);
-    })
+    });
 }
 
 fn cell(dc: HDC, (x, y, w, h): (i32, i32, i32, i32), radius: i32, color: COLORREF) {
@@ -665,11 +727,22 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
                     crate::ink::dot(dc, area, 2.0 * half as f32, tone(0xcc294aff));
                 }
                 let y = h - px(7);
+                // The dot of a window becomes the line of the active one.
+                let state = match (b.active, b.count) {
+                    (true, _) => 2.0,
+                    (_, 0) => 0.0,
+                    _ => 1.0,
+                };
+                let now = crate::workspace::controls::way::value(info.hwndItem, "", state);
                 if let Some(now) = item.progress {
                     let line = (cx - px(14), h - px(8), px(28), px(3));
                     progress(dc, line, now, theme, ink, 0xffffff2b);
-                } else if b.active {
-                    block(cx - px(8), y, px(16), px(3), px(2), theme.accent);
+                } else if now > 1.0 {
+                    let least = if b.count > 1 { px(9) } else { px(3) };
+                    let wide = least + ((px(16) - least) as f32 * (now - 1.0)).round() as i32;
+                    let share = ((now - 1.0) * 255.0) as u32;
+                    let color = crate::ink::blend(tone(0xb7b7b7ff), theme.accent, share);
+                    block(cx - wide / 2, y, wide, px(3), px(2), color);
                 } else if b.count > 0 {
                     let places: &[i32] = if b.count > 1 { &[-3, 3] } else { &[0] };
                     for place in places {
@@ -744,7 +817,17 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
             MapWindowPoints(Some(info.hwndItem), Some(bar), &mut from);
         }
     }
-    BASE.with_borrow_mut(|base| render(info.hDC, r, from[0].x, draw, base));
+    let x = from[0].x;
+    let still = !(theme.contrast || focus || pressed || hot || b.active || item.open);
+    BASE.with_borrow_mut(|base| match item.role {
+        Role::Cpu | Role::Gpu if still => {
+            let key = (item.role, b.label.clone(), (w, h), x);
+            load(info.hDC, r, key, draw, base);
+        }
+        _ => {
+            render(info.hDC, r, x, draw, base);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -855,6 +938,52 @@ mod tests {
             }
             assert!(pictures.windows(2).all(|p| p[0] == p[1]), "{dpi}");
         }
+    }
+
+    #[test]
+    fn a_load_that_comes_again_is_copied_until_the_ground_is_new() {
+        let theme = Theme::new(96);
+        if theme.contrast {
+            return;
+        }
+        let (w, h) = (70, 48);
+        let draw = |label: &str| {
+            let image = surface::Surface::new(w, h).unwrap();
+            let info = DRAWITEMSTRUCT {
+                hDC: image.destination(),
+                rcItem: RECT {
+                    right: w,
+                    bottom: h,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let b = Button {
+                label: label.into(),
+                ..Default::default()
+            };
+            button(&info, &b, &Item::new(Role::Cpu), &theme, 96, false);
+            let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+            pixels.map(|(x, y)| image.sample(x, y)).collect::<Vec<_>>()
+        };
+        let known = || BASE.with_borrow(|s| s.loads.len());
+        BASE.with_borrow_mut(|s| s.glass = true);
+        let (one, two) = (draw("1%"), draw("2%"));
+        assert_ne!(one, two);
+        assert_eq!(known(), 2);
+        assert_eq!((draw("1%"), draw("2%")), (one.clone(), two));
+        assert_eq!(known(), 2);
+        for n in 0..LOADS {
+            draw(&format!("{}%", 10 + n));
+        }
+        assert_eq!(known(), LOADS);
+        assert_eq!(draw("1%"), one);
+
+        let image = surface::Surface::new(w, h).unwrap();
+        background(HWND::default(), image.destination());
+        assert_eq!(known(), 0);
+        BASE.with_borrow_mut(|s| s.glass = false);
+        assert_ne!(draw("1%"), one);
     }
 
     #[test]

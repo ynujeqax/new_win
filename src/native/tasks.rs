@@ -5,12 +5,13 @@ pub mod kept;
 pub mod pins;
 mod startup;
 pub mod tab_pipe;
-use super::processes;
+use super::processes::{self, Held};
 pub use startup::Startup;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
+    sync::{Mutex, OnceLock, PoisonError},
 };
 use windows::{
     Win32::{
@@ -19,10 +20,13 @@ use windows::{
             Dwm::*,
             Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
         },
-        System::Threading::*,
+        System::{
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            Threading::*,
+        },
         UI::{Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
     },
-    core::{BOOL, PCWSTR, Result, w},
+    core::{BOOL, PCWSTR, Result, s, w},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +49,7 @@ impl Surface {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
-    handle: usize,
+    pub(super) handle: usize,
     pub(super) pid: u32,
     started: Option<u64>,
 }
@@ -144,6 +148,19 @@ fn visible(window: HWND) -> bool {
     cloaked == 0
 }
 
+/// Windows puts a picture of its own, the "Ghost", in the place of a window
+/// that does not answer. Only this function without a description leads back,
+/// so a Windows without it gives no owner.
+pub(super) fn behind(ghost: HWND) -> Option<HWND> {
+    type Behind = unsafe extern "system" fn(HWND) -> HWND;
+    let window = unsafe {
+        let user = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let known = GetProcAddress(user, s!("HungWindowFromGhostWindow"))?;
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, Behind>(known)(ghost)
+    };
+    (!window.is_invalid() && window != ghost).then_some(window)
+}
+
 impl Target {
     pub fn capture(window: HWND) -> Option<Self> {
         let pid = pid(window);
@@ -153,7 +170,7 @@ impl Target {
         Some(Self {
             handle: window.0 as usize,
             pid,
-            started: processes::identity(pid).map(|p| p.0),
+            started: processes::started(pid),
         })
     }
 
@@ -167,11 +184,7 @@ impl Target {
         if self.pid == 0 || pid(window) != self.pid {
             return None;
         }
-        let stamp = self.started?;
-        if processes::identity(self.pid)?.0 != stamp {
-            return None;
-        }
-        Some(window)
+        (processes::started(self.pid)? == self.started?).then_some(window)
     }
 
     /// Only for the explicit close button on a preview. Let the target
@@ -190,6 +203,36 @@ impl Target {
             let close = WPARAM(SC_CLOSE as usize);
             PostMessageW(Some(window), WM_SYSCOMMAND, close, LPARAM(0)).is_ok()
         }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The window that really does not answer, with the file of its process.
+    /// None as long as the owner is not certain, for a host of other programs
+    /// and for what Windows and new_win need themselves.
+    pub fn hung(&self) -> Option<(Self, PathBuf)> {
+        let mut window = self.existing()?;
+        if class(window) == "Ghost" {
+            window = behind(window)?;
+        }
+        if !unsafe { IsHungAppWindow(window) }.as_bool() {
+            return None;
+        }
+        let target = Self::capture(window)?;
+        let (started, image) = processes::identity(target.pid)?;
+        let image = image.filter(|_| target.started == Some(started))?;
+        let host = image.file_name()?;
+        let host = host.eq_ignore_ascii_case("ApplicationFrameHost.exe");
+        let needed = [std::process::id(), pid(unsafe { GetShellWindow() })];
+        (!host && !needed.contains(&target.pid)).then_some((target, image))
+    }
+
+    /// Ends the process of the window without asking it.
+    pub fn end(&self) -> std::io::Result<()> {
+        let started = self.started.ok_or(std::io::ErrorKind::NotFound)?;
+        processes::terminate(self.pid, started)
     }
 
     /// Still on the screen, and whether it accepts input. A window behind its
@@ -233,8 +276,12 @@ pub(super) fn foreground(window: HWND) -> bool {
 
 // Ask Windows for both paths through the same API. Launchers may give
 // current_exe() a differently spelled or verbatim path.
-fn own_image() -> Option<PathBuf> {
-    processes::identity(std::process::id())?.1
+fn own_image() -> Option<&'static PathBuf> {
+    static OWN: OnceLock<PathBuf> = OnceLock::new();
+    if OWN.get().is_none() {
+        let _ = OWN.set(processes::identity(std::process::id())?.1?);
+    }
+    OWN.get()
 }
 
 /// A hint only. Receivers reload the validated store, never settings from a message.
@@ -250,11 +297,7 @@ pub const STARTING: u32 = WM_APP + 54;
 pub const OPEN_START: u32 = WM_APP + 50;
 pub const STATUS_CLASS: PCWSTR = w!("new_win.Taskbar.Status");
 
-fn each_window(
-    class: PCWSTR,
-    image: &std::path::Path,
-    mut accept: impl FnMut(HWND) -> bool,
-) -> Option<HWND> {
+fn each_window(class: PCWSTR, mut accept: impl FnMut(HWND) -> bool) -> Option<HWND> {
     let mut after = None;
     let mut seen = HashSet::new();
     while let Ok(hwnd) = unsafe { FindWindowExW(None, after, class, None) } {
@@ -262,9 +305,10 @@ fn each_window(
             break;
         }
         after = Some(hwnd);
-        if processes::identity(pid(hwnd)).is_some_and(|(_, exe)| exe.as_deref() == Some(image))
-            && accept(hwnd)
-        {
+        let own = own_image().is_some_and(|own| {
+            processes::identity(pid(hwnd)).is_some_and(|(_, image)| image.as_ref() == Some(own))
+        });
+        if own && accept(hwnd) {
             return Some(hwnd);
         }
     }
@@ -294,9 +338,8 @@ pub fn notify_pins() {
 }
 
 fn notify(message: u32, classes: &[PCWSTR]) {
-    let Some(image) = own_image() else { return };
     for &class in classes {
-        each_window(class, &image, |hwnd| {
+        each_window(class, |hwnd| {
             unsafe {
                 let _ = PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0));
             }
@@ -307,14 +350,11 @@ fn notify(message: u32, classes: &[PCWSTR]) {
 
 /// A matching class name alone is insufficient for inter-component routing.
 pub fn own_window(surface: Surface) -> Option<HWND> {
-    each_window(surface.class(), &own_image()?, |_| true)
+    each_window(surface.class(), |_| true)
 }
 
 /// What the running processes of this program show. They all share one file.
 pub fn own_parts() -> Vec<(u32, Surface)> {
-    let Some(image) = own_image() else {
-        return Vec::new();
-    };
     let mut parts = Vec::new();
     // The bar keeps a Start ready, so it goes first.
     for part in [
@@ -323,7 +363,7 @@ pub fn own_parts() -> Vec<(u32, Surface)> {
         Surface::Manager,
         Surface::Start,
     ] {
-        each_window(part.class(), &image, |hwnd| {
+        each_window(part.class(), |hwnd| {
             parts.push((pid(hwnd), part));
             false
         });
@@ -334,12 +374,9 @@ pub fn own_parts() -> Vec<(u32, Surface)> {
 /// Puts the bars on the display of a window that is about to cover it below that
 /// window. They notice a full screen themselves, but only some frames later.
 pub fn bars_below(hwnd: HWND) {
-    let Some(image) = own_image() else {
-        return;
-    };
     let display = |h| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
     for class in [Surface::Bar.class(), STATUS_CLASS] {
-        each_window(class, &image, |bar| {
+        each_window(class, |bar| {
             if display(bar) == display(hwnd) {
                 let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
                 let _ = unsafe { SetWindowPos(bar, Some(hwnd), 0, 0, 0, 0, still) };
@@ -417,7 +454,7 @@ pub fn show_own(surface: Surface) -> bool {
 
 /// Start can be ready and hidden. It takes the foreground itself then. False
 /// when it is just closing, so that nobody waits for a window that goes away.
-pub fn open_start(start: HWND, keys: bool) -> bool {
+pub fn open_start(start: HWND) -> bool {
     unsafe {
         if IsWindowVisible(start).as_bool() {
             foreground(start);
@@ -425,9 +462,9 @@ pub fn open_start(start: HWND, keys: bool) -> bool {
         }
         let _ = AllowSetForegroundWindow(pid(start));
         let mut taken = 0;
-        let (keys, zero) = (WPARAM(keys.into()), LPARAM(0));
+        let (zero, none) = (WPARAM(0), LPARAM(0));
         let how = SMTO_ABORTIFHUNG;
-        SendMessageTimeoutW(start, OPEN_START, keys, zero, how, 200, Some(&mut taken));
+        SendMessageTimeoutW(start, OPEN_START, zero, none, how, 200, Some(&mut taken));
         taken != 0
     }
 }
@@ -517,11 +554,8 @@ fn class(window: HWND) -> String {
 /// The part of a work area that is left for menus and questions. Windows does
 /// not count a bar that hides itself, but while it is there it covers them.
 pub fn above_bars(mut work: RECT) -> RECT {
-    let Some(image) = own_image() else {
-        return work;
-    };
     for class in [Surface::Bar.class(), STATUS_CLASS] {
-        each_window(class, &image, |bar| {
+        each_window(class, |bar| {
             let mut place = RECT::default();
             let there =
                 unsafe { IsWindowVisible(bar).as_bool() && GetWindowRect(bar, &mut place).is_ok() };
@@ -593,18 +627,22 @@ fn every(process: Option<u32>) -> Result<Windows> {
     Ok(windows)
 }
 
+/// The processes that had a window at the last look. The bar looks at all of
+/// them again and again.
+static OWNERS: Mutex<BTreeMap<u32, Option<Held>>> = Mutex::new(BTreeMap::new());
+
 fn snapshot_for(instance: Option<(u32, u64)>) -> Result<Vec<Task>> {
     let windows = every(instance.map(|(pid, _)| pid))?;
-    let mut owners = HashMap::new();
+    let known = || OWNERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut owners = std::mem::take(&mut *known());
+    owners.retain(|pid, process| {
+        process.as_ref().is_some_and(Held::runs) && windows.handles.iter().any(|w| w.1 == *pid)
+    });
     if let Some((pid, started)) = instance {
-        let identity = processes::identity(pid);
-        if identity
-            .as_ref()
-            .is_none_or(|(actual, _)| *actual != started)
-        {
+        let process = owners.entry(pid).or_insert_with(|| Held::new(pid));
+        if process.as_ref().is_none_or(|p| p.started != started) {
             return Ok(Vec::new());
         }
-        owners.insert(pid, identity);
     }
     let this = own_image();
     let active = unsafe { GetForegroundWindow() };
@@ -619,18 +657,15 @@ fn snapshot_for(instance: Option<(u32, u64)>) -> Result<Vec<Task>> {
         if SHELL.contains(&class.as_str()) {
             continue;
         }
-        let identity = owners
-            .entry(owner)
-            .or_insert_with(|| processes::identity(owner))
-            .as_ref();
+        let process = owners.entry(owner).or_insert_with(|| Held::new(owner));
         let target = Target {
             handle: window.0 as usize,
             pid: owner,
-            started: identity.map(|(t, _)| *t),
+            started: process.as_ref().map(|p| p.started),
         };
-        let image = identity.and_then(|(_, p)| p.as_ref());
+        let image = process.as_ref().and_then(|p| p.image.as_ref());
         let app = match image {
-            Some(p) if Some(p) == this.as_ref() => match class.as_str() {
+            Some(p) if Some(p) == this => match class.as_str() {
                 own if OWN_SHELL.contains(&own) => continue,
                 "new_win.Manager" => AppKey::Manager,
                 "new_win.Files" => AppKey::Files,
@@ -656,6 +691,7 @@ fn snapshot_for(instance: Option<(u32, u64)>) -> Result<Vec<Task>> {
             active: window == active,
         });
     }
+    *known() = owners;
     Ok(result)
 }
 

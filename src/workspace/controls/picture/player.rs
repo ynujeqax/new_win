@@ -7,12 +7,17 @@ use crate::{
 };
 use new_win::native::local::media::{BARS, Media};
 use std::time::Duration;
+use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
 
 const STAGE: u32 = 0x0f0f0f;
 /// Rows under the picture on a full screen.
 const STRIP: i32 = 88;
 /// The corners of the picture on the card.
 const CORNER: i32 = 6;
+/// The room for the handle at both ends of the line of a track.
+const EDGE: i32 = 6;
+/// A bar of a sound and the gap after it.
+const BAR: i32 = 4;
 
 pub(in crate::workspace) struct Player {
     pub media: Media,
@@ -26,6 +31,8 @@ pub(in crate::workspace) struct Player {
     pub controls: Cell<bool>,
     /// The control that draws the track.
     pub track: u16,
+    /// What the last moment showed, see `look`. Nothing after a jump.
+    pub shown: Cell<Option<(u64, i32)>>,
 }
 
 /// Places in the units of the card.
@@ -114,7 +121,28 @@ pub(in crate::workspace) fn clock(time: Duration) -> String {
     }
 }
 
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.plays(false);
+    }
+}
+
 impl Player {
+    /// Whether this is news. Nobody touches the mouse during a film, and
+    /// Windows would let the display sleep. Counts for the calling thread.
+    pub fn plays(&self, on: bool) -> bool {
+        let changed = self.playing.replace(on) != on;
+        if changed && self.video().is_some() {
+            let film = if on {
+                ES_DISPLAY_REQUIRED
+            } else {
+                ES_CONTINUOUS
+            };
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS | film) };
+        }
+        changed
+    }
+
     pub fn video(&self) -> Option<(u32, u32)> {
         let video = self.media.details.video.as_ref()?;
         Some((video.width, video.height))
@@ -135,6 +163,22 @@ impl Player {
                 self.media.position().as_secs_f64() / end.as_secs_f64()
             }
         })
+    }
+
+    /// How far the track of this width is filled: in bars, or in pixels of its
+    /// line.
+    fn reach(&self, width: i32, dpi: u32) -> i32 {
+        let part = |width: i32| (f64::from(width) * self.share()).round() as i32;
+        if self.bars.borrow().is_empty() {
+            part(width - pixels(EDGE, dpi) * 2)
+        } else {
+            (part(width) + pixels(BAR, dpi) - 1) / pixels(BAR, dpi)
+        }
+    }
+
+    /// All that changes in the time and the track while the file plays.
+    pub fn look(&self, width: i32, dpi: u32) -> (u64, i32) {
+        (self.media.position().as_secs(), self.reach(width, dpi))
     }
 
     /// The time on show and the whole one.
@@ -167,7 +211,7 @@ pub(in crate::workspace) fn fit(media: &Media, layout: Layout) {
     }
 }
 
-fn inside(outer: RECT, inner: RECT) -> bool {
+pub(super) fn inside(outer: RECT, inner: RECT) -> bool {
     inner.left >= outer.left
         && inner.top >= outer.top
         && inner.right <= outer.right
@@ -299,19 +343,19 @@ impl Canvas {
         let draw = |dc: HDC| {
             let color = |hex, contrast| if t.contrast { contrast } else { rgb(hex) };
             block(dc, rc, 0, color(STAGE, t.bg));
-            let done = (f64::from(w) * player.share()).round() as i32;
+            let reach = player.reach(w, dpi);
             let rest = color(0x646464, t.muted);
             let bars = player.bars.borrow();
             let middle = h / 2;
             if bars.is_empty() {
-                let edge = p(6);
+                let edge = p(EDGE);
                 let line = |left, right| RECT {
                     left,
                     right,
                     top: middle - p(2),
                     bottom: middle + p(2),
                 };
-                let at = edge + (f64::from(w - edge * 2) * player.share()).round() as i32;
+                let at = edge + reach;
                 let track = if t.contrast {
                     t.muted
                 } else {
@@ -331,26 +375,29 @@ impl Canvas {
                     block(dc, knob, side, t.accent);
                 }
             } else {
-                let count = (w / p(4)).max(1) as usize;
+                let count = (w / p(BAR)).max(1);
                 for n in 0..count {
-                    let from = n * BARS / count;
-                    let to = ((n + 1) * BARS / count).clamp(from + 1, BARS);
+                    let (at, count) = (n as usize, count as usize);
+                    let from = at * BARS / count;
+                    let to = ((at + 1) * BARS / count).clamp(from + 1, BARS);
                     let loud = bars[from..to].iter().copied().fold(0., f32::max);
                     let half = ((loud * (h - p(8)) as f32 / 2.) as i32).max(p(1));
-                    let left = n as i32 * p(4);
+                    let left = n * p(BAR);
                     let bar = RECT {
                         left,
                         right: left + p(2),
                         top: middle - half,
                         bottom: middle + half,
                     };
-                    block(dc, bar, p(2), if left < done { t.accent } else { rest });
+                    block(dc, bar, p(2), if n < reach { t.accent } else { rest });
                 }
             }
             if focus {
                 crate::ink::ring(dc, rc, p(8), p(1), t.accent);
             }
         };
+        // One drawing for all bars.
+        let draw = |dc| crate::ink::together(dc, rc, || draw(dc));
         let mut scratch = self.track_scratch.borrow_mut();
         if !scratch.as_ref().is_some_and(|s| s.fits(w, h)) {
             *scratch = crate::surface::Surface::new(w, h);

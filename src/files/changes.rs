@@ -1,5 +1,6 @@
 //! Tell that a folder has changed since a listing began. A mark is never
 //! cleared by itself: the next listing starts its own watch.
+use crate::native::local::long;
 use std::{
     fmt,
     os::windows::{
@@ -167,7 +168,7 @@ impl Changes {
             return Some(Self(Mutex::new(State::Polled(Instant::now() + PAUSE))));
         }
         let (answer, result) = channel();
-        WATCHER.send((HSTRING::from(path), answer)).ok()?;
+        WATCHER.send((long(path), answer)).ok()?;
         let state = match result.recv_timeout(PATIENCE) {
             Ok(handle) => State::Watched(handle?),
             // The disk of another folder does not answer.
@@ -176,7 +177,14 @@ impl Changes {
         Some(Self(Mutex::new(state)))
     }
 
-    pub(super) fn seen(&self) -> bool {
+    /// For a folder of the program itself on its own disk. Only a thread that
+    /// stays may ask, because the watch ends with it.
+    pub fn watch_here(path: &Path) -> Option<Self> {
+        let handle = Handle::open(&long(path)).ok()?;
+        Some(Self(Mutex::new(State::Watched(handle))))
+    }
+
+    pub fn seen(&self) -> bool {
         match &*self.slot() {
             State::Watched(h) => h.signaled(Duration::ZERO),
             State::Released => true,
@@ -242,7 +250,9 @@ mod tests {
 
     #[test]
     fn a_watch_outlives_the_thread_that_started_it() -> io::Result<()> {
-        let root = std::env::temp_dir().join(format!("nw-watch-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("nw-watch-{}", std::process::id()));
+        // Longer than most functions of Windows take without a prefix.
+        let root = top.join("a".repeat(150)).join("b".repeat(150));
         for name in ["only", "folders"] {
             fs::create_dir_all(root.join(name))?;
         }
@@ -266,7 +276,7 @@ mod tests {
         }
         assert!(listing.changed(), "the change is not forgotten");
         drop(listing);
-        fs::remove_dir_all(root)
+        fs::remove_dir_all(top)
     }
 
     #[test]

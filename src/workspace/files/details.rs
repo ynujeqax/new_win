@@ -271,10 +271,12 @@ fn about_fields(win: &Window, entry: &new_win::files::Entry, about: Option<&Abou
     if entry.folder {
         return Vec::new();
     }
-    let title = Kind::of(Path::new(&entry.name)).map(|kind| match kind {
+    let path = Path::new(&entry.name);
+    let title = Kind::of(path).map(|kind| match kind {
         Kind::Document => win.tr("Pages", "Сторінок"),
         Kind::Media => win.tr("Duration", "Тривалість"),
         Kind::Archive => win.tr("Files", "Файлів"),
+        Kind::Text if local::contents::is_document(path) => win.tr("Words", "Слів"),
         Kind::Text => win.tr("Encoding", "Кодування"),
     });
     // Nothing is read from other files, so nothing can fail.
@@ -717,7 +719,7 @@ impl Files {
             DETAIL_THUMB | DETAIL_VIEW => self.preview(win),
             DETAIL_LABEL => {
                 if let Err(error) = self.label_menu(win, id, None) {
-                    win.error(&error.to_string());
+                    win.error(&win.why(&error.into()));
                 }
             }
             DETAIL_UP => self.scroll_details(win, -1),

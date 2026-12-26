@@ -109,6 +109,8 @@ pub(super) enum Scope<'a> {
 
 #[derive(Default)]
 struct State {
+    /// The button, for what moves in it.
+    hwnd: HWND,
     hot: bool,
     down: bool,
     focus: bool,
@@ -749,25 +751,15 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                         top,
                         bottom: top + p(18),
                     };
-                    let (fill, edge, knob) = match (t.contrast, on) {
-                        (true, true) => (ink, ink, base),
-                        (true, false) => (base, ink, ink),
-                        (false, true) => (accent, accent, rgb(0x222222)),
-                        (false, false) => (rgba(0xffffff1c), rgba(0xdfdfdf99), rgb(0xdfdfdf)),
+                    let light = rgb(0xdfdfdf);
+                    let looks = match t.contrast {
+                        true => [[base, ink, ink], [ink, ink, base]],
+                        false => [
+                            [rgba(0xffffff1c), rgba(0xdfdfdf99), light],
+                            [accent, accent, rgb(0x222222)],
+                        ],
                     };
-                    crate::ink::framed(dc, track, p(18), fill, edge);
-                    let left = if on {
-                        track.right - p(15)
-                    } else {
-                        track.left + p(3)
-                    };
-                    let place = RECT {
-                        left,
-                        right: left + p(12),
-                        top: top + p(3),
-                        bottom: top + p(15),
-                    };
-                    block(dc, place, p(12), knob);
+                    controls::knob::draw(state.hwnd, dc, track, dpi, (&node.label, on), looks);
                     r.left += p(8);
                     r.right -= p(54);
                     (t.body, soft, DT_LEFT)
@@ -909,7 +901,8 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
         FillRect(dc, &area, HBRUSH(brush.0));
         SetBkMode(dc, TRANSPARENT);
     };
-    let state = |v: &Item, pressed: ODS_FLAGS| State {
+    let state = |v: &Item, hwnd, pressed: ODS_FLAGS| State {
+        hwnd,
         hot: v.id == hover,
         focus: frame.keyboard && pressed.0 & ODS_FOCUS.0 != 0,
         down: pressed.0 & ODS_SELECTED.0 != 0,
@@ -927,7 +920,7 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
                     quiet(ground, r);
                 }
             }
-            item(dc, area, v, t, dpi, state(v, ctrl.itemState));
+            item(dc, area, v, t, dpi, state(v, ctrl.hwndItem, ctrl.itemState));
         } else {
             let edge = t.edge(0xffffff30);
             crate::ink::ring(dc, area, pixels(32, dpi), pixels(1, dpi), edge);
@@ -941,7 +934,7 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
                     continue;
                 }
                 let child = unsafe { GetDlgItem(Some(panel), v.id.into()) }.unwrap_or_default();
-                let state = state(v, surface::whole::state(child));
+                let state = state(v, child, surface::whole::state(child));
                 let own = RECT {
                     left: 0,
                     top: 0,
@@ -963,10 +956,11 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
     let whole = (frame.width, frame.height);
     let below = match (frame.glass, frame.own) {
         (true, _) => Below::System,
-        (_, true) => Below::Own,
+        (_, Some(_)) => Below::Own,
         _ => Below::Nothing,
     };
-    let pane = (below == Below::Own).then(|| glass::pane(GLASS, dpi));
+    let own = frame.own.filter(|_| below == Below::Own);
+    let pane = own.map(|window| glass::pane_for(window, GLASS, dpi));
     let at = (frame.at.0 + origin.0, frame.at.1 + origin.1);
     let row = |row: &mut [u32], y| {
         tint(row, (origin.0, origin.1 + y), whole, below, t.contrast);

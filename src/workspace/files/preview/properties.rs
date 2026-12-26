@@ -31,11 +31,19 @@ use windows::Win32::{
 const KINDS: usize = 5;
 /// Around the words of a command of the card.
 const PAD: i32 = 12;
+/// From words to words it is 36, as in every row without frames.
+pub(super) const GAP: i32 = 36 - 2 * PAD;
+
+/// The first mark stands under the names of the facts, so there is a little
+/// less around the words.
+pub(super) fn command_width(name: &str) -> i32 {
+    controls::command_width(name, true) - 2 * (16 - PAD)
+}
 
 /// What the card keeps while its facts are read again.
 #[derive(Default)]
 pub(in crate::workspace::files) struct View {
-    offset: Cell<i32>,
+    pub(super) offset: Cell<i32>,
     /// The farthest offset, and how much of the body is on show.
     room: Cell<(i32, i32)>,
     layout: Cell<Option<Layout>>,
@@ -47,6 +55,9 @@ pub(in crate::workspace::files) struct View {
     copied: bool,
     /// The folder is being drawn as it looks under the card.
     pub(super) aside: bool,
+    pub(super) sum: Option<sum::Sum>,
+    /// Why the last command did nothing.
+    pub(super) refused: Option<String>,
 }
 
 struct Facts {
@@ -250,8 +261,16 @@ impl Files {
         }
         let reading = matches!(self.detail_image(win), gallery::DetailImage::Reading);
         let app = self.about(win).and_then(|about| about.app.clone());
-        if let Some(app) = app.filter(|_| !reading) {
-            let fact = (win.tr("Application", "Програма"), app);
+        let app = app.map(|app| (win.tr("Application", "Програма"), app));
+        let origin = self.about(win).and_then(|about| about.origin.clone());
+        let origin = origin.map(|site| {
+            let site = match site.is_empty() {
+                true => win.tr("the internet", "інтернету").into(),
+                false => site,
+            };
+            (win.tr("Downloaded from", "Завантажено з"), site)
+        });
+        for fact in app.into_iter().chain(origin).filter(|_| !reading) {
             match groups.last_mut() {
                 Some(last) if last.title.is_empty() => last.facts.push(fact),
                 _ => groups.push(Group {
@@ -409,7 +428,10 @@ impl Files {
         self.look_behind(win, false, None);
         let (w, h) = win.size();
         veil(win, |id| {
-            matches!(id, PROPERTIES | PIC_ROUTE | operations::SHOW_ITEM)
+            matches!(
+                id,
+                PROPERTIES | PIC_ROUTE | operations::SHOW_ITEM | CARD_SUM | CARD_TRUST
+            )
         });
         self.detail(win);
         win.place(PROPERTIES, 0, TOP, w, h - TOP);
@@ -425,7 +447,8 @@ impl Files {
             (_, Some(sum)) => Some(self.group_facts(win, sum, lines)),
             _ => self.entry_facts(win, lines),
         };
-        let Some(facts) = facts else { return };
+        let Some(mut facts) = facts else { return };
+        facts.groups.extend(self.sum_groups(win));
         let text = facts.text(win);
         let size = win.size();
         let body = Body::new(facts.groups, Card::width(size.0));
@@ -479,39 +502,32 @@ impl Files {
         win.tool(PREVIEW_BUTTON, Face::SideTool, "\u{e8bb}", close, false);
         win.enable(PREVIEW_BUTTON, true);
         win.place(PREVIEW_BUTTON, l.x + l.width - 44, l.y + 16, 30, 30);
-        let [usual, done] = match self.pane().grouped() {
-            true => [
-                win.tr("Copy paths", "Копіювати шляхи"),
-                win.tr("Paths copied", "Шляхи скопійовано"),
-            ],
-            false => [
-                win.tr("Copy path", "Копіювати шлях"),
-                win.tr("Path copied", "Шлях скопійовано"),
-            ],
+        let usual = match self.pane().grouped() {
+            true => win.tr("Copy paths", "Копіювати шляхи"),
+            false => win.tr("Copy path", "Копіювати шлях"),
         };
         let (glyph, name) = match self.facts.copied {
-            true => ("\u{e73e}", done),
+            true => ("\u{e73e}", win.tr("Copied", "Скопійовано")),
             false => ("\u{e71b}", usual),
         };
-        // The first mark stands under the names of the facts, so there is a
-        // little less around the words.
-        let width = |name| controls::command_width(name, true) - 2 * (16 - PAD);
+        let width = command_width;
         let (x, y) = (l.x + INNER - PAD, Card::foot(l));
         win.tool(PIC_ROUTE, Face::Quiet, glyph, name, false);
-        win.place(PIC_ROUTE, x, y, width(name), BUTTON);
+        // Either name leaves the next command in its place.
+        win.place(PIC_ROUTE, x, y, width(usual), BUTTON);
+        let mut x = x + width(usual) + GAP;
         if self.elsewhere().is_some() {
-            // Either name of the first one leaves the second in its place.
-            // From words to words it is 36, as in every row without frames.
-            let x = x + width(usual).max(width(done)) + 36 - 2 * PAD;
             let name = win.tr("Show in folder", "Показати в папці");
             win.tool(operations::SHOW_ITEM, Face::Quiet, "\u{e8b7}", name, false);
             win.place(operations::SHOW_ITEM, x, y, width(name), BUTTON);
+            x += width(name) + GAP;
         } else {
             if win.focused() == operations::SHOW_ITEM {
                 win.focus(PROPERTIES);
             }
             win.hide(operations::SHOW_ITEM);
         }
+        self.place_sum_commands(win, x, y, l.x + l.width - INNER + PAD);
     }
 
     pub(in crate::workspace::files) fn copy_facts_path(&mut self, win: &Window) {
@@ -534,7 +550,8 @@ impl Files {
 
     /// The button has its usual name again.
     pub(super) fn forget_copied_path(&mut self, win: &Window) {
-        if std::mem::take(&mut self.facts.copied) && self.facts_shown() {
+        let sum = self.forget_copied_sum();
+        if (std::mem::take(&mut self.facts.copied) || sum) && self.facts_shown() {
             self.detail(win);
         }
     }
@@ -564,7 +581,12 @@ impl Files {
         if mods.alt
             || !matches!(
                 id,
-                PROPERTIES | PREVIEW_BUTTON | PIC_ROUTE | operations::SHOW_ITEM
+                PROPERTIES
+                    | PREVIEW_BUTTON
+                    | PIC_ROUTE
+                    | operations::SHOW_ITEM
+                    | CARD_SUM
+                    | CARD_TRUST
             )
         {
             return None;

@@ -10,7 +10,7 @@ pub use firmware::{Case, Firmware, Module, Stick, read as firmware, slots};
 pub use network::{Adapter, State, adapters};
 pub use panels::{Panel, Plug, panels};
 pub use sound::{Format, Sound, sounds};
-use std::{fs::File, io, os::windows::io::AsRawHandle, path::Path};
+use std::{fs::File, io, os::windows::io::AsRawHandle, path::Path, time::Instant};
 use windows::{
     Win32::{
         Devices::DeviceAndDriverInstallation::GUID_DEVCLASS_DISPLAY,
@@ -182,6 +182,75 @@ fn physical(number: u32) -> Option<File> {
     device(&format!(r"\\.\PhysicalDrive{number}")).ok()
 }
 
+/// What a disk has done since Windows counts it.
+pub(super) struct Work {
+    pub path: String,
+    pub number: u32,
+    pub at: Instant,
+    pub counts: DISK_PERFORMANCE,
+}
+
+impl Work {
+    /// How long the disk had nothing to do and the moment, in units of 100 ns.
+    pub fn times(&self) -> (i64, i64) {
+        (self.counts.IdleTime, self.counts.QueryTime)
+    }
+}
+
+/// This does not wake a disk that sleeps.
+pub(super) fn disk_work() -> Vec<Work> {
+    let work = |path: String| {
+        let file = device(&path).ok()?;
+        let mut output = [0; size_of::<DISK_PERFORMANCE>().div_ceil(8)];
+        let written = ask(&file, IOCTL_DISK_PERFORMANCE, None, &mut output)?;
+        let at = Instant::now();
+        Some(Work {
+            number: number(&file)?,
+            counts: answer(&output, written)?,
+            path,
+            at,
+        })
+    };
+    let paths = devices::disk_paths().into_iter();
+    paths.filter_map(work).collect()
+}
+
+/// The disks behind every drive letter. A volume can span several.
+pub(super) fn disk_letters() -> Vec<(char, Vec<u32>)> {
+    letters()
+        .filter(|&letter| local(letter))
+        .filter_map(|letter| {
+            let file = device(&format!(r"\\.\{letter}:")).ok()?;
+            Some((
+                letter,
+                number(&file).map_or_else(|| parts(&file), |n| vec![n]),
+            ))
+        })
+        .collect()
+}
+
+/// The disks of a volume that spans several of them.
+fn parts(volume: &File) -> Vec<u32> {
+    let mut output = [0; 128];
+    let code = IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS;
+    let written = ask(volume, code, None, &mut output).unwrap_or_default();
+    let Some(found) = answer::<VOLUME_DISK_EXTENTS>(&output, written) else {
+        return Vec::new();
+    };
+    let first = std::mem::offset_of!(VOLUME_DISK_EXTENTS, Extents);
+    let room = (written - first) / size_of::<DISK_EXTENT>();
+    let count = room.min(found.NumberOfDiskExtents as usize);
+    let all = unsafe {
+        let all = output
+            .as_ptr()
+            .cast::<u8>()
+            .add(first)
+            .cast::<DISK_EXTENT>();
+        std::slice::from_raw_parts(all, count)
+    };
+    all.iter().map(|part| part.DiskNumber).collect()
+}
+
 /// Now, and where the disk itself calls it too warm and dangerous.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Heat {
@@ -276,15 +345,28 @@ pub fn drives() -> Vec<Drive> {
     NUMBERS.filter_map(disk).map(more).collect()
 }
 
+fn root(letter: char) -> HSTRING {
+    HSTRING::from(format!("{letter}:\\"))
+}
+
+/// A network drive could answer slowly or never.
+fn local(letter: char) -> bool {
+    let kind = unsafe { GetDriveTypeW(&root(letter)) };
+    matches!(kind, DRIVE_FIXED | DRIVE_REMOVABLE)
+}
+
+/// Those that are in use now.
+fn letters() -> impl Iterator<Item = char> {
+    let mask = unsafe { GetLogicalDrives() };
+    let all = ('A'..='Z').enumerate();
+    all.filter_map(move |(n, letter)| (mask & 1 << n != 0).then_some(letter))
+}
+
 fn volume(letter: char) -> Option<Volume> {
-    let root = HSTRING::from(format!("{letter}:\\"));
-    // A network drive could answer slowly or never.
-    if !matches!(
-        unsafe { GetDriveTypeW(&root) },
-        DRIVE_FIXED | DRIVE_REMOVABLE
-    ) {
+    if !local(letter) {
         return None;
     }
+    let root = root(letter);
     let (mut label, mut system) = ([0u16; 261], [0u16; 261]);
     let (mut free, mut total) = (0, 0);
     unsafe {
@@ -311,12 +393,7 @@ pub fn volumes() -> Vec<Volume> {
     let mut before = THREAD_ERROR_MODE::default();
     // An empty card reader must not open a system message.
     let quiet = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&mut before)) };
-    let mask = unsafe { GetLogicalDrives() };
-    let found = ('A'..='Z')
-        .enumerate()
-        .filter(|(n, _)| mask & (1 << n) != 0)
-        .filter_map(|(_, letter)| volume(letter))
-        .collect();
+    let found = letters().filter_map(volume).collect();
     if quiet.is_ok() {
         let _ = unsafe { SetThreadErrorMode(before, None) };
     }

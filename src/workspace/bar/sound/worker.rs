@@ -98,7 +98,7 @@ impl Worker {
                             taps,
                         } => {
                             if audio.is_none() {
-                                audio = Audio::connect().ok();
+                                audio = Audio::connect().map(Audio::watching).ok();
                             }
                             (Some((page, uk, side)), writes, choice, taps)
                         }

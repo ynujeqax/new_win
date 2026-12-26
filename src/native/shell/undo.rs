@@ -4,9 +4,12 @@ use super::{
     operations::{Outcome, other_drive, progress, shell_item, stopped},
     *,
 };
-use crate::files::{
-    FolderOrigin,
-    labels::{Shift, key as identity},
+use crate::{
+    files::{
+        FolderOrigin,
+        labels::{Shift, key as identity},
+    },
+    native::handles::usual,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -171,7 +174,8 @@ fn path(item: Ref<IShellItem>) -> Option<PathBuf> {
 pub(super) fn path_of(item: &IShellItem) -> Option<PathBuf> {
     unsafe {
         let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        take_string(raw).ok().map(Into::into)
+        let path = take_string(raw).ok()?.into_string();
+        Some(path.map_or_else(PathBuf::from, |path| usual(path).into()))
     }
 }
 
@@ -190,6 +194,9 @@ pub(super) struct Journal {
     /// Only results directly in this folder. Windows also reports the contents
     /// of copied folders.
     folder: Option<String>,
+    /// The places that items return to. What Windows reports about the inside
+    /// of a returned folder comes and goes together with it.
+    returns: HashSet<String>,
     shifts: RefCell<Vec<Shift>>,
     /// Objects on their way to another place.
     leaving: RefCell<HashMap<String, Stamp>>,
@@ -229,11 +236,17 @@ impl Journal {
         });
     }
 
+    fn inside(&self, created: &Path) -> bool {
+        let returned = |path: &Path| self.returns.contains(&key(path));
+        !self.returns.is_empty() && !returned(created) && created.ancestors().skip(1).any(returned)
+    }
+
     fn own(&self, created: &Path) -> bool {
         let here = self
             .folder
             .as_ref()
-            .is_none_or(|f| created.parent().is_some_and(|p| key(p) == *f));
+            .is_none_or(|f| created.parent().is_some_and(|p| key(p) == *f))
+            && !self.inside(created);
         let existed = self.existed.contains(&key(created));
         if here && existed {
             self.incomplete.set(true);
@@ -250,11 +263,20 @@ impl Journal {
         }
     }
 
+    /// Some drives give no identity, and without it nothing is taken back.
+    fn unknown(&self, created: &Path) {
+        if self.own(created) {
+            self.incomplete.set(true);
+        }
+    }
+
     fn moved(&self, from: Ref<IShellItem>, to: Ref<IShellItem>, done: HRESULT) {
         let (true, Some(back), Some(now)) = (done.is_ok(), path(from), path(to)) else {
             return;
         };
-        let Ok(stamp) = stamp(&now) else { return };
+        let Ok(stamp) = stamp(&now) else {
+            return self.unknown(&now);
+        };
         // A source that could not be removed keeps what belongs to it.
         let left = self.leaving.borrow_mut().remove(&key(&back));
         if self.follows && left != Some(stamp) {
@@ -316,6 +338,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
             return Ok(());
         }
         let Ok(stamp) = stamp(&path) else {
+            self.0.unknown(&path);
             return Ok(());
         };
         if self.0.follows {
@@ -412,11 +435,20 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 }
 
 /// Nothing changes unless every file is still the one that was recorded and
-/// its old place is free. Runs on a worker, like the operation itself.
-pub fn undo(change: &Undo) -> (io::Result<Outcome>, Vec<Shift>) {
-    let journal = Journal::new(&[], None);
+/// its old place is free. Runs on a worker, like the operation itself. The
+/// second part takes this back, so the change is there again.
+pub fn undo(change: &Undo) -> (io::Result<Outcome>, Undo) {
+    let returns = change.steps.iter().filter_map(|step| match step {
+        Step::Moved { back, .. } => Some(key(back)),
+        _ => None,
+    });
+    let journal = Rc::new(Journal {
+        returns: returns.collect(),
+        follows: true,
+        ..Default::default()
+    });
     let result = take_back(change, journal.clone());
-    (result, journal.take().shifts)
+    (result, journal.take())
 }
 
 fn take_back(change: &Undo, journal: Rc<Journal>) -> io::Result<Outcome> {
@@ -426,6 +458,21 @@ fn take_back(change: &Undo, journal: Rc<Journal>) -> io::Result<Outcome> {
         let mut later = steps[after..].iter();
         later.any(|step| matches!(step, Step::Moved { stamp, .. } if stamp == id))
     };
+    // A folder leaves the bin before the items that go back into it.
+    let parents: HashSet<_> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Moved { back, .. } => back.parent(),
+            _ => None,
+        })
+        .collect();
+    let (first, last): (Vec<(&Path, &Path)>, _) = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Recycled { bin, back } => Some((&**bin, &**back)),
+            _ => None,
+        })
+        .partition(|(_, back)| parents.contains(back));
     for (n, step) in steps.iter().enumerate() {
         let (now, known, back) = match step {
             Step::Moved { now, stamp, back } => (now, Some(stamp), Some(back)),
@@ -441,14 +488,32 @@ fn take_back(change: &Undo, journal: Rc<Journal>) -> io::Result<Outcome> {
         if stamp(back).is_ok_and(|there| there != found && !leaves(&there, n + 1)) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        if !back.parent().is_some_and(Path::is_dir) {
+        let ready = |folder: &Path| folder.is_dir() || first.iter().any(|(_, f)| *f == folder);
+        if !back.parent().is_some_and(ready) {
             return Err(io::ErrorKind::NotFound.into());
         }
     }
     let _sta = Apartment::enter()?;
-    let work: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL)? };
+    restore(first, &journal)?;
+    // A new folder goes only after the items that were moved into it. Together
+    // with them Windows would ask what to do with a folder that is not empty.
+    let (made, moved): (Vec<&Step>, _) = steps
+        .iter()
+        .rev()
+        .partition(|step| matches!(step, Step::Created { .. }));
+    for steps in [moved, made] {
+        if take_back_together(&steps, journal.clone())? == Outcome::Partial {
+            return Ok(Outcome::Partial);
+        }
+    }
+    restore(last, &journal)?;
+    Ok(Outcome::Done)
+}
+
+fn take_back_together(steps: &[&Step], journal: Rc<Journal>) -> io::Result<Outcome> {
     let mut queued = false;
     unsafe {
+        let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         // A copy can have been edited since. Without a bin Windows asks first.
         let flags = FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE;
         let lasting = steps
@@ -457,7 +522,7 @@ fn take_back(change: &Undo, journal: Rc<Journal>) -> io::Result<Outcome> {
         work.SetOperationFlags(flags | progress(lasting))?;
         let sink: IFileOperationProgressSink = Sink(journal).into();
         work.Advise(&sink)?;
-        for step in steps.iter().rev() {
+        for step in steps {
             match step {
                 Step::Moved { now, back, .. } => {
                     let name = back.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -483,27 +548,22 @@ fn take_back(change: &Undo, journal: Rc<Journal>) -> io::Result<Outcome> {
             result?;
         }
     }
-    let bins: HashMap<String, &Path> = steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Recycled { bin, back } => Some((key(bin), &**back)),
-            _ => None,
-        })
-        .collect();
-    if !bins.is_empty() {
-        let result = restore(bins);
-        for step in steps {
-            if let Step::Recycled { bin, .. } = step {
-                super::bin::forget(bin);
-            }
-        }
-        result?;
-    }
     Ok(Outcome::Done)
 }
 
+/// Items of the bin with their old places.
+fn restore(items: Vec<(&Path, &Path)>, journal: &Journal) -> io::Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let result = take_out(&items, journal);
+    items.iter().for_each(|(bin, _)| super::bin::forget(bin));
+    result
+}
+
 /// Moving the file out by hand would leave its record behind in the bin.
-fn restore(mut bins: HashMap<String, &Path>) -> io::Result<()> {
+fn take_out(items: &[(&Path, &Path)], journal: &Journal) -> io::Result<()> {
+    let mut bins: HashMap<_, _> = items.iter().map(|(bin, back)| (key(bin), *back)).collect();
     unsafe {
         let folder: IShellItem =
             SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
@@ -515,6 +575,12 @@ fn restore(mut bins: HashMap<String, &Path>) -> io::Result<()> {
             let Some(item) = slot[0].take() else { break };
             if let Some(back) = path_of(&item).and_then(|p| bins.remove(&key(&p))) {
                 super::bin::undelete(&item, back)?;
+                // To take this back is to delete the item again.
+                if let Ok(stamp) = stamp(back) {
+                    let path = back.to_owned();
+                    let step = Step::Created { path, stamp };
+                    journal.steps.borrow_mut().push(step);
+                }
             }
         }
     }
@@ -569,9 +635,9 @@ mod tests {
         // A new name is not a new file, so its label stays.
         let done = run(&[&one], Change::Rename("ONE.txt".into()));
         assert!(done.shifts.is_empty(), "{done:?}");
-        let (result, shifts) = undo(&done);
+        let (result, back) = undo(&done);
         result.unwrap();
-        assert!(shifts.is_empty(), "{shifts:?}");
+        assert!(back.shifts.is_empty(), "{back:?}");
         let names: Vec<_> = fs::read_dir(&root)
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -664,9 +730,79 @@ mod tests {
             to,
         };
         assert!(done.shifts.contains(&moved(before, there)), "{done:?}");
-        let (result, shifts) = undo(&done);
+        let (result, back) = undo(&done);
         result.unwrap();
-        assert!(shifts.contains(&moved(there, inner(&root))), "{shifts:?}");
+        assert!(
+            back.shifts.contains(&moved(there, inner(&root))),
+            "{back:?}"
+        );
+        // The folder is one step, whatever Windows tells about its inside.
+        assert_eq!(back.len(), 1, "{back:?}");
+        assert_eq!(undo(&back).0.unwrap(), Outcome::Done);
+        assert!(!dir.exists() && other.join(r"dir\inner.txt").exists());
+        fs::remove_dir_all(other.join("dir")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// As on a drive that gives no identities.
+    #[test]
+    fn a_result_without_an_identity_is_not_passed_over_in_silence() -> Result<()> {
+        let _sta = Apartment::enter()?;
+        let root = folder("unknown");
+        let one = root.join("one.txt");
+        let item = shell_item(&one)?;
+        fs::remove_file(&one).unwrap();
+        let sink = || -> (Rc<Journal>, IFileOperationProgressSink) {
+            let journal = Journal::new(&[], None);
+            (journal.clone(), Sink(journal).into())
+        };
+        let done = HRESULT(0);
+        let (moved, watch) = sink();
+        unsafe { watch.PostMoveItem(0, &item, &item, None, done, &item) }?;
+        let (copied, watch) = sink();
+        unsafe { watch.PostCopyItem(0, &item, &item, None, done, &item) }?;
+        for undo in [moved.take(), copied.take()] {
+            assert!(undo.is_empty() && undo.incomplete, "{undo:?}");
+        }
+        fs::remove_dir_all(root).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_taken_back_is_done_again() {
+        let root = folder("redo");
+        let _swept = super::super::bin::Swept::new(&root);
+        let [one, dir, b] = ["one.txt", "dir", "b"].map(|name| root.join(name));
+        let turn = |done: &Undo| {
+            let (result, back) = undo(done);
+            assert_eq!(result.unwrap(), Outcome::Done);
+            back
+        };
+        for action in [
+            Change::Move(b.clone()),
+            Change::Copy(b.clone()),
+            Change::Recycle,
+        ] {
+            let there = || [&one, &dir, &b.join("one.txt"), &b.join("dir")].map(|p| p.exists());
+            let before = there();
+            let done = run(&[&one, &dir], action);
+            let after = there();
+            assert_ne!(before, after);
+            let back = turn(&done);
+            assert_eq!((there(), back.len()), (before, 2), "{back:?}");
+            let again = turn(&back);
+            assert_eq!((there(), again.kind()), (after, done.kind()), "{again:?}");
+            turn(&again);
+            assert_eq!(there(), before);
+        }
+        // Items leave a new folder before it goes, and come after it.
+        let source = Source::Named(one.clone());
+        let (result, _, done) = super::super::operations::gather(&[source], &root, "new");
+        assert_eq!(result.unwrap(), Outcome::Done);
+        let back = turn(&done);
+        assert!(one.exists() && !root.join("new").exists());
+        turn(&turn(&turn(&back)));
+        assert!(!one.exists() && root.join(r"new\one.txt").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

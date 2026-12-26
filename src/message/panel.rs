@@ -149,7 +149,7 @@ unsafe extern "system" fn closed(
 
 /// Windows moves the rows on screen and paints the new ones after that. Here
 /// they change together, with the bar beside them.
-unsafe fn steady(list: HWND, change: impl FnOnce() -> LRESULT) -> LRESULT {
+pub(super) unsafe fn steady(list: HWND, change: impl FnOnce() -> LRESULT) -> LRESULT {
     let ask = |msg| unsafe { SendMessageW(list, msg, None, None).0 };
     let place = || (ask(LB_GETTOPINDEX), ask(LB_GETCURSEL));
     let before = place();
@@ -451,9 +451,9 @@ impl Panel {
             let above = above.unwrap_or(HWND_TOP);
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
             let shade = self.shade.as_ref();
-            for part in shade.map(|s| &s.window).into_iter().chain([&self.window]) {
-                crate::surface::halo::reveal(part.0, || {
-                    let _ = SetWindowPos(part.0, Some(above), 0, 0, 0, 0, flags);
+            for part in shade.map(|s| s.window).into_iter().chain([self.window.0]) {
+                crate::surface::halo::reveal(part, || {
+                    let _ = SetWindowPos(part, Some(above), 0, 0, 0, 0, flags);
                 });
             }
             if let Some(shade) = shade {

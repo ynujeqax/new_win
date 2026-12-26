@@ -121,6 +121,35 @@ fn a_video_shows_its_first_picture_and_the_one_it_moved_to() -> io::Result<()> {
     assert_eq!(corner, Some([0x0f; 3]));
     media.seek(Duration::from_millis(1500))?;
     until("another picture", || blue().is_some_and(|b| b.2 > 200));
+    // At rest Windows makes no pictures, yet a jump and a new size show one.
+    let made = || media.player.IsVideoFrameServerEnabled().unwrap();
+    let rests = || {
+        media.listen();
+        !made()
+    };
+    until("at rest", rests);
+    for (to, blues) in [(0, 0..40), (1500, 200..256), (0, 0..40)] {
+        let start = Instant::now();
+        media.seek(Duration::from_millis(to))?;
+        assert!(made());
+        let right = || blue().is_some_and(|b| blues.contains(&i32::from(b.2)));
+        until("the picture of the other place", right);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        until("at rest again", rests);
+        assert!(right());
+    }
+    media.fit(64, 48, 0, 0);
+    assert_eq!(media.with_frame(|b| (b.width, b.height)), Some((64, 48)));
+    media.fit(128, 96, 6, 0x0f0f0f);
+    media.mute(true)?;
+    media.play()?;
+    until("plays", || {
+        media.listen();
+        made()
+    });
+    until("another picture while it plays", || {
+        blue().is_some_and(|b| b.2 > 200)
+    });
     drop(media);
     // The player lets go of the file a moment later.
     until("closed", || fs::remove_file(&path).is_ok());

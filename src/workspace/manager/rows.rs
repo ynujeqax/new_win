@@ -258,6 +258,10 @@ pub(super) struct Mark {
     pub share: f32,
     pub link: Option<&'static str>,
     pub branch: Option<Branch>,
+    /// See `Rows::depth`.
+    pub depth: Option<usize>,
+    /// The name is quiet: the line only leads to what was found below it.
+    pub way: bool,
     /// The end of the name that is drawn smaller.
     pub suffix: String,
     /// The sign that says the same without room for the words.
@@ -283,11 +287,17 @@ pub(super) struct Lines {
     pub rows: Vec<Vec<String>>,
     pub marks: Vec<Mark>,
     pub icons: Known,
+    /// Ctrl and Shift choose more than one line.
+    pub several: bool,
 }
 
 impl Rows for Lines {
     fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    fn several(&self) -> bool {
+        self.several
     }
 
     fn value(&self, row: usize, column: usize) -> String {
@@ -340,6 +350,14 @@ impl Rows for Lines {
 
     fn branch(&self, row: usize) -> Option<Branch> {
         self.marks.get(row)?.branch
+    }
+
+    fn depth(&self, row: usize) -> Option<usize> {
+        self.marks.get(row)?.depth
+    }
+
+    fn cut(&self, row: usize) -> bool {
+        self.marks.get(row).is_some_and(|m| m.way)
     }
 
     fn suffix(&self, row: usize) -> String {
@@ -405,6 +423,10 @@ pub(super) fn trouble(r: &Row, uk: bool) -> String {
 impl Rows for Processes {
     fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    fn several(&self) -> bool {
+        self.access.is_none()
     }
 
     fn value(&self, row: usize, column: usize) -> String {
@@ -533,7 +555,12 @@ impl Manager {
         } else {
             // What is on screen goes first. A search needs the others too.
             let shown = self.model.rows.iter().filter_map(|r| r.image.as_ref());
-            shown.chain(self.model.images()).cloned().collect()
+            let known = self.icons.known.borrow();
+            // Mostly every icon is known, and each reading asks here.
+            let all = known.len() > KEPT;
+            let files = shown.chain(self.model.images());
+            let files = files.filter(|path| all || !known.contains_key(*path));
+            files.cloned().collect()
         };
         // The names that the page of the startup sorts by.
         let files: Vec<_> = files.into_iter().chain(self.startup_files()).collect();
@@ -658,6 +685,10 @@ impl Manager {
     /// What the button does with the selection. Only in an open group several
     /// lines have one name, there the number says which of them it ends.
     fn command_name(&self, win: &Window) -> String {
+        let several = self.several().len();
+        if several > 0 {
+            return Self::end_all_name(win, several);
+        }
         let index = self.model.index(self.selected.as_ref());
         let child = index.is_some_and(|n| self.model.rows[n].child);
         match self.selected {
@@ -694,7 +725,8 @@ impl Manager {
             &self.command_name(win),
             false,
         );
-        self.of_group() || self.selected.is_some() && !self.file_page
+        let chosen = || self.selected.is_some() || !self.several().is_empty();
+        self.of_group() || !self.file_page && chosen()
     }
 
     /// Belongs to a single process, a group has no such command.
@@ -806,6 +838,7 @@ mod tests {
             single_of: None,
             group: None,
             child: false,
+            place: Default::default(),
         };
         let shown = |total| Processes {
             access: None,

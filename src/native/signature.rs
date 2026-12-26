@@ -1,7 +1,13 @@
 //! Who signed a program. Only this computer is asked: nothing is downloaded and
 //! a revoked certificate is not noticed. A valid signature does not mean that
 //! the program is harmless.
-use std::{fs::File, os::windows::io::AsRawHandle, path::Path};
+use std::{
+    collections::HashMap,
+    fs::File,
+    os::windows::io::AsRawHandle,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use windows::{
     Win32::{
         Foundation::*,
@@ -17,6 +23,11 @@ use windows::{
                 CertGetNameStringW,
             },
             WinTrust::*,
+        },
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        System::{
+            IO::DeviceIoControl,
+            Ioctl::{FSCTL_READ_FILE_USN_DATA, USN_RECORD_V2},
         },
     },
     core::{HRESULT, HSTRING, PCWSTR, w},
@@ -150,7 +161,42 @@ fn in_catalog(path: &HSTRING, file: HANDLE, algorithm: PCWSTR) -> Option<Signatu
     }
 }
 
-/// Reads the whole file, so call it from a worker.
+/// Which content a file has: its disk, its number there, its size, the time of
+/// the last change and the place of that change in the journal of the disk. A
+/// program can set the time back, but not the place in the journal. None where
+/// the disk has no such journal.
+fn content(file: HANDLE) -> Option<[u64; 5]> {
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // The record ends with the name of the file.
+    let mut record = [0u64; 80];
+    let mut got = 0;
+    let usn = unsafe {
+        GetFileInformationByHandle(file, &mut about).ok()?;
+        let (code, size) = (FSCTL_READ_FILE_USN_DATA, size_of_val(&record) as u32);
+        let to = Some(record.as_mut_ptr().cast());
+        DeviceIoControl(file, code, None, 0, to, size, Some(&mut got), None).ok()?;
+        let record = &*record.as_ptr().cast::<USN_RECORD_V2>();
+        (got as usize >= size_of::<USN_RECORD_V2>() && record.MajorVersion == 2)
+            .then_some(record.Usn)?
+    };
+    let long = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    let time = about.ftLastWriteTime;
+    (usn != 0).then_some([
+        about.dwVolumeSerialNumber.into(),
+        long(about.nFileIndexHigh, about.nFileIndexLow),
+        long(about.nFileSizeHigh, about.nFileSizeLow),
+        long(time.dwHighDateTime, time.dwLowDateTime),
+        usn as u64,
+    ])
+}
+
+type Checked = ([u64; 5], Signature);
+/// The files with a valid signature and what they contained then. Any other
+/// answer is not kept: a catalog can still come for the same file.
+static VALID: Mutex<Option<HashMap<PathBuf, Checked>>> = Mutex::new(None);
+
+/// Reads the whole file, so call it from a worker. A file that has not changed
+/// since it was found valid is not read again.
 pub fn read(path: &Path) -> Signature {
     // One handle for all steps, so they are about the same file.
     let Ok(file) = File::open(path) else {
@@ -160,6 +206,27 @@ pub fn read(path: &Path) -> Signature {
         };
     };
     let handle = HANDLE(file.as_raw_handle());
+    let before = content(handle);
+    if let Some(before) = before
+        && let Ok(valid) = VALID.lock()
+        && let Some((content, found)) = valid.as_ref().and_then(|all| all.get(path))
+        && *content == before
+    {
+        return found.clone();
+    }
+    let found = check(path, handle);
+    if let Some(before) = before
+        && found.trust == Trust::Valid
+        && content(handle) == Some(before)
+        && let Ok(mut valid) = VALID.lock()
+    {
+        let all = valid.get_or_insert_default();
+        all.insert(path.into(), (before, found.clone()));
+    }
+    found
+}
+
+fn check(path: &Path, handle: HANDLE) -> Signature {
     let path = HSTRING::from(path);
     let mut subject = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -213,6 +280,18 @@ mod tests {
         assert_ne!(changed.trust, Trust::Valid);
         assert_eq!(changed.publisher, None);
         assert_eq!(read(&copy).trust, Trust::Unknown);
+        // The same size and the same time do not hide a change.
+        std::fs::copy(r"C:\Windows\explorer.exe", &copy).unwrap();
+        assert_eq!(read(&copy).trust, Trust::Valid);
+        assert_eq!(read(&copy).trust, Trust::Valid);
+        let file = File::options().read(true).write(true).open(&copy).unwrap();
+        let time = file.metadata().unwrap().modified().unwrap();
+        std::os::windows::fs::FileExt::seek_write(&file, b"!", middle as u64).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        let changed = read(&copy);
+        std::fs::remove_file(&copy).unwrap();
+        assert_ne!(changed.trust, Trust::Valid);
         let own = read(&std::env::current_exe().unwrap());
         assert_eq!(own.trust, Trust::Missing);
     }

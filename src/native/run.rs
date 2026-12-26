@@ -1,7 +1,7 @@
 //! Opens what the user typed in the "Run new task" window. This is the only
 //! place where free text becomes a program: no command interpreter is involved
 //! and nothing is stored.
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
 use windows::{
     Win32::{
         Foundation::{E_INVALIDARG, ERROR_CANCELLED, HWND},
@@ -85,6 +85,59 @@ pub(super) fn program(command: &str) -> Option<PathBuf> {
     paths.find(|path| path.is_file())
 }
 
+/// The program that a typed name means, such as "cmd" or "code .", and what
+/// follows the name. Only the folders of Windows and of PATH are looked into:
+/// a file of the open folder could pretend to be a part of Windows.
+pub fn known(text: &str) -> Option<(PathBuf, String)> {
+    let text = expanded(text).ok()?;
+    let (name, arguments) = split(&text, |_| false)?;
+    if Path::new(name).file_name()? != name {
+        return None;
+    }
+    let windows = PathBuf::from(expanded("%SystemRoot%").ok()?);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders = [windows.join("System32"), windows]
+        .into_iter()
+        .chain(std::env::split_paths(&path).filter(|folder| on_disk(folder)));
+    let kinds = [".exe", ".com", ".cmd", ".bat"];
+    let lower = name.to_lowercase();
+    let whole = kinds.iter().any(|kind| lower.ends_with(kind));
+    let endings: &[&str] = if whole { &[""] } else { &kinds };
+    for folder in folders {
+        for ending in endings {
+            let file = folder.join(format!("{name}{ending}"));
+            // The link of Windows Terminal can be followed only by the system.
+            if file.symlink_metadata().is_ok_and(|about| !about.is_dir()) {
+                return Some((file, arguments.to_owned()));
+            }
+        }
+    }
+    None
+}
+
+/// A folder in the network could hold the window for long.
+fn on_disk(folder: &Path) -> bool {
+    let first = folder.components().next();
+    let disk = |prefix: PrefixComponent| matches!(prefix.kind(), Prefix::Disk(_));
+    folder.is_absolute() && matches!(first, Some(Component::Prefix(prefix)) if disk(prefix))
+}
+
+/// Starts what `known` has found, in this folder.
+pub fn start(program: &Path, arguments: &str, folder: &Path) -> Result<()> {
+    let _sta = super::shell::Apartment::enter()?;
+    let file = HSTRING::from(program);
+    let folder = HSTRING::from(folder);
+    let started = execute(
+        HWND::default(),
+        &file,
+        &HSTRING::from(arguments),
+        &folder,
+        false,
+    );
+    // A refused elevation is an answer, not a failure.
+    started.or_else(|error| if refused(&error) { Ok(()) } else { Err(error) })
+}
+
 pub fn open(owner: HWND, text: &str, elevated: bool) -> Result<()> {
     let text = expanded(text)?;
     let (file, arguments) = split(&text, Path::is_file).ok_or_else(|| Error::from(E_INVALIDARG))?;
@@ -146,6 +199,43 @@ mod tests {
             "",
         ] {
             assert_eq!(program(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_typed_name_is_looked_for_in_windows_and_in_path_only() {
+        let system = PathBuf::from(expanded(r"%SystemRoot%\System32").unwrap());
+        for (text, file, arguments) in [
+            ("cmd", "cmd.exe", ""),
+            (" CMD.exe  /k dir ", "CMD.exe", "/k dir"),
+            (r#""ping" -n 1"#, "ping.exe", "-n 1"),
+        ] {
+            let found = known(text).unwrap();
+            assert_eq!(found, (system.join(file), arguments.to_owned()));
+        }
+        let shell = known("powershell -NoLogo").unwrap().0;
+        assert!(shell.ends_with(r"WindowsPowerShell\v1.0\powershell.exe"));
+        for text in [
+            "",
+            "no such program 7431",
+            r"System32\cmd",
+            r".\cmd",
+            "..",
+            r"C:\Windows\System32\cmd.exe",
+            "shell:Startup",
+            "drivers",
+        ] {
+            assert_eq!(known(text), None, "{text}");
+        }
+        assert!(on_disk(Path::new(r"C:\Program Files\Git\cmd")));
+        for folder in [
+            r"\\server\share\bin",
+            r"\\?\UNC\server\share",
+            r"C:bin",
+            r"\bin",
+            ".",
+        ] {
+            assert!(!on_disk(Path::new(folder)), "{folder}");
         }
     }
 

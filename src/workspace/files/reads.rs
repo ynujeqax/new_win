@@ -46,10 +46,14 @@ struct Request {
     movement: Move,
     path: PathBuf,
     expected: Option<Expected>,
+    looks: Option<looks::Store>,
 }
 
 impl Request {
     fn run(self) -> Reply {
+        if let Some(looks) = &self.looks {
+            looks.refresh();
+        }
         let result = if cancelled(&self.token) {
             Err(io::ErrorKind::Interrupted.into())
         } else {
@@ -123,9 +127,11 @@ impl Files {
         }
         if !path.is_absolute() {
             self.pane_mut().cancel_read();
-            self.pane_mut().message = win
-                .tr("Enter a full folder path", "Введіть повний шлях до папки")
-                .into();
+            let why = (
+                "There is no such folder or program",
+                "Такої папки чи програми немає",
+            );
+            self.pane_mut().message = win.tr(why.0, why.1).into();
             self.layout(win);
             return;
         }
@@ -210,9 +216,10 @@ impl Files {
             .as_ref()
             .is_some_and(|p| p.matches(&token))
             && self.capture_filter(win, self.pane().kind, self.pane().label);
+        let look = self.looks.as_ref().map(|looks| looks.of(&path));
         for (t, tab) in self.tabs.iter_mut().enumerate() {
             for (i, pane) in tab.panes.iter_mut().enumerate() {
-                let Some(read) = pane.pending.take_if(|p| p.matches(&token)) else {
+                let Some(mut read) = pane.pending.take_if(|p| p.matches(&token)) else {
                     continue;
                 };
                 let open = read.open && t == self.active && tab.active == i;
@@ -223,6 +230,7 @@ impl Files {
                 let mut chosen = None;
                 match result {
                     Ok(listing) => {
+                        read.look = look;
                         let reveal = read.reveal.is_some();
                         if !pane.commit(read, movement, path, listing) {
                             // The visit is gone from history. Keep the list as it was.
@@ -262,8 +270,8 @@ impl Files {
                         } else {
                             format!(
                                 "{} {}",
-                                win.tr("Could not open the folder.", "Не вдалося відкрити папку."),
-                                crate::message::reason(&e)
+                                win.tr(empty::CLOSED.0, empty::CLOSED.1),
+                                win.why(&e)
                             )
                         }
                     }
@@ -296,6 +304,7 @@ impl Files {
                     }
                 }
                 self.dispatch_search(win);
+                self.dispatch_inside(win);
                 if open && chosen.is_some() {
                     self.activate(win);
                 }
@@ -320,6 +329,7 @@ impl Files {
             movement,
             path,
             expected,
+            looks: self.looks.clone(),
         });
         self.dispatch_reads(win);
     }
@@ -420,6 +430,46 @@ mod tests {
                 _ => None,
             });
         assert_eq!(opened, Some(true));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_address_takes_names_of_the_open_folder_and_of_programs() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("nw-names-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(r"cmd\deep"))?;
+        let mut win = Window::isolated(Surface::Files)?;
+        let mut f = Files::new(&mut win, root.clone(), Vec::new())?;
+        let read = |f: &mut Files, win: &Window| {
+            while f.pane().pending.is_some() {
+                let reply = f.jobs.inbox.recv_timeout(Duration::from_secs(5));
+                if let Reply::Directory(token, movement, path, result) = reply.unwrap() {
+                    f.directory(win, token, movement, path, result);
+                }
+            }
+        };
+        let go = |f: &mut Files, win: &Window, text: &str| {
+            win.text(ADDRESS, text);
+            f.event(win, Event::Change(ADDRESS)).unwrap();
+            f.enter(win, ADDRESS, false);
+            read(f, win);
+        };
+        f.initial_read(&win, None, None);
+        read(&mut f, &win);
+        // A folder wins over a program with the same name.
+        go(&mut f, &win, r"CMD\deep");
+        assert_eq!(f.pane().location.path, root.join(r"CMD\deep"));
+        go(&mut f, &win, r"..\..");
+        assert_eq!(f.pane().location.path, root);
+        go(&mut f, &win, r".\cmd");
+        assert!(!f.launching && f.pane().location.path == root.join("cmd"));
+        // Here the name means only the program, and the folder stays open.
+        go(&mut f, &win, "cmd /k dir");
+        assert!(f.launching && f.pane().location.path == root.join("cmd"));
+        assert_eq!(win.value(ADDRESS), root.join("cmd").display().to_string());
+        f.launching = false;
+        go(&mut f, &win, "no such program 7431");
+        assert!(!f.launching && f.pane().message.contains("folder or program"));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

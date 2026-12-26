@@ -30,6 +30,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ffi::OsString,
+    io,
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     rc::Rc,
@@ -42,6 +43,7 @@ use windows::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject},
             LibraryLoader::{GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
             Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE},
+            SystemInformation::GetLocalTime,
             SystemServices::*,
         },
         UI::{
@@ -55,7 +57,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, Error, HSTRING, PCWSTR, Result, w},
+    core::{BOOL, Error, HSTRING, Owned, PCWSTR, Result, w},
 };
 
 pub const WAKE: u32 = WM_APP + 12;
@@ -77,6 +79,8 @@ thread_local! {
     // Where a page is printed, as soon as its ground is there.
     static GROUND:Cell<HDC>=const {Cell::new(HDC(std::ptr::null_mut()))};
     static NEXT:RefCell<Option<Picture>>=const {RefCell::new(None)};
+    /// The page can have changed since `NEXT` was drawn.
+    static LATE:Cell<bool>=const {Cell::new(false)};
     /// The memory of the page before, while a border is dragged.
     static SPARE:RefCell<Option<Rc<Stage>>>=const {RefCell::new(None)};
     // The same page over the window until the window has it.
@@ -93,6 +97,8 @@ thread_local! {
 pub enum Event {
     CaptureLost,
     Close,
+    /// Windows is about to end this process without closing its windows.
+    SessionEnds,
     Layout,
     Theme,
     EdgeChanged,
@@ -261,6 +267,28 @@ pub(super) fn corner(hwnd: HWND) -> (i32, i32) {
     (at.x, at.y)
 }
 
+/// What the display shows while the next page is made.
+struct Display {
+    size: (i32, i32),
+    base: chrome::Base,
+    /// The visible controls, the highest first.
+    controls: Vec<(HWND, RECT, Option<controls::Seen>)>,
+    /// What waited to be painted.
+    waits: Vec<RECT>,
+}
+
+/// All of these rectangles together.
+fn region(parts: &[RECT]) -> Owned<HRGN> {
+    unsafe {
+        let all = Owned::new(CreateRectRgn(0, 0, 0, 0));
+        for part in parts {
+            let part = Owned::new(CreateRectRgnIndirect(part));
+            CombineRgn(Some(*all), Some(*all), Some(*part), RGN_OR);
+        }
+        all
+    }
+}
+
 /// A page that is drawn aside.
 struct Picture {
     stage: Rc<Stage>,
@@ -279,12 +307,14 @@ impl Picture {
         self.stage.dc()
     }
 
-    fn show(&self, hwnd: HWND) -> bool {
+    /// Only the `part` of it that was drawn, if there is one.
+    fn show(&self, hwnd: HWND, part: Option<HRGN>) -> bool {
         unsafe {
             let caret = HideCaret(None).is_ok();
             // Not clipped by the controls. One from before the drawing
             // can be out of date by now and would take the picture in vain.
             let target = GetDCEx(Some(hwnd), None, DCX_CACHE);
+            SelectClipRgn(target, part);
             let (w, h) = self.size;
             let shown = BitBlt(target, 0, 0, w, h, Some(self.dc()), 0, 0, SRCCOPY).is_ok();
             ReleaseDC(Some(hwnd), target);
@@ -356,7 +386,7 @@ fn size_ahead(hwnd: HWND, to: &RECT) {
     } else if known && fits {
         NEXT.with_borrow(|page| {
             if let Some(page) = page {
-                page.show(hwnd);
+                page.show(hwnd, None);
             }
             // The shadow is a window of its own and must not go before this one.
             match page {
@@ -395,6 +425,22 @@ fn jump_ahead(hwnd: HWND, to: &RECT) {
     AHEAD.set(None);
     let _ = unsafe { DwmFlush() };
     put_lid(lid);
+}
+
+/// Lists name today and yesterday, so an open window has to say them anew.
+fn new_day(now: u16) -> bool {
+    thread_local!(static DAY: Cell<u16> = const { Cell::new(0) });
+    let before = DAY.replace(now);
+    before != 0 && before != now
+}
+
+/// Lays the page out for the size that the window has now.
+fn lay_out(hwnd: HWND) {
+    emit(Event::Layout);
+    while_dragging();
+    // Snapping comes from another process. That alone does not end the wait for
+    // a message, so the layout would wait too.
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
 }
 
 /// A window that gets another size and another place in the order at once would
@@ -542,8 +588,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let _ = new_win::native::folders::release();
                 return LRESULT(0);
             }
-            WM_ENDSESSION if !bar && !manager && w.0 != 0 => {
-                new_win::native::shell::transfer::end_session();
+            WM_ENDSESSION if !bar && w.0 != 0 => {
+                emit(Event::SessionEnds);
+                while_dragging();
+                if !manager {
+                    new_win::native::shell::transfer::end_session();
+                }
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED | WM_CANCELMODE if !bar && !manager => {
@@ -593,7 +643,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_SETCURSOR if !bar && !manager && l.0 as u16 == HTCLIENT as u16 => {
                 let child = HWND(w.0 as *mut _);
-                if child != hwnd && controls::divider_cursor(GetDlgCtrlID(child) as u16) {
+                if child != hwnd && controls::cursor(GetDlgCtrlID(child) as u16) {
                     return LRESULT(1);
                 }
                 return DefWindowProcW(hwnd, msg, w, l);
@@ -624,10 +674,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             // Showing a window repeats the size that it already has.
             WM_SIZE if LAID.replace(Some((w.0, l.0))) == Some((w.0, l.0)) => {
                 if let Some(page) = NEXT.take() {
+                    // Another process that gives the window its size lets it
+                    // work between the drawing and this message. What came
+                    // then has been laid out for the size before.
+                    let late = LATE.get();
                     page.outline(hwnd);
-                    if page.show(hwnd) {
-                        let done = RDW_VALIDATE | RDW_ALLCHILDREN;
-                        let _ = RedrawWindow(Some(hwnd), None, None, done);
+                    if page.show(hwnd, None) {
+                        let next = match late {
+                            true => RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+                            false => RDW_VALIDATE | RDW_ALLCHILDREN,
+                        };
+                        let _ = RedrawWindow(Some(hwnd), None, None, next);
+                    }
+                    if late {
+                        lay_out(hwnd);
                     }
                 }
             }
@@ -644,17 +704,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_SIZE => {
                 NEXT.set(None);
-                emit(Event::Layout);
-                while_dragging();
-                // Snapping comes from another process. That alone does not
-                // end the wait for a message, so the layout would wait too.
-                let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+                lay_out(hwnd);
             }
             WM_MOUSEWHEEL if !manager => emit(Event::Scroll(hwnd, (w.0 >> 16) as i16)),
             WM_TIMECHANGE if bar => {
                 new_win::native::clock::invalidate();
                 emit(Event::Preferences);
             }
+            // Only the glass follows a new wallpaper. An accent colour that Windows
+            // takes from it comes with a message of its own.
+            WM_SETTINGCHANGE if w.0 as u32 == SPI_SETDESKWALLPAPER.0 => glass::changed(),
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE => {
                 glass::changed();
                 if bar {
@@ -695,7 +754,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 chrome::shade(hwnd);
             }
             // A button of the bar keeps its picture until the new one is ready.
-            WM_CTLCOLORBTN if bar => return crate::surface::unfilled(),
+            WM_CTLCOLORBTN if bar || crate::surface::whole::held() => {
+                return crate::surface::unfilled();
+            }
             // The last one is what shows for a moment before a new button is drawn.
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN => {
                 let ground: fn(&crate::theme::Theme) -> COLORREF = match msg {
@@ -706,6 +767,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 };
                 return controls::colors(HDC(w.0 as *mut _), ground);
             }
+            WM_DRAWITEM if !bar && crate::surface::whole::held() => return LRESULT(1),
             WM_DRAWITEM if l.0 != 0 => {
                 let info = &*(l.0 as *const DRAWITEMSTRUCT);
                 if info.CtlType == ODT_STATIC && !bar {
@@ -749,6 +811,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 if hdr.code == LVN_ODFINDITEMW {
                     return controls::find_row(l);
+                }
+                // Several processes are chosen one by one, never with a frame.
+                if manager && hdr.code == LVN_MARQUEEBEGIN {
+                    return LRESULT(1);
                 }
                 if hdr.code == NM_CUSTOMDRAW {
                     let info = &*(l.0 as *const NMCUSTOMDRAW);
@@ -850,6 +916,8 @@ struct Before {
     place: WINDOWPLACEMENT,
 }
 
+type Maker = Box<dyn Fn(&Window) -> Result<()>>;
+
 pub struct Window {
     pub handle: HWND,
     before: Cell<Option<Before>>,
@@ -858,11 +926,16 @@ pub struct Window {
     edge: Cell<Edge>,
     maximized: Cell<bool>,
     turned: Cell<bool>,
+    /// The next page comes through the last one.
+    soft: Cell<bool>,
+    display: RefCell<Option<Display>>,
     /// Nothing reaches the display until the new page is complete.
     pub bounds: Cell<RECT>,
     pub(super) navigation: Cell<bool>,
-    children: HashMap<u16, HWND>,
-    pub(super) tables: Vec<u16>,
+    children: RefCell<HashMap<u16, HWND>>,
+    pub(super) tables: RefCell<Vec<u16>>,
+    /// See `later`. Each has the control that it follows for Tab.
+    later: RefCell<HashMap<u16, (u16, Maker)>>,
     annotations: Option<IAccPropServices>,
     /// Descriptions that a screen reader gets now.
     described: RefCell<HashMap<u16, &'static str>>,
@@ -874,6 +947,55 @@ pub struct Window {
     /// Tells about another text size while the window lives.
     text: Option<windows::UI::ViewManagement::UISettings>,
     runtime: crate::surface::Runtime,
+}
+
+#[cfg(test)]
+fn pixels_of(target: HDC, (w, h): (i32, i32)) -> Vec<u32> {
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    unsafe {
+        let dc = CreateCompatibleDC(Some(target));
+        let bitmap = CreateCompatibleBitmap(target, w, h);
+        let old = SelectObject(dc, bitmap.into());
+        BitBlt(dc, 0, 0, w, h, Some(target), 0, 0, SRCCOPY).unwrap();
+        SelectObject(dc, old);
+        let mut bits = vec![0_u32; (w * h) as usize];
+        let into = Some(bits.as_mut_ptr().cast());
+        let rows = GetDIBits(dc, bitmap, 0, h as u32, into, &mut info, DIB_RGB_COLORS);
+        assert_eq!(rows, h);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        bits
+    }
+}
+
+/// How many pixels of `r` differ by more than `slack` in two pictures that are
+/// `w` wide, outside of what lies above.
+#[cfg(test)]
+fn unlike((one, two): (&[u32], &[u32]), w: i32, (r, above): (RECT, &[RECT]), slack: u8) -> usize {
+    let far = |a: u32, b: u32| {
+        let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
+        (0..3).any(|n| a[n].abs_diff(b[n]) > slack)
+    };
+    let row = |y: i32| {
+        let row = (y * w + r.left) as usize..(y * w + r.right) as usize;
+        let (one, two) = (&one[row.clone()], &two[row]);
+        if one == two {
+            return 0;
+        }
+        let hidden = |x| {
+            let over = |r: &RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
+            above.iter().any(over)
+        };
+        let pairs = (r.left..).zip(one.iter().zip(two));
+        let seen = |(x, (a, b)): &(i32, (&u32, &u32))| far(**a, **b) && !hidden(*x);
+        pairs.filter(seen).count()
+    };
+    (r.top..r.bottom).map(row).sum()
 }
 
 impl Window {
@@ -973,11 +1095,14 @@ impl Window {
                 edge: Cell::default(),
                 maximized: Cell::new(false),
                 turned: Cell::new(false),
+                soft: Cell::new(false),
+                display: RefCell::default(),
                 bounds: Cell::new(area),
                 navigation: Cell::new(true),
                 device: display.map(|d| d.name),
-                children: HashMap::new(),
-                tables: Vec::new(),
+                children: Default::default(),
+                tables: Default::default(),
+                later: Default::default(),
                 described: Default::default(),
                 called: Default::default(),
                 edits: Vec::new(),
@@ -1128,6 +1253,7 @@ impl Window {
             Edge::Off => return None,
             Edge::Wanted => {
                 if unsafe { SHAppBarMessage(ABM_NEW, &mut data) } == 0 {
+                    self.timer(EDGE_AGAIN, 4000);
                     return None;
                 }
                 strip::keep(self.handle);
@@ -1245,6 +1371,7 @@ impl Window {
         if self.text.is_some() {
             crate::theme::set_text_size(self.text_size());
         }
+        self.display.take();
         // All children finish WM_SETFONT before the old GDI objects are freed.
         let (font, _old) = controls::initialize(self.dpi(), self.preferences.get().accent);
         if self.surface == Surface::Bar {
@@ -1261,10 +1388,10 @@ impl Window {
                 size_of::<BOOL>() as u32,
             );
         }
-        for &child in self.children.values() {
+        for &child in self.children.borrow().values() {
             send(child, WM_SETFONT, font.0 as usize, 1);
         }
-        for &id in &self.tables {
+        for &id in self.tables.borrow().iter() {
             controls::style_table(self.child(id));
         }
         for &(id, _, preview) in &self.captions.edits {
@@ -1330,15 +1457,26 @@ impl Window {
     /// Every control and its place.
     #[cfg(test)]
     pub fn places(&self) -> std::collections::BTreeMap<u16, Option<[i32; 4]>> {
-        self.children
+        let children = self.children.borrow();
+        let later = self.later.borrow();
+        let all = children.keys().chain(later.keys());
+        all.map(|&id| (id, self.placed(id))).collect()
+    }
+
+    /// Every table, whether it is made or not.
+    #[cfg(test)]
+    pub fn all_tables(&self) -> Vec<u16> {
+        let later = self.later.borrow();
+        later
             .keys()
-            .map(|&id| (id, self.placed(id)))
+            .chain(self.tables.borrow().iter())
+            .copied()
             .collect()
     }
 
     pub fn placed(&self, id: u16) -> Option<[i32; 4]> {
         unsafe {
-            let child = self.child(id);
+            let child = self.made(id)?;
             if !WINDOW_STYLE(GetWindowLongW(child, GWL_STYLE) as u32).contains(WS_VISIBLE) {
                 return None;
             }
@@ -1347,7 +1485,7 @@ impl Window {
             ClientToScreen(self.handle, &mut corner).ok().ok()?;
             let mut r = RECT::default();
             GetWindowRect(child, &mut r).ok()?;
-            if self.tables.contains(&id) {
+            if self.is_table(id) {
                 r.right -= controls::list_extra(child);
             }
             let d = self.dpi() as i32;
@@ -1374,6 +1512,27 @@ impl Window {
 
     pub fn filled(&self) -> bool {
         self.before.get().is_some()
+    }
+
+    /// The display can have another size now, or be another one. Windows does
+    /// not care for a window without a frame.
+    fn fill_again(&self) {
+        let mut display = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut now = RECT::default();
+        unsafe {
+            let monitor = MonitorFromWindow(self.handle, MONITOR_DEFAULTTONEAREST);
+            let known = GetMonitorInfoW(monitor, &mut display).as_bool()
+                && GetWindowRect(self.handle, &mut now).is_ok();
+            let r = display.rcMonitor;
+            if known && now != r {
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+                let _ = SetWindowPos(self.handle, None, r.left, r.top, w, h, flags);
+            }
+        }
     }
 
     fn cover(&self, page: &mut dyn FnMut()) -> Option<()> {
@@ -1470,9 +1629,39 @@ impl Window {
         unsafe { IsIconic(self.handle).as_bool() }
     }
     pub fn child(&self, id: u16) -> HWND {
-        self.children[&id]
+        self.made(id).unwrap_or_else(|| self.make(id))
     }
-    fn create(&mut self, id: u16, class: PCWSTR, style: WINDOW_STYLE, label: &str) -> Result<HWND> {
+    /// None for a table of `later` that nobody has needed yet.
+    fn made(&self, id: u16) -> Option<HWND> {
+        let child = self.children.borrow().get(&id).copied();
+        debug_assert!(child.is_some() || self.later.borrow().contains_key(&id));
+        child
+    }
+    fn is_table(&self, id: u16) -> bool {
+        self.tables.borrow().contains(&id)
+    }
+    /// A table that `child` makes as soon as something needs it. Each one takes
+    /// about 2 ms, and most pages of a window are never opened.
+    pub fn later(&self, id: u16, make: impl Fn(&Window) -> Result<()> + 'static) {
+        // For Tab it has the place that it would get now.
+        let last = unsafe { GetWindow(self.handle, GW_CHILD) }
+            .and_then(|first| unsafe { GetWindow(first, GW_HWNDLAST) });
+        let before = last.map_or(0, |last| unsafe { GetDlgCtrlID(last) } as u16);
+        let entry = (before, Box::new(make) as Maker);
+        self.later.borrow_mut().insert(id, entry);
+    }
+    fn make(&self, id: u16) -> HWND {
+        let entry = self.later.borrow_mut().remove(&id);
+        let (before, make) = entry.expect("a control of this window");
+        if make(self).is_err() {
+            // Windows has no room for it. The next one who needs it tries again.
+            self.later.borrow_mut().insert(id, (before, make));
+            return HWND::default();
+        }
+        self.tab_after(id, before);
+        self.child(id)
+    }
+    fn create(&self, id: u16, class: PCWSTR, style: WINDOW_STYLE, label: &str) -> Result<HWND> {
         let handle = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
@@ -1489,7 +1678,7 @@ impl Window {
                 None,
             )?
         };
-        self.children.insert(id, handle);
+        self.children.borrow_mut().insert(id, handle);
         send(handle, WM_SETFONT, controls::font().0 as usize, 0);
         Ok(handle)
     }
@@ -1643,7 +1832,7 @@ impl Window {
         Ok(())
     }
     pub fn list(
-        &mut self,
+        &self,
         id: u16,
         names: &'static [Caption],
         numeric: &'static [usize],
@@ -1655,7 +1844,7 @@ impl Window {
             style
         };
         let handle = self.create(id, WC_LISTVIEWW, style | WS_TABSTOP, "")?;
-        self.tables.push(id);
+        self.tables.borrow_mut().push(id);
         send(handle, LVM_SETUNICODEFORMAT, 1, 0);
         send(
             handle,
@@ -1664,7 +1853,7 @@ impl Window {
             (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize,
         );
         controls::style_table(handle);
-        self.captions.lists.push((id, names, numeric));
+        self.captions.lists.borrow_mut().push((id, names, numeric));
         self.list_captions(id, names, numeric, true);
         controls::header_height(
             handle,
@@ -1700,7 +1889,7 @@ impl Window {
         );
     }
     pub fn selection(&self, id: u16) -> Option<usize> {
-        controls::selected(self.child(id))
+        self.made(id).and_then(controls::selected)
     }
     pub fn first_row(&self, id: u16) -> usize {
         controls::first_row(self.child(id))
@@ -1763,7 +1952,7 @@ impl Window {
         }
     }
     pub(super) fn hide_matching(&self, predicate: impl Fn(u16) -> bool) {
-        for &id in self.children.keys() {
+        for &id in self.children.borrow().keys() {
             if predicate(id) {
                 self.hide(id);
             }
@@ -1805,18 +1994,26 @@ impl Window {
     }
 
     pub fn hide(&self, id: u16) {
-        unsafe {
-            let _ = ShowWindow(self.child(id), SW_HIDE);
+        if let Some(child) = self.made(id) {
+            let _ = unsafe { ShowWindow(child, SW_HIDE) };
         }
+    }
+    pub fn enabled(&self, id: u16) -> bool {
+        unsafe { IsWindowEnabled(self.child(id)) }.as_bool()
     }
     pub fn enable(&self, id: u16, value: bool) {
         let child = self.child(id);
-        unsafe {
-            if IsWindowEnabled(child).as_bool() != value {
-                let _ = EnableWindow(child, value);
-                self.repaint(id);
-            }
+        if self.enabled(id) == value {
+            return;
         }
+        // The control draws itself at once, and it is asked again below.
+        let set = || unsafe { EnableWindow(child, value) };
+        let _ = if crate::surface::whole::drawn(child) {
+            crate::surface::whole::hold(set)
+        } else {
+            set()
+        };
+        self.repaint(id);
     }
     /// A description for screen readers beside the name of a control.
     pub fn describe(&self, id: u16, text: Option<&'static str>) {
@@ -1867,11 +2064,23 @@ impl Window {
     /// themselves as soon as they get a text, the focus or another place, so
     /// the old page stays on the display until the new one is complete.
     pub fn turn_page(&self) {
-        if self.held() || unsafe { IsWindowVisible(self.handle) }.as_bool() {
+        controls::drift::stop_all();
+        let held = self.held();
+        if held || unsafe { IsWindowVisible(self.handle) }.as_bool() {
+            if !held {
+                self.display.replace(self.on_display());
+            }
             self.turned.set(true);
             tasks::hold(self.handle, true);
             send(self.handle, WM_SETREDRAW, 0, 0);
         }
+    }
+
+    /// `turn_page` for a page that a person has asked for: it comes through
+    /// the last one. A folder is there at once.
+    pub fn turn_softly(&self) {
+        self.turn_page();
+        self.soft.set(true);
     }
 
     #[cfg(test)]
@@ -1892,6 +2101,7 @@ impl Window {
     }
 
     fn release_page(&self) {
+        self.display.take();
         if self.held() {
             tasks::hold(self.handle, false);
             send(self.handle, WM_SETREDRAW, 1, 0);
@@ -1913,11 +2123,13 @@ impl Window {
     pub(super) fn print_aside(&self, dc: HDC) {
         // The controls of a held window count as hidden.
         let held = self.held();
+        let display = self.display.take();
         self.release_page();
         self.print(dc);
         if held {
             self.turn_page();
         }
+        self.display.replace(display);
     }
 
     /// Windows prints the lowest control last, over those that lie on it.
@@ -1925,7 +2137,10 @@ impl Window {
         self.print_ground(dc);
         let before = GROUND.replace(dc);
         for child in self.stacked().into_iter().rev() {
-            self.print_child(dc, child);
+            let r = self.place_of(child);
+            if unsafe { RectVisible(dc, &r) }.as_bool() {
+                self.print_child(dc, child, r);
+            }
         }
         GROUND.set(before);
     }
@@ -1963,8 +2178,7 @@ impl Window {
         r
     }
 
-    fn print_child(&self, dc: HDC, child: HWND) {
-        let r = self.place_of(child);
+    fn print_child(&self, dc: HDC, child: HWND, r: RECT) {
         let parts = PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT | PRF_CHILDREN;
         unsafe {
             let saved = SaveDC(dc);
@@ -1975,6 +2189,51 @@ impl Window {
         }
     }
 
+    /// What the display shows of the window.
+    #[cfg(test)]
+    fn photo(&self, size: (i32, i32)) -> Vec<u32> {
+        unsafe {
+            let target = GetDCEx(Some(self.handle), None, DCX_CACHE);
+            let bits = pixels_of(target, size);
+            ReleaseDC(Some(self.handle), target);
+            bits
+        }
+    }
+
+    /// The controls that show something else on the display than after a page
+    /// that is drawn whole. What waits is painted first.
+    #[cfg(test)]
+    pub fn stale(&self) -> Vec<u16> {
+        let now = RDW_UPDATENOW | RDW_ALLCHILDREN;
+        let _ = unsafe { RedrawWindow(Some(self.handle), None, None, now) };
+        let r = client(self.handle);
+        let size = (r.right, r.bottom);
+        let shown = self.photo(size);
+        self.display.take();
+        self.show_page();
+        let whole = self.photo(size);
+        // A list moves its pictures when it scrolls. Drawn at another place their
+        // curves are up to this many steps of a colour darker.
+        let one_curve = 3;
+        let mut above = Vec::new();
+        let mut stale = Vec::new();
+        for child in self.stacked().into_iter().chain([self.handle]) {
+            let place = if child == self.handle {
+                r
+            } else {
+                self.place_of(child)
+            };
+            let mut part = RECT::default();
+            if unsafe { IntersectRect(&mut part, &place, &r) }.as_bool()
+                && unlike((&shown, &whole), size.0, (part, &above), one_curve) > 2
+            {
+                stale.push(unsafe { GetDlgCtrlID(child) } as u16);
+            }
+            above.push(part);
+        }
+        stale
+    }
+
     /// The controls that look different on the display after a new page than
     /// after Windows has drawn everything again, outside of the controls that
     /// lie on them. The window has to be shown on a desktop of the test.
@@ -1983,40 +2242,7 @@ impl Window {
         let mut client = RECT::default();
         unsafe { GetClientRect(self.handle, &mut client) }.unwrap();
         let (w, h) = (client.right, client.bottom);
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = w;
-        info.bmiHeader.biHeight = -h;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        let copy = |target: HDC| unsafe {
-            let dc = CreateCompatibleDC(Some(target));
-            let bitmap = CreateCompatibleBitmap(target, w, h);
-            let old = SelectObject(dc, bitmap.into());
-            BitBlt(dc, 0, 0, w, h, Some(target), 0, 0, SRCCOPY).unwrap();
-            SelectObject(dc, old);
-            let mut bits = vec![0_u32; (w * h) as usize];
-            let into = Some(bits.as_mut_ptr().cast());
-            let rows = GetDIBits(
-                dc,
-                bitmap,
-                0,
-                h as u32,
-                into,
-                &mut info.clone(),
-                DIB_RGB_COLORS,
-            );
-            assert_eq!(rows, h);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(dc);
-            bits
-        };
-        let photo = || unsafe {
-            let target = GetDCEx(Some(self.handle), None, DCX_CACHE);
-            let bits = copy(target);
-            ReleaseDC(Some(self.handle), target);
-            bits
-        };
+        let photo = || self.photo((w, h));
         // Windows starts the dots of a focus frame at another pixel for every
         // painted part, and shows the frame only after a key was pressed.
         let hide = (UISF_HIDEFOCUS << 16 | UIS_SET) as usize;
@@ -2024,9 +2250,22 @@ impl Window {
         self.turned.take();
         self.show_page();
         let page = photo();
-        let again = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
-        let _ = unsafe { RedrawWindow(Some(self.handle), None, None, again) };
-        let usual = photo();
+        let draw = || {
+            let again = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
+            let _ = unsafe { RedrawWindow(Some(self.handle), None, None, again) };
+            photo()
+        };
+        // In high contrast Windows draws the rows, and about every tenth picture
+        // of the hardware has two pixels with a wrong bit. They are right in the
+        // buffer of the list. What is really missing is missing every time.
+        // The highest byte of a pixel is not shown.
+        let same = |usual: &[u32]| usual.iter().zip(&page).all(|(a, b)| (a ^ b) << 8 == 0);
+        let mut usual = draw();
+        for _ in 0..3 {
+            if !same(&usual) {
+                usual = draw();
+            }
+        }
         // While a border is dragged the second page has the kept pictures of the
         // controls, see `control`. The steps of a colour may be rounded there.
         chrome::drag(self.handle, true);
@@ -2038,14 +2277,10 @@ impl Window {
             } else {
                 self.print(page.dc());
             }
-            copy(page.dc())
+            pixels_of(page.dc(), (w, h))
         });
         AHEAD.set(None);
         chrome::drag(self.handle, false);
-        let far = |a: u32, b: u32, slack: u8| {
-            let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
-            (0..3).any(|n| a[n].abs_diff(b[n]) > slack)
-        };
         let mut above: Vec<RECT> = Vec::new();
         let mut covered = Vec::new();
         // The ground of the window comes last.
@@ -2055,26 +2290,8 @@ impl Window {
             if !unsafe { IntersectRect(&mut r, &r.clone(), &client) }.as_bool() {
                 continue;
             }
-            let differ = |one: &[u32], two: &[u32], slack: u8| {
-                let row = |y: i32| {
-                    let row = (y * w + r.left) as usize..(y * w + r.right) as usize;
-                    let (one, two) = (&one[row.clone()], &two[row]);
-                    if one == two {
-                        return 0;
-                    }
-                    let hidden = |x| {
-                        let over = |r: &RECT| {
-                            (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
-                        };
-                        above.iter().any(over)
-                    };
-                    let pairs = (r.left..).zip(one.iter().zip(two));
-                    let seen =
-                        |(x, (a, b)): &(i32, (&u32, &u32))| far(**a, **b, slack) && !hidden(*x);
-                    pairs.filter(seen).count()
-                };
-                (r.top..r.bottom).map(row).sum::<usize>()
-            };
+            let differ =
+                |one: &[u32], two: &[u32], slack| unlike((one, two), w, (r, &above), slack);
             // The quick way to a page rounds the place of a letter in another way,
             // so one can be a part of a pixel further.
             let one_letter = 40;
@@ -2094,11 +2311,82 @@ impl Window {
         covered
     }
 
+    /// None where the whole page has to be drawn again.
+    fn on_display(&self) -> Option<Display> {
+        // The bar has a ground of its own. While a border or the window is moved
+        // the glass is a copy. A page for the next size is not on display yet.
+        let waits = NEXT.with_borrow(Option::is_some);
+        let moves = waits || ahead() || chrome::dragged();
+        if self.surface == Surface::Bar || moves || self.minimized() {
+            return None;
+        }
+        let base = chrome::base()?;
+        let area = client(self.handle);
+        let mut waits = Vec::new();
+        let mut wait = |hwnd, (x, y)| {
+            let mut r = RECT::default();
+            unsafe {
+                if GetUpdateRect(hwnd, Some(&mut r), false).as_bool() {
+                    let _ = OffsetRect(&mut r, x, y);
+                    waits.push(r);
+                }
+            }
+        };
+        wait(self.handle, (0, 0));
+        let look = |child| {
+            let r = self.place_of(child);
+            wait(child, (r.left, r.top));
+            (child, r, controls::seen(child))
+        };
+        let controls = self.stacked().into_iter().map(look).collect();
+        Some(Display {
+            size: (area.right, area.bottom),
+            base,
+            controls,
+            waits,
+        })
+    }
+
+    /// Where the page can look different from what the display shows. None is
+    /// everywhere. A control that is not known by all that it is drawn from
+    /// counts as another one.
+    fn changed(&self, before: Display) -> Option<Vec<RECT>> {
+        let now = self.on_display()?;
+        if (now.size, &now.base) != (before.size, &before.base) {
+            return None;
+        }
+        let mut parts = before.waits;
+        parts.extend(now.waits);
+        let old = before.controls.into_iter().enumerate();
+        let mut old: HashMap<_, _> = old
+            .map(|(n, (child, r, seen))| (child.0, (n, r, seen)))
+            .collect();
+        let mut above = 0;
+        for (child, r, seen) in now.controls {
+            let Some((n, place, look)) = old.remove(&child.0) else {
+                parts.push(r);
+                continue;
+            };
+            // Another one lies on top now.
+            if n < above {
+                return None;
+            }
+            above = n;
+            if seen.is_none() || (place, look) != (r, seen) {
+                parts.extend([place, r]);
+            }
+        }
+        parts.extend(old.into_values().map(|gone| gone.1));
+        Some(parts)
+    }
+
     /// Controls draw one after another, which takes several frames of the
-    /// display. A new page is drawn aside and appears at once. Without memory
-    /// for it WM_PAINT draws the controls one by one.
+    /// display. A new page is drawn aside and appears at once, and only where it
+    /// has changed. Without memory for it WM_PAINT draws the controls one by one.
     fn show_page(&self) {
+        let display = self.display.take().filter(|_| self.held());
         self.release_page();
+        let soft = self.soft.take();
         if self.minimized() {
             return;
         }
@@ -2109,19 +2397,30 @@ impl Window {
                 // Faster, but a letter can be a part of a pixel further.
                 crate::ink::onto(&page.stage, || self.print(page.dc()));
                 NEXT.set(Some(page));
+                LATE.set(false);
                 return;
             }
+            let part = display.and_then(|before| self.changed(before));
+            let part = part.map(|parts| region(&parts));
+            let part = part.as_deref().copied();
+            unsafe { SelectClipRgn(page.dc(), part) };
             self.print(page.dc());
-            if page.show(self.handle) {
+            if soft {
+                crate::surface::halo::dissolve(self.handle);
+            }
+            if page.show(self.handle, part) {
                 next = RDW_VALIDATE | RDW_ALLCHILDREN;
+            }
+            if soft {
+                crate::surface::halo::dissolved(self.handle);
             }
         }
         let _ = unsafe { RedrawWindow(Some(self.handle), None, None, next) };
     }
 
     pub fn repaint(&self, id: u16) {
-        unsafe {
-            let _ = InvalidateRect(Some(self.child(id)), None, false);
+        if let Some(child) = self.made(id) {
+            let _ = unsafe { InvalidateRect(Some(child), None, false) };
         }
     }
     pub fn set_tab_stop(&self, id: u16, active: bool) {
@@ -2136,7 +2435,10 @@ impl Window {
         }
     }
     pub fn tab_stop(&self, id: u16) -> bool {
-        let style = WINDOW_STYLE(unsafe { GetWindowLongW(self.child(id), GWL_STYLE) } as u32);
+        let Some(child) = self.made(id) else {
+            return false;
+        };
+        let style = WINDOW_STYLE(unsafe { GetWindowLongW(child, GWL_STYLE) } as u32);
         style.contains(WS_VISIBLE | WS_TABSTOP) && !style.contains(WS_DISABLED)
     }
     /// Whether a visible control cannot be used now.
@@ -2225,9 +2527,13 @@ impl Window {
             }
             return;
         }
-        unsafe {
-            let _ = SetWindowTextW(h, &HSTRING::from(text));
+        let set = || unsafe { SetWindowTextW(h, &HSTRING::from(text)) };
+        if id != 0 && crate::surface::whole::drawn(h) {
+            // It waits for the others that change now, and is drawn once.
+            let _ = crate::surface::whole::hold(set);
+            return self.repaint(id);
         }
+        let _ = set();
     }
     pub fn value(&self, id: u16) -> String {
         Self::content(self.child(id))
@@ -2291,6 +2597,10 @@ impl Window {
         )
     }
 
+    /// Why Windows refused, for a sentence about it.
+    pub fn why(&self, error: &io::Error) -> String {
+        message::reason(error, self.uk())
+    }
     pub fn error(&self, text: &str) {
         if cfg!(test) {
             return;
@@ -2333,11 +2643,9 @@ impl Window {
         }
         let repeated = msg.lParam.0 & (1 << 30) != 0;
         if repeated && matches!(key, VK_RETURN | VK_ESCAPE | VK_F5)
-            || (repeated
-                && key == VK_DELETE
-                && self.surface == Surface::Files
-                && self.tables.contains(&id))
+            || (repeated && key == VK_DELETE && self.surface == Surface::Files && !self.writes(id))
             || (repeated && key == VK_SPACE && !self.edits.contains(&id))
+            || (repeated && mods.ctrl && !mods.alt && self.once(key, id))
         {
             return true;
         }
@@ -2352,13 +2660,27 @@ impl Window {
             }
             return true;
         }
-        if key == VK_RETURN && id != 0 && !self.edits.contains(&id) && !self.tables.contains(&id) {
-            if !repeated && let Some(&handle) = self.children.get(&id) {
+        if key == VK_RETURN && id != 0 && !self.edits.contains(&id) && !self.is_table(id) {
+            let handle = self.children.borrow().get(&id).copied();
+            if let Some(handle) = handle.filter(|_| !repeated) {
                 send(handle, BM_CLICK, 0, 0);
             }
             return true;
         }
         false
+    }
+
+    /// A held Ctrl+N would open a window with every repeat, and Ctrl+V would
+    /// paste again. In a field Windows repeats what changes its text.
+    fn once(&self, key: VIRTUAL_KEY, id: u16) -> bool {
+        (VK_A.0..=VK_Z.0).contains(&key.0)
+            && !(self.writes(id) && matches!(key, VK_V | VK_Y | VK_Z))
+    }
+
+    /// A field whose text can be changed.
+    fn writes(&self, id: u16) -> bool {
+        let style = || unsafe { GetWindowLongPtrW(self.child(id), GWL_STYLE) };
+        self.edits.contains(&id) && style() & ES_READONLY as isize == 0
     }
 
     fn focus_marks(&self, msg: &MSG) {
@@ -2379,7 +2701,7 @@ impl Window {
                 let focus = GetFocus();
                 let _ = InvalidateRect(Some(focus), None, false);
                 let header = HWND(send(focus, LVM_GETHEADER, 0, 0) as *mut _);
-                if self.tables.contains(&self.focused()) && !header.is_invalid() {
+                if self.is_table(self.focused()) && !header.is_invalid() {
                     let _ = InvalidateRect(Some(header), None, false);
                 }
             }
@@ -2410,6 +2732,10 @@ impl Window {
                 }
                 return Ok(screen.close(self));
             }
+            Event::SessionEnds => {
+                self.save_placement();
+                screen.event(self, Event::SessionEnds)?;
+            }
             Event::Drag(data) => self.drag(screen, &data)?,
             Event::Change(id) if controls::composing(id) => {}
             Event::Button(id) if self.surface != Surface::Bar && chrome::action(self, id) => {}
@@ -2428,8 +2754,11 @@ impl Window {
             }
             Event::Context(chrome::APP, point) => chrome::menu(self, point),
             Event::EdgeChanged => self.anchor()?,
-            // The whole page at once.
-            Event::Glass => self.turn_page(),
+            Event::Glass => {
+                // The page that is being made needs it everywhere.
+                self.display.take();
+                chrome::relit(self.handle)
+            }
             Event::Timer(EDGE_AGAIN) => match self.edge.get() {
                 Edge::Wanted => self.reserve(),
                 Edge::Reserved(strip) => {
@@ -2454,6 +2783,9 @@ impl Window {
                 self.reset_theme();
                 if self.text.is_some() && self.surface != Surface::Bar {
                     self.grow_to_least();
+                }
+                if self.filled() {
+                    self.fill_again();
                 }
                 if self.surface == Surface::Bar {
                     self.anchor()?;
@@ -2499,6 +2831,7 @@ impl Window {
             self.finish_page();
         };
         drag_with(&mut work, run);
+        LATE.set(true);
         later.into_iter().for_each(emit);
         outcome
     }
@@ -2585,13 +2918,18 @@ impl Window {
                 if self.surface == Surface::Bar {
                     wait();
                 } else {
-                    // Snapping comes from another process during the wait.
-                    self.along(screen, |event| matches!(event, Event::Layout), wait)?;
+                    // Snapping comes from another process during the wait, and
+                    // after the end of a session nothing else comes.
+                    let now = |event: &Event| matches!(event, Event::Layout | Event::SessionEnds);
+                    self.along(screen, now, wait)?;
                 }
                 match got {
                     -1 => return Err(Error::from_thread()),
                     0 => return Ok(()),
                     _ => {}
+                }
+                if self.surface == Surface::Files && new_day(GetLocalTime().wDay) {
+                    emit(Event::Layout);
                 }
                 if self.pressed_again(screen, &msg) {
                     msg.message = WM_LBUTTONDOWN;
@@ -2637,7 +2975,7 @@ impl Window {
                         continue;
                     }
                     if msg.message == WM_MOUSELEAVE {
-                        if controls::leave(id) && self.children.contains_key(&id) {
+                        if controls::leave(id) && self.children.borrow().contains_key(&id) {
                             self.repaint(id);
                         }
                     } else if msg.message != WM_MOUSEWHEEL {
@@ -2652,14 +2990,14 @@ impl Window {
                                 });
                             }
                             for v in [old, id] {
-                                if self.children.contains_key(&v) {
+                                if self.children.borrow().contains_key(&v) {
                                     self.repaint(v);
                                 }
                             }
                         }
                     }
                     screen.pointer(self, id, msg.message);
-                    let row = (msg.message == WM_MOUSEMOVE && self.tables.contains(&id))
+                    let row = (msg.message == WM_MOUSEMOVE && self.is_table(id))
                         .then(|| controls::row_at_cursor(msg.hwnd))
                         .flatten();
                     if matches!(msg.message, WM_MOUSEMOVE | WM_MOUSELEAVE) {
@@ -2711,7 +3049,7 @@ impl Drop for Window {
                     HelpText_Property_GUID,
                     PROPID_ACC_ROLE,
                 ];
-                for &child in self.children.values() {
+                for &child in self.children.borrow().values() {
                     let _ = annotations.ClearHwndProps(child, OBJID_CLIENT.0 as u32, 0, &all);
                 }
             }
@@ -2847,10 +3185,36 @@ mod lifetime_tests {
             assert!(win.filled() && chrome::clip(win.handle).is_none());
             assert_eq!(place()?, display.rcMonitor);
             assert_eq!(laid.get(), win.size());
+            // As if the display had been smaller until now.
+            win.resize_hidden(800, 500)?;
+            win.fill_again();
+            assert_eq!(place()?, display.rcMonitor);
             win.leave_screen(&mut page);
             assert!(!win.filled() && chrome::clip(win.handle).is_some());
             assert_eq!(place()?, before);
             assert_eq!(laid.get(), size);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_end_of_a_session_is_heard_before_windows_goes_on() -> Result<()> {
+        struct Page(usize);
+        impl Screen for Page {
+            fn event(&mut self, _: &Window, event: Event) -> Result<()> {
+                self.0 += usize::from(matches!(event, Event::SessionEnds));
+                Ok(())
+            }
+        }
+        for surface in [Surface::Files, Surface::Manager] {
+            let win = Window::isolated(surface)?;
+            let mut page = Page(0);
+            win.alongside(&mut page, || {
+                // Another program has refused.
+                send(win.handle, WM_ENDSESSION, 0, 0);
+                send(win.handle, WM_ENDSESSION, 1, 0);
+            })?;
+            assert_eq!(page.0, 1);
         }
         Ok(())
     }
@@ -2985,6 +3349,56 @@ mod lifetime_tests {
     }
 
     #[test]
+    fn a_held_key_with_ctrl_acts_once_but_a_field_repeats_what_changes_its_text() -> Result<()> {
+        struct Page(usize);
+        impl Screen for Page {
+            fn event(&mut self, _: &Window, _: Event) -> Result<()> {
+                Ok(())
+            }
+            fn key_with_modifiers(
+                &mut self,
+                _: &Window,
+                _: VIRTUAL_KEY,
+                _: u16,
+                _: Modifiers,
+            ) -> bool {
+                self.0 += 1;
+                true
+            }
+        }
+        let mut win = Window::isolated(Surface::Files)?;
+        win.edit(700, ("Name", "Назва"), false)?;
+        win.edit(701, ("Text", "Текст"), true)?;
+        win.place(700, 10, 10, 200, 30);
+        win.place(701, 10, 50, 200, 30);
+        win.unhide();
+        let _keys = crate::test_input::Keys::with(Some(VK_CONTROL))?;
+        let mut page = Page(0);
+        let mut press = |key: VIRTUAL_KEY, repeat: isize| {
+            let before = page.0;
+            let msg = MSG {
+                wParam: WPARAM(key.0.into()),
+                lParam: LPARAM(repeat << 30 | 1),
+                ..Default::default()
+            };
+            win.keyboard(&mut page, &msg);
+            page.0 > before
+        };
+        let _ = unsafe { SetFocus(Some(win.handle)) };
+        for key in [VK_N, VK_T, VK_V, VK_Z] {
+            assert!(press(key, 0) && !press(key, 1));
+        }
+        assert!(press(VK_TAB, 1));
+        win.focus(700);
+        assert!(press(VK_V, 1) && press(VK_Z, 1) && !press(VK_N, 1));
+        // The next file must not follow the first one to the Recycle Bin.
+        assert!(press(VK_DELETE, 1));
+        win.focus(701);
+        assert!(press(VK_DELETE, 0) && !press(VK_DELETE, 1) && !press(VK_Z, 1));
+        Ok(())
+    }
+
+    #[test]
     fn context_coordinates_are_signed_and_only_the_pair_of_minus_ones_means_keyboard() {
         assert!(context_point(LPARAM(-1)).is_none());
         assert!(context_point(LPARAM(0xffff_ffff)).is_none());
@@ -3036,9 +3450,141 @@ mod lifetime_tests {
     }
 
     #[test]
-    fn a_new_page_is_printed_without_its_scroll_bar_on_the_display() {
+    fn a_new_page_is_drawn_only_where_it_differs() {
+        let work = || {
+            let mut win = Window::isolated(Surface::Files).unwrap();
+            let (w, h) = win.size();
+            let area = chrome::Area {
+                w,
+                h,
+                x: 10,
+                width: w - 20,
+                rail: false,
+            };
+            win.frame(area, Default::default());
+            let places = [(701, 20), (702, 60), (703, 100), (704, 140), (705, 180)];
+            for (id, y) in places {
+                win.label(id).unwrap();
+                win.text(id, "before");
+                win.place(id, 300, y + 60, 200, 30);
+            }
+            win.edit(706, ("Name", "Назва"), false).unwrap();
+            win.place(706, 300, 400, 200, 30);
+            win.unhide();
+            assert_eq!(win.stale(), []);
+            let place = |id| win.place_of(win.child(id));
+            let next = |change: &dyn Fn()| {
+                win.turn_page();
+                change();
+                let before = win.display.take();
+                // Nothing is shown here, so the page after this is whole.
+                win.release_page();
+                before.and_then(|before| win.changed(before))
+            };
+            // Where nothing is new, nothing is drawn.
+            let same = next(&|| win.text(701, "before")).unwrap();
+            assert_eq!(same, []);
+            win.finish_page();
+            let field = next(&|| win.text(706, "x")).unwrap();
+            assert!(field.contains(&place(706)), "{field:?}");
+            win.finish_page();
+            let old = place(704);
+            let parts = next(&|| {
+                win.text(702, "after");
+                win.hide(703);
+                win.place(704, 340, 300, 200, 30);
+            });
+            let parts = parts.unwrap();
+            for r in [place(702), place(703), old, place(704)] {
+                assert!(parts.contains(&r), "{parts:?}");
+            }
+            assert!(![place(701), place(705)].iter().any(|r| parts.contains(r)));
+            // Another size or theme, and glass, are new everywhere.
+            assert!(next(&|| win.reset_theme()).is_none());
+            win.finish_page();
+            let steps: [&dyn Fn(); 7] = [
+                &|| win.text(706, ""),
+                &|| win.text(702, "after"),
+                &|| win.hide(703),
+                &|| win.place(704, 340, 300, 200, 30),
+                &|| win.place(703, 300, 160, 200, 30),
+                &|| win.reset_theme(),
+                &|| win.text(705, "end"),
+            ];
+            for (n, step) in steps.iter().enumerate() {
+                // Also with something that has not been painted yet.
+                win.text(701, &n.to_string());
+                win.turn_page();
+                step();
+                win.finish_page();
+                assert_eq!(win.stale(), [], "step {n} of {w} × {h}");
+            }
+        };
+        std::thread::spawn(move || message::tests::unseen(work))
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_day_begins_once() {
+        assert_eq!(
+            [31, 31, 1, 1, 2].map(new_day),
+            [false, false, true, false, true]
+        );
+    }
+
+    #[test]
+    fn a_page_for_a_new_size_does_not_hide_what_came_after_it() {
+        struct Page;
+        impl Screen for Page {
+            fn event(&mut self, win: &Window, event: Event) -> Result<()> {
+                if matches!(event, Event::Layout) {
+                    win.turn_page();
+                    win.place(701, 40, 60, client(win.handle).right / 2, 30);
+                }
+                Ok(())
+            }
+        }
         let work = || {
             let mut win = Window::isolated(Surface::Manager).unwrap();
+            win.resize_hidden(900, 600).unwrap();
+            win.label(701).unwrap();
+            win.text(701, "before");
+            win.unhide();
+            let grow = |to| {
+                let only = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE;
+                let (w, h) = (win.px(to), win.px(600));
+                unsafe { SetWindowPos(win.handle, None, 0, 0, w, h, only) }.unwrap();
+            };
+            win.alongside(&mut Page, || grow(950)).unwrap();
+            assert_eq!(win.stale(), []);
+            for (n, between) in ["", "after"].into_iter().enumerate() {
+                let mut to = RECT::default();
+                (to.right, to.bottom) = (win.px(1000 + 50 * n as i32), win.px(600));
+                win.alongside(&mut Page, || jump_ahead(win.handle, &to))
+                    .unwrap();
+                assert!(NEXT.with_borrow(Option::is_some));
+                win.text(701, between);
+                // As every page does that opens now.
+                win.place(701, 40, 60, client(win.handle).right / 2, 30);
+                win.alongside(&mut Page, || grow(1000 + 50 * n as i32))
+                    .unwrap();
+                assert!(NEXT.with_borrow(Option::is_none));
+                assert_eq!(win.stale(), [], "{between}");
+                let place = win.place_of(win.child(701));
+                let half = client(win.handle).right / 2;
+                assert_eq!(place.right - place.left, win.px(half), "{between}");
+            }
+        };
+        std::thread::spawn(move || message::tests::unseen(work))
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_new_page_is_printed_without_its_scroll_bar_on_the_display() {
+        let work = || {
+            let win = Window::isolated(Surface::Manager).unwrap();
             win.list(7, &[("Name", "Назва")], &[]).unwrap();
             win.place(7, 0, 0, 400, 300);
             let rows = |count| {
@@ -3087,7 +3633,7 @@ mod lifetime_tests {
             let page = Picture::new((w, h)).unwrap();
             crate::ink::onto(&page.stage, || win.print(page.dc()));
             assert!(display() == old, "the bar came before its page");
-            assert!(page.show(win.handle) && display() != old);
+            assert!(page.show(win.handle, None) && display() != old);
         };
         std::thread::spawn(move || message::tests::unseen(work))
             .join()

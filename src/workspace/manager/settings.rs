@@ -175,12 +175,16 @@ pub(super) fn term(win: &Window, days: u64) -> String {
     )
 }
 
-const KEYS_SHOWN: usize = 7;
+const KEYS_SHOWN: usize = 8;
 
 /// What works without the mouse and stands nowhere else.
 fn keys(win: &Window) -> Listing {
     let all: [(&str, &str); KEYS_SHOWN] = [
         (win.tr("Refresh now", "Оновити зараз"), "F5"),
+        (
+            win.tr("Pause the processes", "Зупинити список процесів"),
+            win.tr("Hold Ctrl", "Тримати Ctrl"),
+        ),
         (win.tr("End the chosen task", "Завершити вибране"), "Delete"),
         (win.tr("Properties", "Властивості"), "Alt+Enter"),
         (win.tr("Sort the list", "Сортувати список"), "Ctrl+Shift+S"),
@@ -210,7 +214,7 @@ fn keys(win: &Window) -> Listing {
 
 impl Manager {
     /// Read before anything else, so the first save cannot replace a choice.
-    pub(super) fn start_settings(&mut self) {
+    pub(super) fn start_settings(&mut self, win: &Window) {
         if cfg!(test) {
             return;
         }
@@ -220,7 +224,7 @@ impl Manager {
                 let store = Store::new(folder);
                 match store.load() {
                     Ok(data) => s.data = data,
-                    Err(error) => s.error = Some(error.to_string()),
+                    Err(error) => s.error = Some(win.why(&error)),
                 }
                 s.store = Some(store);
             }
@@ -283,6 +287,25 @@ impl Manager {
         s.data.refresh > 0 && s.ticks.is_multiple_of(s.data.refresh)
     }
 
+    /// The rows stay where they are while Ctrl is held, as in the Task Manager of
+    /// Windows. Returns whether the page has to be read now.
+    pub(super) fn keep_still(&mut self, win: &Window, due: bool) -> bool {
+        let details = self.sections.shown == Some(Section::Details) && self.properties.is_none();
+        let still = (details || self.processes_visible(win))
+            && self.settings.data.refresh > 0
+            && held(VK_CONTROL)
+            && (cfg!(test) || unsafe { GetForegroundWindow() } == win.handle);
+        let before = std::mem::replace(&mut self.still, still);
+        if still && !before {
+            match self.sections.shown {
+                Some(section) => self.section_detail(win, section),
+                None => self.detail(win),
+            }
+        }
+        // What was missed comes at once.
+        !still && (due || before)
+    }
+
     /// Old records also go while nothing new is recorded.
     pub(super) fn expire_records(&mut self) {
         let days = self.settings.data.days;
@@ -306,6 +329,10 @@ impl Manager {
 
     /// Said in place of the pace while the page waits for a command.
     pub(super) fn frozen(&self, win: &Window) -> String {
+        if self.still {
+            let words = ("Paused while Ctrl is held", "Пауза, поки натиснуто Ctrl");
+            return win.tr(words.0, words.1).into();
+        }
         if self.settings.data.refresh > 0 {
             return String::new();
         }
@@ -753,7 +780,7 @@ impl Manager {
                 "Could not save the settings.",
                 "Не вдалося зберегти параметри.",
             );
-            win.error(&format!("{note}\n\n{error}"));
+            win.error(&format!("{note}\n\n{}", win.why(&error)));
             return false;
         }
         if s.store.is_some() {
@@ -824,7 +851,7 @@ impl Manager {
             ),
         ] {
             if let Err(error) = result {
-                failed.push(format!("{name}: {error}"));
+                failed.push(format!("{name}: {}", win.why(&error)));
             }
         }
         if !failed.is_empty() {
@@ -1010,6 +1037,29 @@ mod tests {
             assert_eq!(due(&mut m), times);
         }
         assert!(m.frozen(&win).starts_with("Paused at"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_processes_stand_still_while_ctrl_is_held() -> Result<()> {
+        let mut win = Window::isolated(Surface::Manager)?;
+        let mut m = Manager::new(&mut win)?;
+        m.settings.data.refresh = 5;
+        assert!(m.keep_still(&win, true) && !m.keep_still(&win, false));
+        {
+            let _keys = crate::test_input::Keys::with(Some(VK_CONTROL))?;
+            assert!(!m.keep_still(&win, true) && !m.keep_still(&win, true));
+            assert!(!m.pulse(&win).0 && win.value(DETAIL).contains("Ctrl"));
+            // The charts of another page go on.
+            m.open_section(&win, Section::Performance);
+            assert!(m.keep_still(&win, true));
+            m.open_section(&win, Section::Details);
+            assert!(!m.keep_still(&win, true));
+        }
+        // The first tick afterwards reads, although the interval is longer.
+        let _keys = crate::test_input::Keys::plain()?;
+        assert!(m.keep_still(&win, false) && !m.keep_still(&win, false));
+        assert!(m.pulse(&win).0);
         Ok(())
     }
 

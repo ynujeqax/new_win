@@ -35,6 +35,7 @@ use new_win::{
         commands::Command,
         history::{History, Journal},
         menu::{Escape, Menu, Slot, View, pixels},
+        often,
         scope::Scope,
         search::Index,
         settings::{Language, Settings, Snapshot, Store},
@@ -59,6 +60,16 @@ use windows::{
     core::{Error, Result},
 };
 
+/// The programs of Windows, and how often they were opened from here.
+fn programs(store: Option<&Store>) -> Option<(Box<Index>, usize)> {
+    let found = shell::scan().ok()?;
+    let mut index = Index::new(found.apps);
+    if let Some(store) = store {
+        index.often = often::load(&store.0);
+    }
+    Some((Box::new(index), found.skipped))
+}
+
 /// Opens Start, or only prepares it for the taskbar when `ahead`. Returns true
 /// if this process had it on the screen.
 pub fn open(settings: bool, ahead: bool) -> Result<bool> {
@@ -68,7 +79,7 @@ pub fn open(settings: bool, ahead: bool) -> Result<bool> {
         if ahead {
             return Ok(false);
         }
-        if tasks::open_start(owner, false) {
+        if tasks::open_start(owner) {
             if settings {
                 unsafe { PostMessageW(Some(owner), window::OPEN_SETTINGS, WPARAM(0), LPARAM(0)) }?;
             }
@@ -321,6 +332,8 @@ impl Ui {
     /// Takes the keyboard. `arrive` puts the window on the screen.
     fn appear(&mut self) {
         self.waiting = false;
+        // A pointer that only lies there marks nothing.
+        self.window.pause_hover();
         self.window.show();
         tasks::call_bar();
         // A slow disk must not keep the window away for long.
@@ -357,9 +370,7 @@ impl Ui {
                 .ok()
                 .map(Store)
                 .and_then(|store| store.load().ok().map(|s| (store, s)));
-            let apps = shell::scan()
-                .ok()
-                .map(|c| (Box::new(Index::new(c.apps)), c.skipped));
+            let apps = programs(data.as_ref().map(|(store, _)| store));
             let log = data
                 .as_ref()
                 .and_then(|(store, _)| Journal(store.0.clone()).load().ok());
@@ -428,10 +439,15 @@ impl Ui {
             .as_ref()
             .and_then(|log| log.ticket(self.menu.query(), &app, self.log.typed))
             .zip(self.store.as_ref().map(|store| Journal(store.0.clone())));
+        let store = self.store.clone();
         self.submit_launch(move || {
             let success = shell::launch(&app).is_ok();
             if !success && app.folder().is_some() {
                 return Reply::NoFolder;
+            }
+            if success && let Some(store) = store {
+                // The program is open, only its place in the next search is not.
+                let _ = often::record(&store.0, &app);
             }
             let history_failed =
                 success && ticket.is_some_and(|(ticket, journal)| journal.record(ticket).is_err());
@@ -646,10 +662,12 @@ impl Ui {
                 }
             }
             Reply::Programs(found) => {
-                if let Some((index, skipped)) = found
-                    && !self.busy()
-                    && !index.same(self.menu.catalog())
-                {
+                let Some((index, skipped)) = found.filter(|_| !self.busy()) else {
+                    return;
+                };
+                if index.same(self.menu.catalog()) {
+                    self.menu.renew_catalog(*index);
+                } else {
                     self.update_targets(|ui| {
                         ui.menu.replace_catalog(*index);
                         ui.catalog_state = if skipped == 0 {
@@ -1533,6 +1551,12 @@ impl Ui {
             _ => {}
         }
         match msg.message {
+            // These come before another key or change the language.
+            WM_KEYDOWN | WM_SYSKEYDOWN
+                if matches!(
+                    VIRTUAL_KEY(msg.wParam.0 as u16),
+                    VK_CONTROL | VK_SHIFT | VK_MENU | VK_LWIN | VK_RWIN | VK_CAPITAL
+                ) => {}
             WM_KEYDOWN | WM_SYSKEYDOWN => self.window.keys(true),
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
                 let typing = matches!(self.window.under(msg.hwnd, msg.pt), EDIT | INPUT);
@@ -1715,10 +1739,13 @@ impl Ui {
             if batch.is_empty() {
                 break;
             }
+            let mut same = true;
             for event in batch {
+                same &= matches!(event, Event::Wake);
                 match event {
                     Event::Wake => {
                         while let Ok(reply) = self.rx.try_recv() {
+                            same &= !self.shows(&reply);
                             self.receive(reply);
                         }
                     }
@@ -1734,12 +1761,8 @@ impl Ui {
                             self.reflow(false)?;
                         }
                         self.appear();
-                        self.worker(|| {
-                            let found = shell::scan().ok();
-                            Reply::Programs(
-                                found.map(|c| (Box::new(Index::new(c.apps)), c.skipped)),
-                            )
-                        });
+                        let store = self.store.clone();
+                        self.worker(move || Reply::Programs(programs(store.as_ref())));
                     }
                     Event::Open => {}
                     Event::OpenSettings => {
@@ -1798,8 +1821,11 @@ impl Ui {
             if self.waiting && self.outdated && !self.busy() {
                 self.outdated = false;
                 self.refresh();
+                same = false;
             }
-            self.redraw()?;
+            if !same {
+                self.redraw()?;
+            }
         }
         Ok(())
     }

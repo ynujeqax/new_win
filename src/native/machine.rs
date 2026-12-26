@@ -62,12 +62,16 @@ pub(super) fn text(path: &str, name: &str) -> Option<String> {
 }
 
 pub(super) fn number(path: &str, name: &str) -> Option<u32> {
+    number_of(HKEY_LOCAL_MACHINE, path, name)
+}
+
+pub(super) fn number_of(root: HKEY, path: &str, name: &str) -> Option<u32> {
     let mut value = 0u32;
     let mut size = 4;
     let (path, name) = (HSTRING::from(path), HSTRING::from(name));
     let code = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
+            root,
             PCWSTR(path.as_ptr()),
             PCWSTR(name.as_ptr()),
             RRF_RT_REG_DWORD,
@@ -77,6 +81,14 @@ pub(super) fn number(path: &str, name: &str) -> Option<u32> {
         )
     };
     (code == ERROR_SUCCESS).then_some(value)
+}
+
+/// Whether Windows may count which programs are opened. The user decides that
+/// in its settings about privacy. Test builds do not depend on this computer.
+pub fn counts_launches() -> bool {
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    cfg!(any(test, feature = "test-profile"))
+        || number_of(HKEY_CURRENT_USER, key, "Start_TrackProgs") != Some(0)
 }
 
 /// The registry still says Windows 10 on Windows 11.

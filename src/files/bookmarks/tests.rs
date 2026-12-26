@@ -8,6 +8,14 @@ fn reference(path: &str, folder: bool, id: u128) -> Item {
 }
 
 #[test]
+fn a_folder_of_windows_is_known_by_both_names() {
+    for name in ["Downloads", "downloads", " Завантаження "] {
+        assert_eq!(Standard::called(name), Some(Standard::Downloads));
+    }
+    assert_eq!(Standard::called("Down"), None);
+}
+
+#[test]
 fn manual_lists_are_independent_and_never_retarget_by_ordinal() {
     let alpha = reference(r"C:\Новий проєкт", true, 1);
     let beta = reference(r"D:\Photos", true, 2);

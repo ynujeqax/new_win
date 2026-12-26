@@ -373,3 +373,88 @@ fn nested_image_uses_the_search_result_identity_and_closes_on_scope_change() -> 
     assert!(!win.tab_stop(PICTURE));
     Ok(())
 }
+
+#[test]
+fn a_moving_picture_changes_only_its_own_place() -> Result<()> {
+    use windows::Win32::{
+        Foundation::*,
+        Graphics::Gdi::IntersectClipRect,
+        UI::{Controls::DRAWITEMSTRUCT, WindowsAndMessaging::*},
+    };
+    let (sample, win, mut f) = Sample::open("picture-film")?;
+    let film = [([0, 0, 40, 30], 1, 1, 1), ([10, 10, 20, 10], 2, 1, 1)];
+    fs::write(sample.0.join("film.gif"), images::gif((40, 30), &film))?;
+    fs::write(
+        sample.0.join("still.gif"),
+        images::gif((40, 30), &film[..1]),
+    )?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    choose(&mut f, &win, "film.gif");
+    f.preview(&win);
+    finish(&mut f, &win);
+    let child = win.child(PICTURE);
+    let mut client = RECT::default();
+    unsafe { GetClientRect(child, &mut client)? };
+    let draw = |surface: &crate::surface::Surface| {
+        let info = DRAWITEMSTRUCT {
+            CtlType: windows::Win32::UI::Controls::ODT_BUTTON,
+            CtlID: PICTURE.into(),
+            hwndItem: child,
+            hDC: surface.destination(),
+            rcItem: client,
+            ..Default::default()
+        };
+        let (w, l) = (WPARAM(PICTURE.into()), LPARAM(&raw const info as isize));
+        unsafe { SendMessageW(win.handle, WM_DRAWITEM, Some(w), Some(l)) };
+        crate::ink::settle(surface.destination());
+    };
+    let surface = || crate::surface::Surface::new(client.right, client.bottom).unwrap();
+    // The card without its head, which has a small copy of the picture.
+    let body = |surface: &crate::surface::Surface| {
+        let (pixels, w, _) = surface.pixels();
+        pixels[w as usize * 90..].to_vec()
+    };
+    let green = |f: &Files| {
+        let dib = canvas(f).dib().unwrap();
+        dib[40..].as_chunks::<4>().0.contains(&[0, 255, 0, 255])
+    };
+    let next = |f: &mut Files, wanted: bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while green(f) != wanted {
+            assert!(Instant::now() < deadline, "the picture stays");
+            std::thread::sleep(Duration::from_millis(5));
+            f.event(&win, Event::Timer(FILM_TIMER)).unwrap();
+        }
+    };
+    let kept = surface();
+    draw(&kept);
+    let first = body(&kept);
+    f.play_film(&win);
+    next(&mut f, true);
+    let area = canvas(&f).image_area();
+    let dc = kept.destination();
+    unsafe { IntersectClipRect(dc, area.left, area.top, area.right, area.bottom) };
+    draw(&kept);
+    let whole = surface();
+    draw(&whole);
+    assert!(
+        body(&kept) == body(&whole),
+        "the film differs from the card"
+    );
+    assert!(first != body(&kept));
+    // It goes on when it was turned.
+    f.event(&win, Event::Button(PIC_RIGHT))?;
+    assert_eq!((canvas(&f).view().width, green(&f)), (30, true));
+    next(&mut f, false);
+    assert_eq!(canvas(&f).view().width, 30);
+    next(&mut f, true);
+    // The other file has one picture, and the thread of the first one ends.
+    f.step_preview(&win, true);
+    finish(&mut f, &win);
+    assert_eq!(canvas(&f).name, "still.gif");
+    f.play_film(&win);
+    f.event(&win, Event::Timer(FILM_TIMER))?;
+    assert!(!green(&f));
+    Ok(())
+}

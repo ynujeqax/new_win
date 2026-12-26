@@ -3,9 +3,12 @@
 //! button that has only a mark shows its name in the same way, and a grey one
 //! the reason.
 use super::{settings::BELOW, *};
-use crate::workspace::{
-    chrome::{self, FileOverlay},
-    controls,
+use crate::{
+    surface::popup,
+    workspace::{
+        chrome::{self, FileOverlay},
+        controls,
+    },
 };
 use new_win::start::menu::pixels;
 use windows::{
@@ -36,12 +39,17 @@ enum Waiting {
     Focus,
 }
 
-struct Shown(HWND);
+/// The words and the size they have now.
+pub(super) struct Shown {
+    window: HWND,
+    text: String,
+    size: (i32, i32),
+}
 
 impl Drop for Shown {
     fn drop(&mut self) {
         unsafe {
-            let _ = DestroyWindow(self.0);
+            let _ = DestroyWindow(self.window);
         }
     }
 }
@@ -126,7 +134,8 @@ fn target(win: &Window, id: u16, pt: POINT) -> Option<(RECT, String)> {
         return controls::cut_at(win.child(id), id, pt);
     }
     // The header of a table is not a control of the window either.
-    let headings = win.tables.iter().find_map(|&id| heading(win, id, pt));
+    let tables = &win.tables;
+    let headings = tables.borrow().iter().find_map(|&id| heading(win, id, pt));
     if headings.is_some() {
         return headings;
     }
@@ -167,27 +176,58 @@ pub(super) fn words(m: &Manager, win: &Window, id: u16) -> Option<(RECT, String)
 }
 
 fn show(win: &Window, part: RECT, text: &str) -> Result<Shown> {
-    let text = wrap(text);
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let class = w!("new_win.CutHint.v1");
-    let shown = Shown(crate::surface::popup::create(
-        win.handle,
-        class,
-        Some(proc),
-        &text,
-    )?);
-    unsafe {
-        let nearest = MonitorFromWindow(win.handle, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(nearest, &mut monitor).ok()?;
-    }
-    let dpi = win.dpi();
-    let size = chrome::name_size(&text, dpi);
-    let at = below(part, monitor.rcWork, size, pixels(6, dpi));
-    crate::surface::popup::show(shown.0, at.x, at.y, size, pixels(16, dpi))?;
+    let mut shown = Shown::new(win, text)?;
+    shown.place(part)?;
     Ok(shown)
+}
+
+impl Shown {
+    pub(super) fn new(win: &Window, text: &str) -> Result<Self> {
+        let text = wrap(text);
+        let class = w!("new_win.CutHint.v1");
+        Ok(Self {
+            window: popup::create(win.handle, class, Some(proc), &text)?,
+            text,
+            size: (0, 0),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn says(&self, words: &str) -> bool {
+        self.text == words && unsafe { IsWindowVisible(self.window) }.as_bool()
+    }
+
+    /// Stands below this part of the screen, or above it without room there.
+    pub(super) fn place(&mut self, part: RECT) -> Result<()> {
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let nearest = MonitorFromRect(&part, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(nearest, &mut monitor).ok()?;
+        }
+        if self.size == (0, 0) {
+            // It takes the scale of the screen before anybody sees it.
+            popup::move_to(self.window, part.left, part.top)?;
+        }
+        // On the way to another screen it gets another scale.
+        for _ in 0..2 {
+            let dpi = crate::theme::dpi(self.window);
+            let size = chrome::name_size(&self.text, dpi);
+            let at = below(part, monitor.rcWork, size, pixels(6, dpi));
+            if size == self.size {
+                popup::move_to(self.window, at.x, at.y)?;
+            } else {
+                popup::show(self.window, at.x, at.y, size, pixels(16, dpi))?;
+                self.size = size;
+            }
+            if crate::theme::dpi(self.window) == dpi {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Hint {
@@ -395,7 +435,7 @@ mod tests {
         win.resize_hidden(1840, 900)?;
         m.open_section(&win, Sensors);
         m.sensors.recall();
-        m.show_sensors(&win, None);
+        m.show_sensors(&win);
         controls::hot_row(win.handle, Some((id, 1)));
         paint(win.child(id), 1700);
         let said = |column| over(&win, id, 1, column).map(|(_, text)| text);
@@ -589,7 +629,7 @@ mod tests {
         assert!(target(&win, 0, middle(line)).is_none());
         // The window that shows it is made and goes with its owner.
         let shown = show(&win, r, &long)?;
-        let hwnd = shown.0;
+        let hwnd = shown.window;
         assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
         drop(shown);
         assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());

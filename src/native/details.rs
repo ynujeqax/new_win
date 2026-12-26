@@ -1,7 +1,7 @@
 //! What the plain process list does not carry: owner, handles, priority and
 //! architecture. Anything Windows keeps from this user stays None.
 use super::{
-    pause,
+    about, pause,
     process_control::{self, Priority},
     processes::{self, OwnedHandle, Process},
     services,
@@ -12,6 +12,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
@@ -27,6 +28,8 @@ use windows::{
 #[derive(Clone, Debug)]
 pub struct Detail {
     pub process: Process,
+    /// The process that started this one, while it still runs.
+    pub parent: Option<(u32, u64)>,
     /// The owner, or the account of the services in it.
     pub user: Option<String>,
     pub priority: Option<Priority>,
@@ -37,7 +40,7 @@ pub struct Detail {
 
 /// The accounts of Windows itself are called as the services call them, in every
 /// language of Windows.
-fn account(sid: PSID) -> Option<String> {
+pub(super) fn account(sid: PSID) -> Option<String> {
     let own = [
         (WinLocalSystemSid, "LocalSystem"),
         (WinLocalServiceSid, "LocalService"),
@@ -110,14 +113,17 @@ pub struct Transfer {
     pub bytes: Option<[u64; 2]>,
     /// Held, so it does not run.
     pub paused: bool,
+    /// The session of the person that it works for.
+    pub session: Option<u32>,
 }
 
 pub fn transfers() -> io::Result<Vec<Transfer>> {
-    let (all, system) = processes::read(|_| true)?;
+    let (all, system) = processes::read_plain()?;
     Ok(all
         .into_iter()
         .map(|p| Transfer {
             paused: system.paused.contains(&p.pid),
+            session: system.sessions.get(&p.pid).copied(),
             pid: p.pid,
             started: p.started,
             name: p.name,
@@ -189,42 +195,95 @@ fn built_for(image: &Path) -> Option<&'static str> {
     found
 }
 
+/// What stays the same as long as a process runs: its owner and what it was
+/// built for.
+type Known = HashMap<(u32, Option<u64>), (Option<String>, Option<&'static str>)>;
+
 pub fn list() -> io::Result<(Vec<Detail>, processes::System)> {
-    // Without the owners the rest is still worth showing.
-    let owners = owners().unwrap_or_default();
+    // Windows needs longer to name the owners than for all the rest, so it is
+    // asked when there is a new process, and sometimes about those without one.
+    static KNOWN: Mutex<Option<(Instant, Known)>> = Mutex::new(None);
+    const AGAIN: Duration = Duration::from_secs(60);
     let mut hosted = services::hosted().unwrap_or_default();
-    let mut bases = HashMap::new();
-    pause::each(|p, _| {
-        bases.insert(pause::number(p), p.BasePriority);
-    })?;
-    let (rows, system) = processes::read(|_| true)?;
+    let (mut bases, mut priorities) = (HashMap::new(), HashMap::new());
+    let mut parents = HashMap::new();
+    let mut built = HashMap::new();
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let (asked, mut before) = known
+        .take()
+        .map_or((None, Known::new()), |k| (Some(k.0), k.1));
+    let (rows, system) = processes::read_with(
+        |_| true,
+        true,
+        |p| {
+            bases.insert(pause::number(p), p.BasePriority);
+            // It has no name in the headers of Windows.
+            parents.insert(pause::number(p), p.Reserved2 as usize as u32);
+        },
+        |process, handle| {
+            if let Ok(priority) = process_control::read_priority(handle) {
+                priorities.insert(process.pid, priority);
+            }
+            if !before.contains_key(&(process.pid, process.started)) {
+                built.insert(process.pid, architecture(handle));
+            }
+        },
+    )?;
+    let key = |process: &Process| (process.pid, process.started);
+    let asked = asked
+        .filter(|at| at.elapsed() < AGAIN && rows.iter().all(|p| before.contains_key(&key(p))));
+    // Without the owners the rest is still worth showing.
+    let owners = asked.is_none().then(owners).transpose();
+    let failed = owners.is_err();
+    let owners = owners.ok().flatten().unwrap_or_default();
+    let mut now = Known::with_capacity(rows.len());
+    let starts: HashMap<_, _> = rows.iter().map(key).collect();
     let rows = rows
         .into_iter()
         .map(|process| {
-            let handle = process.started.and_then(|started| {
-                process_control::open(process.pid, started, PROCESS_ACCESS_RIGHTS(0)).ok()
+            let (pid, key) = (process.pid, key(&process));
+            // The number alone can belong to a later process by now.
+            let parent = parents.get(&pid).and_then(|parent| {
+                let started = (*starts.get(parent)?)?;
+                (started < process.started?).then_some((*parent, started))
             });
-            let handle = handle.as_ref();
-            let host = hosted.remove(&process.pid).unwrap_or_default();
+            let host = hosted.remove(&pid).unwrap_or_default();
             // Without the name of the computer or of Windows, as the owners.
             let account = host.account.as_deref().and_then(|a| a.rsplit('\\').next());
+            let (user, architecture) = before.remove(&key).unwrap_or_default();
+            let user = user.or_else(|| owners.get(&pid).cloned());
+            let architecture = architecture
+                .or_else(|| built.remove(&pid)?)
+                .or_else(|| built_for(process.image.as_deref()?));
+            now.insert(key, (user.clone(), architecture));
             Detail {
-                user: owners
-                    .get(&process.pid)
-                    .cloned()
-                    .or_else(|| account.map(str::to_owned)),
+                user: user.or_else(|| account.map(str::to_owned)),
                 services: host.titles,
-                priority: handle
-                    .and_then(|h| process_control::read_priority(h).ok())
-                    .or_else(|| bases.get(&process.pid).map(|base| class(*base))),
-                architecture: handle
-                    .and_then(architecture)
-                    .or_else(|| built_for(process.image.as_deref()?)),
+                priority: priorities
+                    .remove(&pid)
+                    .or_else(|| bases.get(&pid).map(|base| class(*base))),
+                architecture,
+                parent,
                 process,
             }
         })
         .collect();
+    if !failed {
+        *known = Some((asked.unwrap_or_else(Instant::now), now));
+    }
     Ok((rows, system))
+}
+
+/// How these processes were started. One that Windows keeps from this user has an
+/// empty text. A command can hold private words: never store it.
+pub fn commands(of: Vec<(u32, u64)>) -> Vec<((u32, u64), String)> {
+    let read = |(pid, started)| {
+        let process = process_control::open(pid, started, PROCESS_ACCESS_RIGHTS(0)).ok()?;
+        about::command_line(&process)
+    };
+    of.into_iter()
+        .map(|process| (process, read(process).unwrap_or_default()))
+        .collect()
 }
 
 /// Open handles of one process.
@@ -253,6 +312,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_belongs_to_one_process_and_not_to_its_number() {
+        let own = std::process::id();
+        let (started, _) = processes::identity(own).unwrap();
+        let found = commands(vec![(own, started), (own, started + 1)]);
+        let program = std::env::current_exe().unwrap();
+        let name = program.file_stem().unwrap().to_str().unwrap();
+        assert!(found[0].1.contains(name), "{found:?}");
+        assert!(found[1].1.is_empty());
+    }
+
+    #[test]
     fn an_account_of_windows_has_the_name_that_services_use() {
         use windows::Win32::Security::CreateWellKnownSid;
         for (kind, name) in [
@@ -270,8 +340,26 @@ mod tests {
     #[test]
     fn this_test_has_an_owner_handles_priority_and_architecture() {
         let (all, _) = list().unwrap();
+        // The second time the owners are known already.
+        let (again, _) = list().unwrap();
+        let about = |all: &[Detail]| -> HashMap<_, _> {
+            let one = |d: &Detail| {
+                let known = (d.user.clone(), d.architecture, d.services.clone());
+                ((d.process.pid, d.process.started), known)
+            };
+            all.iter().map(one).collect()
+        };
+        let (first, second) = (about(&all), about(&again));
+        for (process, known) in &second {
+            let before = first.get(process);
+            assert!(before.is_none_or(|before| before == known), "{known:?}");
+        }
         let own = all.iter().find(|d| d.process.pid == std::process::id());
         let own = own.unwrap();
+        // The test runner has started it and waits for it.
+        let parent = own.parent.unwrap();
+        let runs = |d: &Detail| (d.process.pid, d.process.started) == (parent.0, Some(parent.1));
+        assert!(all.iter().any(runs));
         assert!(own.user.is_some() && own.priority.is_some());
         assert!(own.process.handles.is_some_and(|n| n > 0));
         let expected = if cfg!(target_arch = "x86_64") {

@@ -102,6 +102,24 @@ impl Pane {
         format!("{label} · {}", self.location.path.display())
     }
 
+    /// What a search in subfolders left out, after the status of a search in
+    /// the contents of the files.
+    pub(super) fn unsearched(&self, win: &Window) -> String {
+        let mut text = String::new();
+        if let Depth::Results(tree) = &self.depth {
+            if tree.limited {
+                text += "   ·   ";
+                text += win.tr("Partial results", "Неповні результати");
+            }
+            let skipped = tree.listing().skipped;
+            if skipped > 0 {
+                let name = win.tr("Skipped", "Пропущено");
+                text += &format!("   ·   {name} {skipped}");
+            }
+        }
+        text
+    }
+
     pub(super) fn current_listing(&self) -> &Arc<Listing> {
         match &self.depth {
             Depth::Results(tree) => tree.listing(),
@@ -159,6 +177,9 @@ impl Pane {
                         self.top,
                     )
                 };
+                if let Some(same) = &mut self.same {
+                    same.follow(self.view.listing(), tree.listing(), &self.location.path);
+                }
                 self.depth = Depth::Results(Arc::new(tree));
                 self.rebuild_at(selected, first, offset);
             }
@@ -271,6 +292,7 @@ impl Files {
         self.pane().render_table(win, self.list());
         self.layout(win);
         self.dispatch_search(win);
+        self.dispatch_inside(win);
     }
 
     pub(super) fn dispatch_search(&mut self, win: &Window) {
@@ -331,6 +353,7 @@ impl Files {
             self.apply_search(win, &token, result);
         }
         self.dispatch_search(win);
+        self.dispatch_inside(win);
     }
 
     fn apply_search(&mut self, win: &Window, token: &Token, result: io::Result<Tree>) {

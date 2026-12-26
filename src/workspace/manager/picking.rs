@@ -49,7 +49,7 @@ impl Manager {
     }
 
     pub(super) fn choice(&self, selected: Option<usize>) -> Selection {
-        let mut choice = Selection::single(selected);
+        let mut choice = self.chosen(TABLE, selected);
         if let Some(at) = self.picked() {
             (choice.focus, choice.mark) = (Some(at), Some(at));
         }

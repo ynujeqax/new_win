@@ -61,7 +61,7 @@ pub(super) fn record_text(
     }
 }
 
-fn command_line(process: &OwnedHandle) -> Option<String> {
+pub(super) fn command_line(process: &OwnedHandle) -> Option<String> {
     let class = ProcessCommandLineInformation;
     record_text(|data, size, needed| unsafe {
         NtQueryInformationProcess(process.0, class, data, size, needed)

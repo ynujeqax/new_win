@@ -422,7 +422,7 @@ pub(super) fn reason(win: &Window, error: &io::Error) -> String {
             "Без нього не працюватиме Windows або ця програма.",
         )
     } else {
-        return error.to_string();
+        return win.why(error);
     };
     text.into()
 }

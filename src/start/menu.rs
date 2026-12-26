@@ -173,6 +173,12 @@ impl Menu {
         self.search();
     }
 
+    /// For the same programs, only opened more often since then. They keep their
+    /// places on the screen until something else is typed.
+    pub fn renew_catalog(&mut self, index: Index) {
+        self.index = index.into();
+    }
+
     pub fn change_settings(&mut self, next: Settings) {
         let changed = self.settings.language != next.language;
         let size_changed = self.settings.appearance.large != next.appearance.large;

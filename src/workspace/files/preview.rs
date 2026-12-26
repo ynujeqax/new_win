@@ -15,21 +15,25 @@ use new_win::native::tasks;
 use std::{cell::RefCell, rc::Rc};
 use windows::Win32::{
     Foundation::RECT,
+    Graphics::Gdi::InvalidateRect,
     UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW, WM_KEYDOWN},
 };
 mod about;
+mod film;
 mod links;
 mod pages;
 mod picture;
 mod player;
 mod properties;
+mod sum;
 mod text;
-pub(super) use about::{About, FIRST, Found, Kind, Read};
+pub(super) use about::{About, Beside, FIRST, Found, Kind, Read};
 pub(super) use links::Attributes;
 use links::LinkProperties;
 pub(super) use pages::Document;
 pub(super) use player::Opened;
 pub(super) use properties::View;
+pub(super) use sum::News;
 pub(super) use text::Sheet;
 
 pub(super) enum Preview {
@@ -115,10 +119,21 @@ fn veil(win: &Window, keeps: impl Fn(u16) -> bool) {
     win.veil();
 }
 
+type Caption = (&'static str, &'static str);
+
+/// A part of the card.
+fn repaint(win: &Window, area: RECT) {
+    let _ = unsafe { InvalidateRect(Some(win.child(PICTURE)), Some(&area), false) };
+}
+
 /// An arrow is held, so what is asked for now is only on the way.
 fn key_waits() -> bool {
     let mut msg = MSG::default();
     unsafe { PeekMessageW(&mut msg, None, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE) }.as_bool()
+}
+
+fn archived(path: &Path) -> bool {
+    matches!(about::Kind::of(path), Some(about::Kind::Archive))
 }
 
 impl Files {
@@ -192,7 +207,7 @@ impl Files {
             None => self.pane().search_item().cloned(),
         };
         self.look_behind(win, true, None);
-        win.turn_page();
+        win.turn_softly();
         self.facts = View::default();
         self.preview = Some(match link {
             Some(item) => Preview::Link(Box::new(LinkProperties::new(item))),
@@ -232,7 +247,7 @@ impl Files {
             // grid is hidden, without updating a list on every arrow key.
             pane.render_table(win, self.list());
         }
-        self.begin_preview(win);
+        self.begin_preview(win, None);
     }
 
     fn adjacent_file(&self, forward: bool) -> Option<usize> {
@@ -254,27 +269,121 @@ impl Files {
             return;
         }
         if let Some(row) = self.adjacent_file(forward) {
-            self.pane_mut().select_one(Some(row));
-            win.rows(self.list(), self.pane().view.clone(), Some(row), true);
-            self.begin_preview(win);
+            self.show_row(win, row, None);
         }
     }
 
-    fn begin_preview(&mut self, win: &Window) {
+    fn show_row(&mut self, win: &Window, row: usize, remark: Option<Caption>) {
+        self.pane_mut().select_one(Some(row));
+        win.rows(self.list(), self.pane().view.clone(), Some(row), true);
+        self.begin_preview(win, remark);
+    }
+
+    /// Moves the file on show to the Recycle Bin. The next one comes at once,
+    /// so nothing holds the first one any more.
+    pub(super) fn recycle_shown(&mut self, win: &Window) {
+        const GONE: Caption = (
+            "The deleted file is in the Recycle Bin, Ctrl+Z brings it back",
+            "Видалений файл у Кошику, Ctrl+Z поверне його",
+        );
+        let pane = self.pane();
+        let Some(row) = pane.selected().filter(|_| self.can_recycle_shown()) else {
+            return;
+        };
+        let Some(source) = pane.source(row) else {
+            return;
+        };
+        // Such a list is made anew after every change, as without the look.
+        let whole = pane.depth.active() || pane.same.is_some();
+        let next = self
+            .adjacent_file(true)
+            .or_else(|| self.adjacent_file(false))
+            .filter(|_| !whole);
+        if let Some(next) = next {
+            self.watch.follow = true;
+            self.show_row(win, next, Some(GONE));
+        } else {
+            self.pane_mut().select_one(Some(row));
+            win.rows(self.list(), self.pane().view.clone(), Some(row), true);
+            self.end_preview(win);
+        }
+        self.submit_change(
+            win,
+            vec![source],
+            shell::operations::Change::Recycle,
+            None,
+            None,
+        );
+        if self.operations.idle() {
+            self.forget_remark(win);
+        }
+    }
+
+    pub(super) fn can_recycle_shown(&self) -> bool {
+        let pane = self.pane();
+        !pane.is_page() && pane.ready() && pane.selected().is_some()
+    }
+
+    /// The last file that went from this folder to the Recycle Bin is back and
+    /// on show again.
+    pub(super) fn bring_back(&mut self, win: &Window) {
+        if self.can_recycle_shown()
+            && !self.pane().depth.active()
+            && self.operations.recycled_last(&self.pane().location.path)
+        {
+            self.watch.follow = true;
+            self.change_files(win, operations::UNDO);
+        }
+    }
+
+    /// The folder was read again under the look.
+    pub(super) fn follow_look(&mut self, win: &Window) {
+        let back = self.watch.back.take();
+        let view = &self.pane().view;
+        let back = back.and_then(|name| {
+            let named = |row: &usize| view.entry(*row).is_some_and(|e| e.name == *name);
+            (0..view.len()).find(named)
+        });
+        if let Some(row) = back.filter(|&row| self.previewable(row)) {
+            self.show_row(win, row, None);
+        } else if self.can_preview_selection() {
+            self.enable_steps(win);
+            win.repaint(PICTURE);
+        } else {
+            self.end_preview(win);
+        }
+    }
+
+    fn enable_steps(&self, win: &Window) {
+        win.enable(PREVIEW_PREV, self.adjacent_file(false).is_some());
+        win.enable(PREVIEW_NEXT, self.adjacent_file(true).is_some());
+    }
+
+    /// `remark` is about the file that was on show before.
+    fn begin_preview(&mut self, win: &Window, remark: Option<Caption>) {
         self.cancel_picture_drag(win);
         self.set_full(win, false);
         if self.preview.is_none() {
             let card = Layout::new(win.size(), win.dpi(), false).outline();
             self.look_behind(win, true, Some(card));
         }
-        win.turn_page();
+        win.turn_softly();
         win.text(PREVIEW, "");
-        win.text(PIC_FIND, "");
-        self.preview = Some(self.loading(win, Token::default()));
+        // Whoever looked for a file by its contents looks for the place in it.
+        let words = self
+            .pane()
+            .inside
+            .as_ref()
+            .map(|_| new_win::files::Wanted::inside(&self.pane().filter).1);
+        win.text(PIC_FIND, &words.unwrap_or_default());
+        let mut preview = self.loading(win, Token::default());
+        if let Preview::Picture(state) = &mut preview {
+            state.remark = remark;
+        }
+        self.preview = Some(preview);
         self.layout(win);
         win.focus(PICTURE);
-        win.enable(PREVIEW_PREV, self.adjacent_file(false).is_some());
-        win.enable(PREVIEW_NEXT, self.adjacent_file(true).is_some());
+        self.enable_steps(win);
         self.describe_off(win);
         self.request_preview(win);
         self.ask_program(win);
@@ -309,7 +418,7 @@ impl Files {
             .filter(|item| {
                 local::pdf::supported(item.path()) || local::media::kind(item.path()).is_some()
             });
-        let layout = Layout::new(win.size(), win.dpi(), false);
+        let (layout, uk) = (Layout::new(win.size(), win.dpi(), false), win.uk());
         let notify = self.jobs.sender();
         if !self.jobs.submit(move || {
             let data = if cancelled(&token) {
@@ -333,7 +442,11 @@ impl Files {
                     let data = local::image::picture_item(&item, || cancelled(&token));
                     return Reply::Picture(token, data.map(|picture| (item, picture)));
                 }
-                Sheet::read(Some(item.clone()), || local::preview_item(&item))
+                if archived(item.path()) {
+                    Sheet::names(Some(item), uk, || cancelled(&token))
+                } else {
+                    Sheet::read(Some(item.clone()), || local::preview_item(&item))
+                }
             } else if let Some(target) = target {
                 if local::image::can_preview(target.path()) {
                     let data = target
@@ -346,7 +459,11 @@ impl Files {
                         });
                     return Reply::Picture(token, data);
                 }
-                Sheet::read(target.item(), || target.preview())
+                if archived(target.path()) {
+                    Sheet::names(target.item(), uk, || cancelled(&token))
+                } else {
+                    Sheet::read(target.item(), || target.preview())
+                }
             } else {
                 Err(io::ErrorKind::NotFound.into())
             };
@@ -373,6 +490,11 @@ impl Files {
             return;
         }
         let path = canvas.path().to_owned();
+        // An archive opens here, whatever program Windows has for it.
+        if archived(&path) {
+            canvas.program.replace(Some(None));
+            return;
+        }
         self.jobs.submit(move || {
             let name = shell::associated_app(&path);
             Reply::Program(path, name)
@@ -417,8 +539,11 @@ impl Files {
         let Some(preview) = self.preview.take() else {
             return;
         };
+        // A sum that nobody waits for is not read to the end.
+        self.facts.sum = None;
+        (self.watch.follow, self.watch.back) = (false, None);
         self.behind = None;
-        win.turn_page();
+        win.turn_softly();
         let saved = matches!(preview, Preview::Saved(_));
         if saved {
             self.cancel_saved_drag(win);

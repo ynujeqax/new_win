@@ -23,9 +23,27 @@ pub(in crate::workspace::manager) struct Around {
     pub internet: Option<bool>,
 }
 
+/// The page asks every second, but only the bytes and the strength of a signal
+/// are new each time. The rest is read again when Windows tells of a change, or
+/// after a while, as it does not tell of a new address of a DNS server.
+fn adapters() -> Vec<Adapter> {
+    const RENEW: Duration = Duration::from_secs(10);
+    static KNOWN: Mutex<Option<(Instant, Vec<Adapter>)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let same = |at: Instant| at.elapsed() < RENEW && quick::networks_same(at);
+    let (at, all) = match known.take().filter(|(at, _)| same(*at)) {
+        Some((at, mut all)) => {
+            let used = all.iter_mut().filter(|a| a.moved.is_some());
+            used.for_each(Adapter::count);
+            (at, all)
+        }
+        None => (Instant::now(), adapters::list().unwrap_or_default()),
+    };
+    known.insert((at, all)).1.clone()
+}
+
 pub(super) fn around() -> Vec<Around> {
-    let networks = quick::networks().unwrap_or_default();
-    let adapters = adapters::list().unwrap_or_default().into_iter();
+    let networks = quick::networks_again().unwrap_or_default();
     let known = |adapter: Adapter| {
         let own = networks.iter().find(|n| {
             n.adapter
@@ -37,7 +55,7 @@ pub(super) fn around() -> Vec<Around> {
             internet: own.map(|n| n.internet),
         }
     };
-    adapters.map(known).collect()
+    adapters().into_iter().map(known).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -492,6 +510,26 @@ mod tests {
             state: Some(state),
         };
         (connection, Some(format!("{pid}.exe")))
+    }
+
+    #[test]
+    fn an_adapter_is_the_same_when_nothing_has_changed() {
+        let [first, second] = [(); 2].map(|()| around());
+        assert_eq!(first.len(), second.len());
+        for (first, second) in first.into_iter().zip(second) {
+            let still = |a: &Around| {
+                (
+                    a.internet,
+                    Adapter {
+                        moved: None,
+                        ..a.adapter.clone()
+                    },
+                )
+            };
+            assert_eq!(still(&first), still(&second));
+            let bytes = |a: &Around| a.adapter.moved.unwrap_or_default();
+            assert!((0..2).all(|n| bytes(&first)[n] <= bytes(&second)[n]));
+        }
     }
 
     fn found() -> Vec<(Connection, Option<String>)> {

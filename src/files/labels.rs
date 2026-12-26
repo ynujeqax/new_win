@@ -3,7 +3,11 @@
 //! folder, while a copy or a replacement starts without one. The files
 //! themselves are never changed.
 use super::{Entry, FolderOrigin};
-use crate::{native::local::Volume, start::paths::Item, storage::PrivateStore};
+use crate::{
+    native::local::Volume,
+    start::paths::Item,
+    storage::{PrivateStore, damaged},
+};
 use std::{
     collections::BTreeMap,
     fmt::Write,
@@ -60,6 +64,17 @@ pub struct Change {
     pub key: Key,
     pub from: Option<Label>,
     pub to: Option<Label>,
+}
+
+impl Change {
+    /// What takes this change back.
+    pub fn reversed(&self) -> Self {
+        Self {
+            key: self.key,
+            from: self.to,
+            to: self.from,
+        }
+    }
 }
 
 /// One object that an operation wrote. `from` is the object that it was
@@ -190,6 +205,11 @@ impl Store {
         FILE.load(&self.0)
     }
 
+    /// Whether reading can succeed a moment later.
+    pub fn waits(error: &io::Error) -> bool {
+        !damaged(error)
+    }
+
     /// Tells whether another window has written since. None without a file.
     pub fn stamp(&self) -> Option<(SystemTime, u64)> {
         let meta = self.0.join(FILE.name).metadata().ok()?;
@@ -200,7 +220,13 @@ impl Store {
     fn edit<T>(&self, edit: impl Fn(&mut Labels) -> T) -> io::Result<T> {
         let mut tries = 0;
         loop {
-            let before = self.load()?;
+            let before = match self.load() {
+                Err(e) if damaged(&e) => {
+                    FILE.set_aside(&self.0)?;
+                    Labels::default()
+                }
+                labels => labels?,
+            };
             let mut next = before.clone();
             let result = edit(&mut next);
             if next == before {
@@ -307,6 +333,14 @@ mod tests {
         let found = [1, 2, 3].map(|n| labels.get(&key(n)));
         assert_eq!(found, [Some(Draft), Some(Review), None]);
         assert!(store.stamp().is_some());
+
+        // A damaged file does not take the labels away for good.
+        let (file, aside) = (root.join(FILE.name), root.join("labels.v1.damaged"));
+        fs::write(&file, "damaged")?;
+        assert!(store.load().is_err());
+        store.set(&[key(4)], Some(Draft))?;
+        assert_eq!(store.load()?.get(&key(4)), Some(Draft));
+        assert_eq!(fs::read_to_string(aside)?, "damaged");
 
         let text = encode(&labels);
         assert_eq!(decode(text.as_bytes())?, labels);

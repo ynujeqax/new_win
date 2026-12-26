@@ -225,6 +225,76 @@ fn the_first_letter_is_kept_and_erasing_brings_the_same_page_back() -> Result<()
 }
 
 #[test]
+fn nothing_is_marked_in_a_start_that_just_opened_and_a_letter_goes_to_the_search() -> Result<()> {
+    unseen(|| {
+        let profile = Profile::with_pins("calm", 5);
+        let mut ui = profile.open()?;
+        // The taskbar of an older version tells that a key opened it.
+        let from = Some(WPARAM(1));
+        unsafe { SendMessageW(ui.window.handle, tasks::OPEN_START, from, None) };
+        settle(&mut ui)?;
+        for key in [VK_LWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_CAPITAL] {
+            press(&mut ui, key)?;
+            assert!(!paint::lit(true), "{key:?}");
+        }
+        typed(&mut ui, "к")?;
+        assert_eq!((ui.menu.query(), ui.window.focus_id()), ("к", EDIT));
+        typed(&mut ui, "\u{8}")?;
+        press(&mut ui, VK_TAB)?;
+        assert!(ui.window.focus_id() != EDIT && paint::keys(true));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_start_that_opens_forgets_where_the_pointer_was() -> Result<()> {
+    unseen(|| {
+        let profile = Profile::with_pins("lying", 5);
+        let mut ui = profile.open()?;
+        paint::hover(FIRST);
+        ui.appear();
+        ui.arrive(true);
+        assert_eq!(paint::hover(0), 0);
+        Ok(())
+    })
+}
+
+#[test]
+fn whatever_is_typed_first_goes_to_the_search_also_before_the_programs_are_there() -> Result<()> {
+    unseen(|| {
+        let profile = Profile::with_pins("first", 5);
+        for first in ["k", "ї", "7", " ", "é"] {
+            let mut ui = profile.open()?;
+            typed(&mut ui, first)?;
+            assert_eq!((&*ui.window.text(EDIT), ui.menu.query()), (first, first));
+            assert_eq!(ui.window.focus_id(), EDIT);
+        }
+        // Without a text these two have nothing to do.
+        let mut ui = profile.open()?;
+        let home = face(&ui);
+        for (key, letter) in [(VK_RETURN, "\r"), (VK_BACK, "\u{8}")] {
+            press(&mut ui, key)?;
+            typed(&mut ui, letter)?;
+            assert_eq!((face(&ui), ui.window.focus_id()), (home.clone(), EDIT));
+            assert!(!ui.launching && !ui.closing, "{key:?}");
+        }
+        drop(ui);
+        let mut ui = Ui::new()?;
+        (ui.icon_request, ui.loading) = (true, true);
+        ui.redraw()?;
+        ui.window.show();
+        typed(&mut ui, "app 07")?;
+        let found = Box::new(Index::new(profile.apps.clone()));
+        let data = (profile.store.clone(), profile.store.load().unwrap());
+        ui.receive(Reply::Loaded(Some(data), Some((found, 0)), None, None));
+        ui.redraw()?;
+        assert_eq!((ui.menu.query(), ui.window.focus_id()), ("app 07", EDIT));
+        assert_eq!(names(&ui)[0], "App 07");
+        Ok(())
+    })
+}
+
+#[test]
 fn the_keyboard_reaches_everything_and_leaves_from_everywhere() -> Result<()> {
     unseen(|| {
         let mut pins: Vec<_> = numbered(27).into_iter().map(Pin::App).collect();

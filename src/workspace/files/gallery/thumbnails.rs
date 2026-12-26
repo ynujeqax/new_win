@@ -13,10 +13,12 @@ use std::{
 
 // One extra slot can remain visible in Details after scrolling the gallery.
 const MAX_TILES: usize = 256 - 1;
-const CACHE_BYTES: usize = 48 * 1024 * 1024 - 4 * (image::THUMBNAIL_EDGE as usize).pow(2);
+const CACHE_BYTES: usize = 48 * 1024 * 1024 - 6 * (DETAIL_EDGE as usize).pow(2);
 
 /// Decoded size for the pictures of the list view and its hint.
 const ROW_EDGE: u32 = 96;
+/// The same for the picture beside the list.
+const DETAIL_EDGE: u32 = 448;
 
 fn image_budget(capacities: &[usize]) -> (usize, u32) {
     let quota = MAX_TILES / capacities.len().max(1);
@@ -27,7 +29,8 @@ fn image_budget(capacities: &[usize]) -> (usize, u32) {
         .map(|n| (*n).min(quota))
         .sum::<usize>()
         .max(1);
-    let edge = ((CACHE_BYTES / 4 / slots).isqrt() as u32).min(image::THUMBNAIL_EDGE);
+    // A picture that covers its square is at most half as large again.
+    let edge = ((CACHE_BYTES / 6 / slots).isqrt() as u32).min(image::THUMBNAIL_EDGE);
     (quota, edge)
 }
 
@@ -169,7 +172,7 @@ impl Files {
         let result = self.selected_tile(source)?;
         if let Ok(tile) = result {
             let (w, h) = tile.dimensions;
-            if tile.edge != w.max(h).min(edge) {
+            if tile.edge != w.max(h).min(image::Room::Cover(edge).longest((w, h))) {
                 return None;
             }
         }
@@ -280,7 +283,7 @@ impl Files {
         // The picture of the details comes first.
         let mut next: Vec<_> = selected
             .filter(|_| self.thumbnails.selected.is_none() && !self.passing)
-            .map(|source| (tab.active, source, image::THUMBNAIL_EDGE))
+            .map(|source| (tab.active, source, DETAIL_EDGE))
             .into_iter()
             .collect();
         let detail = |j: &Job| {
@@ -491,8 +494,9 @@ mod tests {
                 let (quota, edge) = image_budget(&panes[..n]);
                 let slots = panes[..n].iter().map(|&k| k.min(quota)).sum::<usize>();
                 assert!(slots <= MAX_TILES);
-                assert!(slots * 4 * (edge as usize).pow(2) <= CACHE_BYTES);
-                assert!((200..=image::THUMBNAIL_EDGE).contains(&edge));
+                assert!(slots * 6 * (edge as usize).pow(2) <= CACHE_BYTES);
+                // So many tiles fit on a screen only when they are smaller than this.
+                assert!((175..=image::THUMBNAIL_EDGE).contains(&edge));
             }
         }
         assert_eq!(image_budget(&[9]).1, 512);

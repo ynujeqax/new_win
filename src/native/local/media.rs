@@ -10,7 +10,7 @@ use windows::{
     Foundation::{TimeSpan, TypedEventHandler},
     Media::{
         Core::MediaSource,
-        Playback::{MediaPlaybackItem, MediaPlaybackState, MediaPlayer},
+        Playback::{MediaPlaybackItem, MediaPlaybackSession, MediaPlaybackState, MediaPlayer},
     },
     Win32::System::Com::CoIncrementMTAUsage,
     core::HSTRING,
@@ -92,6 +92,12 @@ struct Shared {
     /// A notice is on its way, so another one would say nothing new.
     told: AtomicBool,
     closed: AtomicBool,
+    /// A picture came since the file was opened or the last jump began.
+    seen: AtomicBool,
+    /// A jump is on its way.
+    moving: AtomicBool,
+    /// Windows makes no new pictures.
+    resting: AtomicBool,
     frame: Mutex<frame::Frame>,
 }
 
@@ -196,11 +202,29 @@ pub fn open(
                     {
                         frame.receive(player.ok()?)?;
                         drop(frame);
+                        shared.seen.store(true, Ordering::Release);
                         say();
                     }
                     Ok(())
                 },
             ))?;
+            // The picture comes before the end of a jump or right after it.
+            let (shared, say) = (media.shared.clone(), tell(&media.shared));
+            player
+                .PlaybackSession()?
+                .SeekCompleted(&TypedEventHandler::new(
+                    move |session: windows::core::Ref<MediaPlaybackSession>, _| {
+                        if !shared.closed.load(Ordering::Relaxed)
+                            && let Ok(mut frame) = shared.frame.lock()
+                        {
+                            frame.receive(&session.ok()?.MediaPlayer()?)?;
+                            drop(frame);
+                            shared.moving.store(false, Ordering::Release);
+                            say();
+                        }
+                        Ok(())
+                    },
+                ))?;
         }
         player.SetSource(&play)?;
         let start = Instant::now();
@@ -217,6 +241,9 @@ pub fn open(
             || kind == Kind::Video && details.video.is_none() && details.sound.is_none()
         {
             return Err(refused());
+        }
+        if kind == Kind::Video && details.video.is_none() {
+            player.SetIsVideoFrameServerEnabled(false)?;
         }
         if kind == Kind::Audio {
             // A file without them is as good as any other.
@@ -278,6 +305,21 @@ impl Media {
     /// Call before looking at the state after a notice.
     pub fn listen(&self) {
         self.shared.told.store(false, Ordering::Release);
+        let done =
+            self.shared.seen.load(Ordering::Acquire) && !self.shared.moving.load(Ordering::Acquire);
+        self.rest(done && !self.playing());
+    }
+
+    /// A player that makes pictures wakes with every picture of the display,
+    /// and takes a whole core while the display sleeps. One that makes none
+    /// needs more than a second for a jump.
+    fn rest(&self, on: bool) {
+        let resting = &self.shared.resting;
+        if resting.swap(on, Ordering::AcqRel) != on
+            && self.player.SetIsVideoFrameServerEnabled(!on).is_err()
+        {
+            resting.store(!on, Ordering::Release);
+        }
     }
 
     pub fn failed(&self) -> bool {
@@ -326,7 +368,14 @@ impl Media {
         let to = self.details.duration.map_or(to, |end| to.min(end));
         let ticks = i64::try_from(to.as_nanos() / 100).unwrap_or(i64::MAX);
         let session = self.player.PlaybackSession()?;
-        Ok(session.SetPosition(TimeSpan { Duration: ticks })?)
+        self.rest(false);
+        self.shared.seen.store(false, Ordering::Release);
+        self.shared.moving.store(true, Ordering::Release);
+        let moved = session.SetPosition(TimeSpan { Duration: ticks });
+        if moved.is_err() {
+            self.shared.moving.store(false, Ordering::Release);
+        }
+        Ok(moved?)
     }
 
     pub fn mute(&self, on: bool) -> io::Result<()> {

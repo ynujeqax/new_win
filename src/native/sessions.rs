@@ -1,6 +1,10 @@
 //! People signed in to this computer.
 use super::events;
-use std::io;
+use std::{
+    io,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::{Foundation::FILETIME, NetworkManagement::NetManagement::*, System::RemoteDesktop::*},
     core::{HSTRING, PWSTR},
@@ -73,6 +77,21 @@ fn user(id: u32) -> Option<String> {
 /// Whether this user of the computer may change it. None for users that only
 /// another computer knows.
 pub fn administrator(user: &str) -> Option<bool> {
+    // The page of the users asks every second, and hardly anybody gets or loses
+    // the rights.
+    static KNOWN: Mutex<Vec<(String, Instant, Option<bool>)>> = Mutex::new(Vec::new());
+    const AGAIN: Duration = Duration::from_secs(20);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    known.retain(|(_, at, _)| at.elapsed() < AGAIN);
+    if let Some((_, _, rights)) = known.iter().find(|k| k.0 == user) {
+        return *rights;
+    }
+    let rights = rights(user);
+    known.push((user.into(), Instant::now(), rights));
+    rights
+}
+
+fn rights(user: &str) -> Option<bool> {
     let mut found = std::ptr::null_mut();
     let name = HSTRING::from(user);
     unsafe {
@@ -170,6 +189,10 @@ mod tests {
             assert!((1.7e9..now.as_secs_f64()).contains(&started), "{started}");
         }
         assert_eq!(administrator("no such user \u{1}"), None);
+        for session in &sessions {
+            let known = [(); 2].map(|()| administrator(&session.user));
+            assert_eq!(known, [rights(&session.user); 2]);
+        }
         assert!(of_process(u32::MAX).is_none());
     }
 

@@ -93,6 +93,15 @@ impl Manager {
         table: u16,
         point: Option<POINT>,
     ) -> Result<()> {
+        if !self.several().is_empty() {
+            let chosen = self.chosen(table, None);
+            let own = |row: Option<usize>| row.filter(|n| chosen.rows.contains(n));
+            let at = match point {
+                Some(at) => own(win.row_at(table, at)).map(|_| at),
+                None => win.row_anchor(table, own(chosen.focus).or(chosen.rows.first().copied())),
+            };
+            return at.map_or(Ok(()), |at| self.several_menu(win, table, Some(at)));
+        }
         let Some(index) = win.selection(table) else {
             return Ok(());
         };
@@ -107,6 +116,9 @@ impl Manager {
 
     /// The same commands for the button above the table.
     pub(super) fn more_menu(&mut self, win: &Window) -> Result<()> {
+        if !self.several().is_empty() {
+            return self.several_menu(win, TABLE, None);
+        }
         if self.selected_row(win).is_some() {
             return self.process_menu_at(win, TABLE, None);
         }
@@ -317,6 +329,7 @@ mod tests {
             single_of: None,
             group: None,
             child: false,
+            place: Default::default(),
         };
         let current = |pid| {
             assert_eq!(pid, 42);

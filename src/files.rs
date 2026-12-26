@@ -6,9 +6,16 @@ pub mod bookmarks;
 pub mod changes;
 pub mod columns;
 #[cfg(windows)]
+pub mod contents;
+#[cfg(windows)]
 pub(crate) mod directory;
+pub mod document;
 #[cfg(windows)]
 pub mod labels;
+#[cfg(windows)]
+pub mod last;
+#[cfg(windows)]
+pub mod looks;
 pub mod menu;
 pub mod sizes;
 pub mod split;
@@ -25,7 +32,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 #[derive(Debug)]
@@ -51,9 +58,12 @@ pub struct Entry {
     common: Option<Arc<Common>>,
     /// An item of the folder on screen has the same name.
     twin: bool,
-    key: String,
-    /// Windows collation key: letters by language rules, digits by value.
-    order: Vec<u8>,
+    /// The Windows collation key, letters by language rules and digits by value,
+    /// and after it the name in small letters. One piece of memory for both,
+    /// because a folder can hold hundreds of thousands of files.
+    keys: Box<[u8]>,
+    /// Where the name in small letters begins.
+    split: u32,
 }
 
 /// A folder whose items Windows shows in another one: the desktop that all
@@ -66,6 +76,37 @@ struct Common {
 }
 
 impl Entry {
+    /// Whether the same name stands for another content. Folders are not looked
+    /// into. Some drives keep times only to two seconds.
+    pub fn differs(&self, other: &Self) -> bool {
+        let far = |a: SystemTime, b: SystemTime| {
+            let apart = a.duration_since(b).or_else(|_| b.duration_since(a));
+            apart.is_ok_and(|apart| apart > Duration::from_secs(2))
+        };
+        if self.folder || other.folder {
+            return self.folder != other.folder;
+        }
+        self.size != other.size
+            || match (self.modified, other.modified) {
+                (Some(a), Some(b)) => far(a, b),
+                (a, b) => a != b,
+            }
+    }
+
+    pub fn is_named(&self, wanted: &Wanted) -> bool {
+        wanted.is_in(self.key())
+    }
+
+    fn order(&self) -> &[u8] {
+        &self.keys[..self.split as usize]
+    }
+
+    /// The name in small letters, by which Windows tells files apart.
+    pub fn key(&self) -> &str {
+        // Safety: a whole String was put there when the entry was made.
+        unsafe { std::str::from_utf8_unchecked(&self.keys[self.split as usize..]) }
+    }
+
     /// The name, where it is enough to find this item in the list again.
     pub fn known_as(&self) -> Option<&OsString> {
         (!self.twin).then_some(&self.name)
@@ -108,8 +149,8 @@ impl Entry {
                 attributes: 0,
                 link,
                 twin: false,
-                key: name.to_string_lossy().to_lowercase(),
-                order: Vec::new(),
+                keys: name.to_string_lossy().to_lowercase().into_bytes().into(),
+                split: 0,
                 name,
                 size: (!folder && !link).then_some(meta.len()),
                 modified: meta.modified().ok(),
@@ -124,6 +165,12 @@ impl Entry {
         self.same_object(other) && self.size == other.size && self.modified == other.modified
     }
 
+    /// Which object of the volume it is, if that is known.
+    #[cfg(windows)]
+    pub fn object(&self) -> Option<[u8; 16]> {
+        self.file_id
+    }
+
     /// The same object under the same name. Its contents can have changed.
     #[cfg(windows)]
     pub fn same_object(&self, other: &Self) -> bool {
@@ -136,7 +183,7 @@ impl Entry {
         }
         // The key is a single file name. A leading dot alone does not
         // introduce an extension.
-        match self.key.rsplit_once('.') {
+        match self.key().rsplit_once('.') {
             Some((stem, suffix)) if !stem.is_empty() => suffix,
             _ => "",
         }
@@ -191,6 +238,8 @@ pub(crate) enum ImageFormat {
     Gif,
     Tiff,
     Icon,
+    WebP,
+    Svg,
 }
 
 impl ImageFormat {
@@ -202,6 +251,8 @@ impl ImageFormat {
             "gif" => Some(Self::Gif),
             "tif" | "tiff" => Some(Self::Tiff),
             "ico" => Some(Self::Icon),
+            "webp" => Some(Self::WebP),
+            "svg" => Some(Self::Svg),
             _ => None,
         }
     }
@@ -225,8 +276,11 @@ pub enum KindFilter {
 impl KindFilter {
     /// The narrowest category that describes this entry.
     pub fn of(item: &Entry) -> Self {
+        if item.folder {
+            return Self::Folders;
+        }
+        let ending = item.extension();
         [
-            Self::Folders,
             Self::Images,
             Self::Audio,
             Self::Video,
@@ -234,7 +288,7 @@ impl KindFilter {
             Self::Documents,
         ]
         .into_iter()
-        .find(|kind| kind.matches(item))
+        .find(|kind| kind.names(ending))
         .unwrap_or(Self::Files)
     }
 
@@ -250,18 +304,25 @@ impl KindFilter {
         Self::Archives,
     ];
 
-    fn matches(self, item: &Entry) -> bool {
+    pub fn matches(self, item: &Entry) -> bool {
         match self {
             Self::All => true,
             Self::Folders => item.folder,
             Self::Files => !item.folder,
+            _ => self.names(item.extension()),
+        }
+    }
+
+    /// Whether files with this ending are of this kind.
+    fn names(self, ending: &str) -> bool {
+        match self {
+            Self::All | Self::Folders | Self::Files => false,
             Self::Images => {
-                let ext = item.extension();
-                ImageFormat::from_extension(ext).is_some()
-                    || matches!(ext, "webp" | "heic" | "heif" | "avif" | "svg" | "jxl")
+                ImageFormat::from_extension(ending).is_some()
+                    || matches!(ending, "heic" | "heif" | "avif" | "jxl")
             }
             Self::Documents => matches!(
-                item.extension(),
+                ending,
                 "pdf"
                     | "txt"
                     | "md"
@@ -278,25 +339,106 @@ impl KindFilter {
                     | "csv"
             ),
             Self::Audio => matches!(
-                item.extension(),
+                ending,
                 "mp3" | "wav" | "flac" | "ogg" | "aac" | "m4a" | "opus" | "wma"
             ),
             Self::Video => matches!(
-                item.extension(),
+                ending,
                 "mp4" | "mkv" | "webm" | "avi" | "mov" | "wmv" | "m4v" | "mpeg" | "mpg"
             ),
             Self::Archives => matches!(
-                item.extension(),
+                ending,
                 "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "tgz" | "zst"
             ),
         }
     }
 }
 
+/// What is typed to find a name. Every word of it is somewhere in the name, in
+/// any order. A word with * or ? describes the whole name, as in "*.txt".
+pub struct Wanted(Vec<String>);
+
+impl Wanted {
+    pub fn new(text: &str) -> Self {
+        let words = text.split_whitespace();
+        Self(words.map(str::to_lowercase).collect())
+    }
+
+    /// For a search inside files: "*.rs main" is "main" in files with this
+    /// ending, and "*.rs" alone has no words to look for. Any other star can be
+    /// a part of the words, as in "int *p".
+    pub fn inside(text: &str) -> (Self, String) {
+        let ending = |word: &&str| word.starts_with("*.");
+        let (endings, words): (Vec<_>, Vec<_>) = text.split_whitespace().partition(ending);
+        if endings.is_empty() {
+            return (Self(Vec::new()), text.trim().to_owned());
+        }
+        (Self::new(&endings.join(" ")), words.join(" "))
+    }
+
+    /// `name` is in small letters already.
+    pub fn is_in(&self, name: &str) -> bool {
+        self.0.iter().all(|word| match word.contains(['*', '?']) {
+            true => like(name, word),
+            false => name.contains(word.as_str()),
+        })
+    }
+}
+
+fn like(name: &str, pattern: &str) -> bool {
+    let (mut name, mut pattern) = (name.chars(), pattern.chars());
+    // After the last star, and the place in the name where it may end.
+    let mut star = None;
+    loop {
+        match pattern.next() {
+            Some('*') => {
+                star = Some((pattern.clone(), name.clone()));
+                continue;
+            }
+            Some(wanted) => {
+                if name.next().is_some_and(|c| wanted == '?' || c == wanted) {
+                    continue;
+                }
+            }
+            None if name.as_str().is_empty() => return true,
+            None => {}
+        }
+        // The star takes one more letter.
+        let Some((after, end)) = &mut star else {
+            return false;
+        };
+        if end.next().is_none() {
+            return false;
+        }
+        (pattern, name) = (after.clone(), end.clone());
+    }
+}
+
+/// Random presses of a test stay in the folder that the test gave.
+#[cfg(feature = "test-profile")]
+fn outside(root: &Path, path: &Path) -> bool {
+    // The real names, so that neither `..` nor a link leads out.
+    !matches!((fs::canonicalize(root), fs::canonicalize(path)), (Ok(root), Ok(path)) if path.starts_with(&root))
+}
+
 impl Listing {
     pub fn read(path: &Path, cancelled: impl Fn() -> bool) -> io::Result<Self> {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
+        }
+        #[cfg(feature = "test-profile")]
+        if let Some(root) = std::env::var_os("NEW_WIN_TEST_ROOT") {
+            use std::io::Write;
+            let out = outside(root.as_ref(), path);
+            let list = std::env::current_exe()?
+                .with_file_name("test-profile")
+                .join("folders.txt");
+            let word = if out { "refused" } else { "read" };
+            let mut list = fs::File::options().append(true).create(true).open(list)?;
+            writeln!(list, "{word} {}", path.display())?;
+            if out {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
         }
         Self {
             #[cfg(windows)]
@@ -379,9 +521,9 @@ impl Listing {
     #[cfg(windows)]
     fn add_common(&mut self, place: &Arc<Common>, entries: Vec<Entry>) {
         let own: std::collections::HashSet<_> =
-            self.entries.iter().map(|e| e.key.clone()).collect();
+            self.entries.iter().map(|e| e.key().to_owned()).collect();
         self.entries.extend(entries.into_iter().map(|e| Entry {
-            twin: own.contains(&e.key),
+            twin: own.contains(e.key()),
             common: Some(place.clone()),
             ..e
         }));
@@ -448,19 +590,28 @@ impl Listing {
         sort: Sort,
         folder_size: impl Fn(usize) -> Option<u64>,
     ) -> Vec<usize> {
-        let query = filter.trim().to_lowercase();
-        let mut out: Vec<_> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                (show_hidden || !item.hidden)
-                    && (query.is_empty() || item.key.contains(&query))
-                    && kind.matches(item)
-            })
+        let wanted = Wanted::new(filter);
+        let shown = |_, item: &Entry| {
+            (show_hidden || !item.hidden) && item.is_named(&wanted) && kind.matches(item)
+        };
+        self.chosen_view(shown, sort, folder_size)
+    }
+
+    /// The numbers of those entries that `shown` takes, in the order of `sort`.
+    pub fn chosen_view(
+        &self,
+        shown: impl Fn(usize, &Entry) -> bool,
+        sort: Sort,
+        folder_size: impl Fn(usize) -> Option<u64>,
+    ) -> Vec<usize> {
+        let entries = self.entries.iter().enumerate();
+        let mut out: Vec<_> = entries
+            .filter(|(i, item)| shown(*i, item))
             .map(|(i, _)| i)
             .collect();
         out.sort_unstable_by(|&i, &j| self.compare(i, j, sort, &folder_size));
+        // It stays for as long as the folder is on show.
+        out.shrink_to_fit();
         out
     }
 
@@ -509,6 +660,7 @@ pub enum Column {
     Kind,
     Size,
     Modified,
+    Created,
     /// Labels are not a part of a listing. Its owner puts them in order.
     Label,
 }
@@ -544,9 +696,9 @@ impl Sort {
         folder_sizes: impl FnOnce() -> (Option<u64>, Option<u64>),
     ) -> Ordering {
         let by_name = || {
-            a.order
-                .cmp(&b.order)
-                .then_with(|| a.key.cmp(&b.key))
+            a.order()
+                .cmp(b.order())
+                .then_with(|| a.key().cmp(b.key()))
                 .then_with(|| a.name.cmp(&b.name))
         };
         match self.column {
@@ -561,6 +713,7 @@ impl Sort {
             }
             Column::Size => self.known_first(a.size, b.size),
             Column::Modified => self.known_first(a.modified, b.modified),
+            Column::Created => self.known_first(a.created, b.created),
             Column::Label => Ordering::Equal,
         }
         .then_with(by_name)
@@ -965,29 +1118,44 @@ fn unprintable(c: char) -> bool {
     c.is_control() && !matches!(c, '\n' | '\t' | '\r' | '\x0c')
 }
 
-/// The beginning of a text file.
+/// The most bytes of a text that a preview has.
+pub const PREVIEW: usize = 64 * 1024;
+
+/// The beginning of a text file or of a document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Text {
     pub text: String,
-    pub encoding: Encoding,
+    /// None for the words of a document.
+    pub encoding: Option<Encoding>,
     /// The file goes on.
     pub more: bool,
     /// The bytes, only when the encoding is a guess.
     pub guessed: Option<Vec<u8>>,
 }
 
+/// The kind of the error alone does not tell it from a file that has changed.
+#[derive(Debug)]
+pub struct NotText;
+
+impl std::fmt::Display for NotText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not a text")
+    }
+}
+impl std::error::Error for NotText {}
+
 /// Decode only a bounded prefix. Do not load an external viewer or execute file content.
 pub fn text_preview(reader: impl Read) -> io::Result<Text> {
-    const LIMIT: usize = 64 * 1024;
     let mut bytes = Vec::new();
-    reader.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
-    let more = bytes.len() > LIMIT;
-    bytes.truncate(LIMIT);
+    reader.take((PREVIEW + 1) as u64).read_to_end(&mut bytes)?;
+    let more = bytes.len() > PREVIEW;
+    bytes.truncate(PREVIEW);
+    let foreign = || io::Error::new(io::ErrorKind::InvalidData, NotText);
     let mut guessed = None;
     let (text, encoding) = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let little = bytes[0] == 0xff;
         if bytes.len() % 2 != 0 {
-            return Err(io::ErrorKind::InvalidData.into());
+            return Err(foreign());
         }
         let words = bytes[2..].as_chunks::<2>().0.iter().map(|v| {
             if little {
@@ -1000,7 +1168,7 @@ pub fn text_preview(reader: impl Read) -> io::Result<Text> {
         if more && matches!(words.last(), Some(0xd800..=0xdbff)) {
             words.pop();
         }
-        let text = String::from_utf16(&words).map_err(|_| io::ErrorKind::InvalidData)?;
+        let text = String::from_utf16(&words).map_err(|_| foreign())?;
         let encoding = if little {
             Encoding::Utf16Little
         } else {
@@ -1022,7 +1190,7 @@ pub fn text_preview(reader: impl Read) -> io::Result<Text> {
                 (whole.into_owned(), encoding)
             }
             Err(_) => {
-                let text = legacy_text(slice, 1251)?;
+                let text = legacy_text(slice, 1251).map_err(|_| foreign())?;
                 guessed = Some(slice.to_vec());
                 (text, Encoding::GUESSES[0])
             }
@@ -1030,11 +1198,11 @@ pub fn text_preview(reader: impl Read) -> io::Result<Text> {
     };
     let text = without_terminal_codes(text);
     if text.contains(unprintable) {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Err(foreign());
     }
     Ok(Text {
         text,
-        encoding,
+        encoding: Some(encoding),
         more,
         guessed,
     })
@@ -1043,6 +1211,42 @@ pub fn text_preview(reader: impl Read) -> io::Result<Text> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_found_by_its_words_and_by_a_pattern() {
+        let found = |text: &str, name: &str| Wanted::new(text).is_in(name);
+        for text in [
+            "",
+            " ",
+            "звіт",
+            "2026 ЗВІТ",
+            "річний звіт",
+            "*.txt",
+            "зв*",
+            "*2026*",
+            "*",
+            "**",
+            "звіт *.TXT",
+            "?віт*.t?t",
+            "*т*t",
+        ] {
+            assert!(found(text, "звіт річний 2026.txt"), "{text}");
+        }
+        for text in ["звіти", "звіт 2025", "*.tx", "віт*", "?", "txt*", "*.txt?"] {
+            assert!(!found(text, "звіт річний 2026.txt"), "{text}");
+        }
+        assert!(found("a*b*c", "aXbXbYc") && !found("a*b*c", "acb"));
+        for (text, words, ending) in [
+            (" річний  звіт ", "річний  звіт", false),
+            ("звіт *.TXT", "звіт", true),
+            ("*.txt", "", true),
+            ("int *p", "int *p", false),
+        ] {
+            let (files, rest) = Wanted::inside(text);
+            assert_eq!((&*rest, !files.is_in("a.rs")), (words, ending));
+            assert!(files.is_in("a.txt"));
+        }
+    }
 
     #[test]
     fn updating_one_folder_matches_a_full_sort_in_both_directions() {
@@ -1063,8 +1267,8 @@ mod tests {
                     #[cfg(windows)]
                     common: None,
                     twin: false,
-                    key: format!("item-{n:02}"),
-                    order: Vec::new(),
+                    keys: format!("item-{n:02}").into_bytes().into(),
+                    split: 0,
                 })
                 .collect(),
             ..Default::default()
@@ -1121,10 +1325,10 @@ mod tests {
                 #[cfg(windows)]
                 common: None,
                 twin: false,
-                key: name.to_lowercase(),
-                order: Vec::new(),
+                keys: name.to_lowercase().into_bytes().into(),
+                split: 0,
             };
-            let expected = Path::new(&entry.key).extension().unwrap_or_default();
+            let expected = Path::new(entry.key()).extension().unwrap_or_default();
             assert_eq!(entry.extension(), expected, "{name}");
             entry.folder = true;
             assert_eq!(entry.extension(), "");
@@ -1135,8 +1339,8 @@ mod tests {
     fn image_filter_keeps_all_jpeg_suffixes_and_other_image_types() {
         let entry = |name: &str, folder| Entry {
             name: name.into(),
-            key: name.to_lowercase(),
-            order: Vec::new(),
+            keys: name.to_lowercase().into_bytes().into(),
+            split: 0,
             folder,
             size: None,
             modified: None,
@@ -1201,8 +1405,8 @@ mod tests {
                         size: (!n.is_multiple_of(10)).then_some(n as u64),
                         modified: None,
                         created: None,
-                        key: name.to_lowercase(),
-                        order: Vec::new(),
+                        keys: name.to_lowercase().into_bytes().into(),
+                        split: 0,
                         name: name.into(),
                     }
                 })
@@ -1252,7 +1456,7 @@ mod tests {
         assert!(
             subset.into_iter().eq(types
                 .into_iter()
-                .filter(|&i| listing.entries[i].key.starts_with("звіт-0")))
+                .filter(|&i| listing.entries[i].key().starts_with("звіт-0")))
         );
         eprintln!(
             "100k name={by_name:?} type={by_type:?} filter={filtered:?} entry={} B",
@@ -1298,7 +1502,7 @@ mod tests {
             folder: false,
             size,
             modified: size.map(|n| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n)),
-            created: None,
+            created: size.map(|n| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n)),
             hidden: false,
             system: false,
             attributes: 0,
@@ -1308,8 +1512,8 @@ mod tests {
             #[cfg(windows)]
             common: None,
             twin: false,
-            key: name.to_lowercase(),
-            order: Vec::new(),
+            keys: name.to_lowercase().into_bytes().into(),
+            split: 0,
         };
         let listing = Listing {
             entries: vec![
@@ -1322,12 +1526,37 @@ mod tests {
             ..Default::default()
         };
         let order = |column, descending| listing.view("", false, Sort { column, descending });
-        for column in [Column::Kind, Column::Modified, Column::Size] {
+        for column in [
+            Column::Kind,
+            Column::Modified,
+            Column::Created,
+            Column::Size,
+        ] {
             assert_eq!(order(column, false), [3, 1, 2, 0, 4], "{column:?}");
             assert_eq!(order(column, true), [2, 3, 1, 0, 4], "{column:?}");
         }
         assert_eq!(order(Column::Name, false), [0, 2, 3, 1, 4]);
         assert_eq!(order(Column::Name, true), [4, 1, 3, 2, 0]);
+    }
+    #[cfg(feature = "test-profile")]
+    #[test]
+    fn a_test_with_a_folder_does_not_leave_it() -> io::Result<()> {
+        let base = std::env::temp_dir().join(format!("nw-root-{}", std::process::id()));
+        let root = base.join("root");
+        fs::create_dir_all(root.join("inner"))?;
+        fs::create_dir_all(base.join("root beside"))?;
+        for (path, out) in [
+            (root.clone(), false),
+            (root.join("inner"), false),
+            (root.join(r"inner\.."), false),
+            (root.join(".."), true),
+            (base.join("root beside"), true),
+            (root.join("missing"), true),
+            (r"C:\".into(), true),
+        ] {
+            assert_eq!(outside(&root, &path), out, "{}", path.display());
+        }
+        fs::remove_dir_all(base)
     }
     #[test]
     fn cancelled_read_skips_even_an_unavailable_or_empty_folder() -> io::Result<()> {
@@ -1622,7 +1851,7 @@ mod tests {
         ] {
             let expected = Text {
                 text: text.into(),
-                encoding,
+                encoding: Some(encoding),
                 more: false,
                 guessed: None,
             };
@@ -1630,7 +1859,7 @@ mod tests {
         }
         let guess = text_preview(b"\xcf\xf0\xe8\xe2\xb3\xf2".as_slice()).unwrap();
         assert_eq!(guess.text, "Привіт");
-        assert_eq!(guess.encoding.name(), "Windows-1251");
+        assert_eq!(guess.encoding.unwrap().name(), "Windows-1251");
         let bytes = guess.guessed.unwrap();
         assert_eq!(Encoding::Page(1250).read(&bytes).unwrap(), "Ďđčâłň");
         assert_eq!(Encoding::Page(21866).read(b"\xf0\xd2\xc9").unwrap(), "При");
@@ -1643,7 +1872,8 @@ mod tests {
             "ok done"
         );
         for data in [&[0xff, 0xfe, 1][..], b"\x7fELF", b"a\0b", b"\xf1\0"] {
-            assert!(text_preview(data).is_err());
+            let error = text_preview(data).unwrap_err();
+            assert!(error.get_ref().is_some_and(|e| e.is::<NotText>()));
         }
         let mut value = "a".repeat(65535);
         value.push('ї');
