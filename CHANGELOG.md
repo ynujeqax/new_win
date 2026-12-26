@@ -2,6 +2,52 @@
 
 # What is new
 
+## 2.2.0
+
+Compared with 2.1.1. Several of these ideas come from [smooth](https://github.com/fursonek/smooth), a taskbar for Windows. The code is written anew.
+
+### New on the taskbar
+
+| New | How to use it |
+|---|---|
+| **The list of what was copied:** texts, links, colours, files and pictures, with a search. <kbd>Enter</kbd> pastes into the window you came from, a pin keeps an entry | <kbd>Win</kbd> <kbd>V</kbd> |
+| **Large live pictures of all windows.** Type a part of a title, press a digit or close a window with <kbd>Delete</kbd> | <kbd>Alt</kbd> <kbd>Tab</kbd> |
+| **A new screenshot waits above the taskbar** for a moment. Open it, save it, delete it or drag it into a chat | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
+| **The volume in the style of new_win** instead of the sign of Windows | The volume keys, or the wheel over the speaker |
+| **Pause, previous and next** above the button of a player | Point at the button |
+| **Signs for a microphone or a camera in use,** with the name of the program | Point at the sign |
+| **The taskbar hides only when a window needs its place** | *Taskbar settings*, *Hide taskbar*, *In the way* |
+| **Each display shows its own windows** | *Taskbar settings*, *Window buttons* |
+| **A window goes to another display** | Drag its preview there |
+| **A light runs below a program that is starting** | Nothing to do |
+
+The first three have a switch in *Taskbar settings*. When the taskbar of new_win is closed, the keys do what Windows does.
+
+### New in Start
+
+| New | How to use it |
+|---|---|
+| **Open windows are found** by a word of their title | Type the word |
+| **An address opens the site** | `github.com` and <kbd>Enter</kbd> |
+| **A timer** that counts down on the taskbar | `timer 10`, `timer 1:30` |
+| **Remove a program** | Its menu, *Uninstall…* |
+
+The fourth button of the mouse goes back, as in a browser.
+
+### Updates from the program itself
+
+*Task Manager*, *Settings*, *Check for updates*. Only this button asks GitHub, nothing does so by itself. The installer is compared with the SHA-256 that GitHub names. If the new version does not start, the one before it comes back.
+
+### What happens to the things you copy
+
+The list stays in memory and is gone after a restart. Only pinned texts, links, colours and files are written to the disk, encrypted for your Windows account. What a program marks as secret, as password managers do, never comes into the list. One button clears everything that is not pinned.
+
+### Not tested yet
+
+- A second display, a camera and the microphone of a real call.
+- <kbd>Alt</kbd> <kbd>Tab</kbd> and <kbd>Win</kbd> <kbd>V</kbd> over a game in full screen. While a program runs as administrator in front, these keys do what Windows does.
+- An update from a real release on GitHub. It was tried with test installers.
+
 ## 2.1.0
 
 26 December 2026. Everything is compared with 2.0.0. The installer updates an installed new_win and keeps your settings.
