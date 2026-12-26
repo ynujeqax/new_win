@@ -234,8 +234,9 @@ fn differs(old: &[Scene], new: &[Scene], seen: impl Fn(&RECT) -> bool) -> bool {
             let mut all = rows.flat_map(|y| (0..new.width).step_by(SIDE).map(move |x| (x, y)));
             old.area != new.area
                 || all.any(|at| {
-                    let (a, b) = (sum(old, at), sum(new, at));
-                    seen(&square(at)) && (1..4).any(|i| a[i].abs_diff(b[i]) >= 6 * a[0])
+                    let far =
+                        |a: [u32; 4], b: [u32; 4]| (1..4).any(|i| a[i].abs_diff(b[i]) >= 6 * a[0]);
+                    seen(&square(at)) && far(sum(old, at), sum(new, at))
                 })
         })
 }

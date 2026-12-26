@@ -856,8 +856,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 emit(Event::Ready);
                 while_dragging();
             }
-            // Only the pictures of `live` can have been shown by now.
-            GLASS_CHANGED if w.0 == 0 || live::waits() => {
+            // Another wallpaper comes with a new picture of what is below, and
+            // that one can have been shown by now.
+            GLASS_CHANGED if live::waits() || w.0 == 0 && glass::shown(hwnd).is_none() => {
                 emit(Event::Glass);
                 while_dragging();
             }
