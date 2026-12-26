@@ -513,7 +513,7 @@ impl Files {
     }
 
     /// One folder up, and from the top back to the folder with the archive.
-    fn browse_up(&mut self, win: &Window) {
+    pub(super) fn browse_up(&mut self, win: &Window) {
         if self.browse.place.is_empty() {
             return self.leave_page(win);
         }
@@ -1062,7 +1062,7 @@ impl Files {
             }
             VK_ESCAPE if self.browse_checking() => self.browse_action(win, ARC_CHECK),
             VK_ESCAPE => self.leave_page(win),
-            VK_UP | VK_LEFT if alt => self.browse_up(win),
+            VK_UP if alt => self.browse_up(win),
             VK_BACK if id == ARC => self.browse_up(win),
             VK_F if ctrl => win.select_all(ARC_FIND),
             _ if asks_address(key, mods) => win.select_all(ADDRESS),

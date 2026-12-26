@@ -590,7 +590,7 @@ impl Files {
     }
 
     /// One folder up, and from the phone back to the folder of the pane.
-    fn phone_up(&mut self, win: &Window) {
+    pub(super) fn phone_up(&mut self, win: &Window) {
         let page = &mut self.phone.page;
         let first = page.single && page.trail.len() == 1;
         match page.trail.pop().filter(|_| !first) {
@@ -1054,7 +1054,7 @@ impl Files {
                 win.focus(self.phone_focus());
             }
             VK_ESCAPE => self.leave_page(win),
-            VK_UP | VK_LEFT if alt => self.phone_up(win),
+            VK_UP if alt => self.phone_up(win),
             VK_BACK if id == PHONE || card => self.phone_up(win),
             VK_F if ctrl => win.select_all(PHONE_FIND),
             _ if asks_address(key, mods) => win.select_all(ADDRESS),

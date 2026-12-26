@@ -823,7 +823,6 @@ impl Files {
                 win.focus(BIN);
             }
             VK_ESCAPE => self.leave_page(win),
-            VK_LEFT if alt => self.leave_page(win),
             VK_BACK if id == BIN => self.leave_page(win),
             VK_F if ctrl && self.bin_bare() => {}
             VK_F if ctrl => win.select_all(BIN_FIND),

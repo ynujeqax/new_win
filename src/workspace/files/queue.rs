@@ -1603,10 +1603,9 @@ impl Files {
         id: u16,
         mods: Modifiers,
     ) -> Option<bool> {
-        let Modifiers { ctrl, alt, .. } = mods;
+        let ctrl = mods.ctrl;
         match key {
             VK_ESCAPE | VK_BACK => self.leave_page(win),
-            VK_LEFT if alt => self.leave_page(win),
             VK_UP | VK_DOWN | VK_HOME | VK_END if mods.plain() => self.step_queue(win, key, id),
             VK_PRIOR | VK_NEXT if mods.plain() => {
                 let rows = if key == VK_NEXT { 3 } else { -3 };

@@ -326,7 +326,6 @@ impl Files {
                 win.focus(SAVED);
             }
             VK_ESCAPE => self.end_preview(win),
-            VK_LEFT if alt => self.end_preview(win),
             VK_BACK if id == SAVED => self.end_preview(win),
             VK_F if ctrl => win.select_all(SAVED_FIND),
             VK_F5 => self.saved_action(win, if shift { SAVED_CHECK } else { SAVED_REFRESH }),

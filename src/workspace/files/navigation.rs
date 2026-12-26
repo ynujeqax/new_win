@@ -7,6 +7,7 @@ use new_win::files::{
     bookmarks::{Collection, Link},
     split::Divider,
 };
+use windows::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient};
 
 // After the numbers of the columns in the menu.
 const ASCENDING: u16 = 10;
@@ -253,6 +254,53 @@ impl Files {
         }
         win.focus(self.content_focus());
     }
+
+    /// One step back or forward in the pane below the mouse, which becomes the
+    /// active one. Nothing happens where there is no way.
+    pub(super) fn travel_at(&mut self, win: &Window, back: bool, at: Option<POINT>) {
+        // Leaving the field accepts a good name, as a click on the button does.
+        self.finish_name(win, false);
+        let below = at.filter(|_| self.preview.is_none());
+        if let Some(n) = below.and_then(|at| self.pane_below(win, at))
+            && n != self.tab().active
+        {
+            if !self.tab().panes[n].location.leads(back) {
+                return;
+            }
+            self.activate_pane(win, n);
+        }
+        self.travel(win, back);
+    }
+
+    /// The same for the keyboard. A page over the folder counts as one step,
+    /// and the quick look goes to the file before or after.
+    pub(super) fn travel(&mut self, win: &Window, back: bool) {
+        match self.preview {
+            None => self.action(win, if back { BACK } else { NEXT }),
+            Some(Preview::Picture(_)) => self.step_preview(win, !back),
+            Some(_) if !back => {}
+            Some(Preview::Archive) => self.browse_up(win),
+            Some(Preview::Phone) => self.phone_up(win),
+            Some(_) => self.leave_page(win),
+        }
+    }
+
+    fn pane_below(&self, win: &Window, mut at: POINT) -> Option<usize> {
+        let tab = self.tab();
+        if tab.panes.len() == 1 || tab.zoomed || !self.grid_fits(win) {
+            return None;
+        }
+        let _ = unsafe { ScreenToClient(win.handle, &mut at) };
+        (0..tab.panes.len()).find(|&n| {
+            let list = win.placed(LIST + n as u16);
+            let name = win.placed(LABEL + n as u16);
+            [list, name].into_iter().flatten().any(|[x, y, w, h]| {
+                let (left, top) = (win.px(x), win.px(y));
+                (left..left + win.px(w)).contains(&at.x) && (top..top + win.px(h)).contains(&at.y)
+            })
+        })
+    }
+
     pub(super) fn pane_menu(&mut self, win: &Window) -> Result<()> {
         let mut menu = Menu::default();
         for (rank, &i) in self.tab().visual_order().iter().enumerate() {

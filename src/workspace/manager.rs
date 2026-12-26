@@ -44,6 +44,7 @@ mod side;
 mod sight;
 mod system;
 mod timeline;
+mod trail;
 mod tweaks;
 mod view;
 #[cfg(test)]
@@ -350,6 +351,7 @@ struct Manager {
     reading: bool,
     /// Another page was opened just now.
     arriving: bool,
+    trail: trail::Trail,
     /// Nobody saw the window at the last tick.
     unseen: bool,
     /// Ctrl was held at the last tick, so the rows do not move.
@@ -403,6 +405,7 @@ impl Manager {
             status: Default::default(),
             reading: false,
             arriving: false,
+            trail: Default::default(),
             unseen: false,
             still: false,
             inspecting: false,
@@ -854,6 +857,7 @@ impl Manager {
 
 impl Screen for Manager {
     fn event(&mut self, win: &Window, e: Event) -> Result<()> {
+        self.note_place();
         let mut due = false;
         if matches!(e, Event::Timer(TICK)) {
             self.check_aim(win);
@@ -920,6 +924,7 @@ impl Screen for Manager {
                     self.section_action(win, section, id);
                 }
             }
+            Event::Travel(back, _) => self.travel(win, back),
             Event::Button(id @ GROUP..=GROUPS_END) => self.toggle_navigation(win, id, None),
             Event::Button(id) if sections::volumes::IDS.contains(&id) => {
                 self.storage_action(win, id)
@@ -1217,6 +1222,11 @@ impl Screen for Manager {
     ) -> bool {
         self.hint.key(win, key);
         if key == VK_ESCAPE && self.cancel_aim() {
+            return true;
+        }
+        self.note_place();
+        if mods.alt && !mods.ctrl && !mods.shift && matches!(key, VK_LEFT | VK_RIGHT) {
+            self.travel(win, key == VK_LEFT);
             return true;
         }
         // Windows would choose every process of the computer.

@@ -335,14 +335,8 @@ impl Files {
             return;
         }
         let p = self.pane();
-        win.enable(
-            BACK,
-            p.location.back().is_some() || p.location.next_page(Move::Back).is_some(),
-        );
-        win.enable(
-            NEXT,
-            p.location.forward().is_some() || p.location.next_page(Move::Forward).is_some(),
-        );
+        win.enable(BACK, p.location.leads(true));
+        win.enable(NEXT, p.location.leads(false));
         win.enable(UP, p.location.folder().and_then(Path::parent).is_some());
         win.enable(SPLIT, self.tab().panes.len() > 1 || self.tab().can_split());
         if p.is_page() && self.preview.is_none() && self.handoff.is_none() {

@@ -122,6 +122,9 @@ pub enum Event {
     Dismiss(HWND),
     Scroll(HWND, i16),
     Button(u16),
+    /// A button on the side of the mouse or a key of the keyboard goes back,
+    /// or forward if false. The mouse is at this point of the screen.
+    Travel(bool, Option<POINT>),
     Change(u16),
     Blur(u16),
     /// The keyboard has come to a field with text.
@@ -2665,6 +2668,13 @@ impl Window {
         if screen.key_with_modifiers(self, key, id, mods) {
             return true;
         }
+        // Keyboards have such keys, and the programs of some mice send them.
+        if self.surface != Surface::Bar && matches!(key, VK_BROWSER_BACK | VK_BROWSER_FORWARD) {
+            if !repeated {
+                emit(Event::Travel(key == VK_BROWSER_BACK, None));
+            }
+            return true;
+        }
         if key == VK_TAB && !mods.ctrl && !mods.alt {
             unsafe {
                 if let Ok(next) = GetNextDlgTabItem(self.handle, Some(GetFocus()), mods.shift) {
@@ -2719,6 +2729,20 @@ impl Window {
                 }
             }
         }
+    }
+
+    /// The two buttons on the side of a mouse go back and forward, as in a
+    /// browser when they are let go. During a drag they do nothing.
+    fn side_button(&self, msg: &MSG) -> bool {
+        if !matches!(msg.message, WM_XBUTTONUP | WM_NCXBUTTONUP) {
+            return false;
+        }
+        let ours = msg.hwnd == self.handle || unsafe { IsChild(self.handle, msg.hwnd) }.as_bool();
+        if ours && !held(VK_LBUTTON) && !held(VK_RBUTTON) {
+            let back = msg.wParam.0 >> 16 & 0xffff == usize::from(XBUTTON1);
+            emit(Event::Travel(back, Some(msg.pt)));
+        }
+        ours
     }
 
     /// Two quick presses on a button of the bar, or on one that is made for
@@ -2909,7 +2933,11 @@ impl Window {
                     // over a window that draws nothing.
                     let asks = matches!(
                         event,
-                        Event::Button(_) | Event::Open(..) | Event::Context(..) | Event::Drag(_)
+                        Event::Button(_)
+                            | Event::Travel(..)
+                            | Event::Open(..)
+                            | Event::Context(..)
+                            | Event::Drag(_)
                     );
                     if asks {
                         self.finish_page();
@@ -2948,6 +2976,9 @@ impl Window {
                 }
                 if self.pressed_again(screen, &msg) {
                     msg.message = WM_LBUTTONDOWN;
+                }
+                if self.surface != Surface::Bar && self.side_button(&msg) {
+                    continue;
                 }
                 self.focus_marks(&msg);
                 if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && self.keyboard(screen, &msg)
@@ -3094,6 +3125,42 @@ mod lifetime_tests {
                 assert_ne!(send(win.handle, WM_GETICON, size as usize, 0), 0);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_side_button_of_the_mouse_is_one_step_when_it_is_let_go() -> Result<()> {
+        let mut win = Window::isolated(Surface::Manager)?;
+        win.edit(101, ("Search", "Пошук"), false)?;
+        let _ = EVENTS.take();
+        let press = |hwnd, message, button: u16| {
+            let taken = win.side_button(&MSG {
+                hwnd,
+                message,
+                wParam: WPARAM(usize::from(button) << 16),
+                ..Default::default()
+            });
+            let steps = EVENTS.take().into_iter().map(|e| match e {
+                Event::Travel(back, Some(_)) => back,
+                _ => panic!("no step"),
+            });
+            (taken, steps.collect::<Vec<_>>())
+        };
+        for hwnd in [win.handle, win.child(101)] {
+            assert_eq!(press(hwnd, WM_XBUTTONDOWN, XBUTTON1), (false, vec![]));
+            assert_eq!(press(hwnd, WM_XBUTTONUP, XBUTTON1), (true, vec![true]));
+            assert_eq!(press(hwnd, WM_XBUTTONUP, XBUTTON2), (true, vec![false]));
+        }
+        // The title bar reports it in its own way.
+        assert_eq!(
+            press(win.handle, WM_NCXBUTTONUP, XBUTTON1),
+            (true, vec![true])
+        );
+        // A menu or a message is another window.
+        assert_eq!(
+            press(HWND::default(), WM_XBUTTONUP, XBUTTON1),
+            (false, vec![])
+        );
         Ok(())
     }
 

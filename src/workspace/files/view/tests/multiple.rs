@@ -1,7 +1,10 @@
 use super::*;
 use crate::workspace::controls::send;
 use std::fs;
-use windows::Win32::UI::Controls::*;
+use windows::Win32::{
+    Foundation::{POINT, RECT},
+    UI::{Controls::*, WindowsAndMessaging::GetWindowRect},
+};
 
 mod details;
 mod document;
@@ -366,5 +369,142 @@ fn several_rows_never_open_or_measure_an_arbitrary_member() -> Result<()> {
     change(&win, LIST, 0, false);
     f.select(&win, LIST);
     assert_eq!(f.pane().entry().unwrap().name, "a.txt");
+    Ok(())
+}
+
+/// Takes the answers of the workers, also when there are none.
+fn rest(f: &mut Files, win: &Window) {
+    for _ in 0..500 {
+        f.ready(win);
+        if f.tab().panes.iter().all(|p| p.pending.is_none()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("a folder was not read");
+}
+
+#[test]
+fn the_side_buttons_of_the_mouse_go_back_and_forward_as_alt_with_an_arrow_does() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("travel")?;
+    let (root, inside) = (sample.0.clone(), sample.0.join("folder"));
+    let middle = |id: u16| {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(win.child(id), &mut r) }.unwrap();
+        Some(POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        })
+    };
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    f.read(&win, inside.clone(), Move::Open);
+    rest(&mut f, &win);
+    // One step for a press, and nothing where the history ends.
+    for (back, there) in [
+        (true, &root),
+        (false, &inside),
+        (false, &inside),
+        (true, &root),
+    ] {
+        f.event(&win, Event::Travel(back, middle(LIST)))?;
+        rest(&mut f, &win);
+        assert_eq!(&f.pane().location.path, there);
+    }
+    assert!(f.key_with_modifiers(&win, VK_RIGHT, LIST, alt));
+    rest(&mut f, &win);
+    assert_eq!(f.pane().location.path, inside);
+    assert!(f.key_with_modifiers(&win, VK_LEFT, ADDRESS, alt));
+    rest(&mut f, &win);
+
+    // The quick look goes to the file before or after and stays open.
+    let row = |f: &Files, name| (0..4).find(|&n| f.pane().view.value(n, 0) == name);
+    let first = row(&f, "a.txt");
+    win.rows(LIST, f.pane().view.clone(), first, true);
+    f.select(&win, LIST);
+    assert!(f.key(&win, VK_SPACE, LIST));
+    f.event(&win, Event::Travel(false, None))?;
+    assert!(win.value(PICTURE).starts_with("b.pdf"));
+    assert!(f.key_with_modifiers(&win, VK_LEFT, PICTURE, alt));
+    assert!(win.value(PICTURE).starts_with("a.txt"));
+    f.event(&win, Event::Travel(true, None))?;
+    assert!(win.value(PICTURE).starts_with("a.txt") && f.pane().location.path == root);
+    f.end_preview(&win);
+
+    // A page over the folder is one step back and has nothing after it.
+    f.show_queue(&win);
+    f.event(&win, Event::Travel(false, None))?;
+    assert!(f.queue_shown());
+    f.event(&win, Event::Travel(true, None))?;
+    assert!(!f.queue_shown() && f.pane().location.path == root);
+
+    // Only the pane below the mouse moves, also when another one was active.
+    f.change(&win, SPLIT);
+    f.activate_pane(&win, 1);
+    f.read(&win, inside.clone(), Move::Open);
+    rest(&mut f, &win);
+    f.activate_pane(&win, 0);
+    f.read(&win, inside.clone(), Move::Open);
+    rest(&mut f, &win);
+    f.event(&win, Event::Travel(true, middle(LIST + 1)))?;
+    rest(&mut f, &win);
+    let paths = |f: &Files| {
+        f.tab()
+            .panes
+            .iter()
+            .map(|p| p.location.path.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (f.tab().active, paths(&f)),
+        (1, vec![inside.clone(), root.clone()])
+    );
+    f.event(&win, Event::Travel(false, middle(LIST)))?;
+    assert_eq!((f.tab().active, paths(&f)), (1, vec![inside, root]));
+    Ok(())
+}
+
+#[test]
+fn a_step_back_accepts_the_name_in_the_field() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("travel-name")?;
+    f.read(&win, sample.0.join("folder"), Move::Open);
+    rest(&mut f, &win);
+    for (n, by_key) in [(1, false), (2, true)] {
+        let old = sample.0.join("folder").join(format!("{n}.txt"));
+        fs::write(&old, "1")?;
+        f.action(&win, REFRESH);
+        rest(&mut f, &win);
+        let row =
+            (0..f.pane().view.len()).find(|&r| f.pane().view.value(r, 0) == format!("{n}.txt"));
+        win.rows(LIST, f.pane().view.clone(), row, true);
+        f.select(&win, LIST);
+        f.change_files(&win, crate::workspace::files::operations::RENAME);
+        let name = crate::workspace::files::operations::NAME;
+        win.text(name, &format!("new {n}.txt"));
+        if by_key {
+            let alt = Modifiers {
+                alt: true,
+                ..Default::default()
+            };
+            assert!(f.key_with_modifiers(&win, VK_LEFT, name, alt));
+        } else {
+            f.event(&win, Event::Travel(true, None))?;
+        }
+        rest(&mut f, &win);
+        assert_eq!(f.pane().location.path, sample.0);
+        let new = sample.0.join("folder").join(format!("new {n}.txt"));
+        for _ in 0..200 {
+            f.ready(&win);
+            if new.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(new.exists() && !old.exists());
+        f.event(&win, Event::Travel(false, None))?;
+        rest(&mut f, &win);
+    }
     Ok(())
 }

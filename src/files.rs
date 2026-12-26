@@ -898,6 +898,14 @@ impl Location {
         visit.target.page()
     }
 
+    /// Whether there is somewhere to go back, or forward if false.
+    pub fn leads(&self, back: bool) -> bool {
+        !match back {
+            true => self.back.is_empty(),
+            false => self.forward.is_empty(),
+        }
+    }
+
     pub fn back(&self) -> Option<&Path> {
         self.back.back()?.target.folder()
     }

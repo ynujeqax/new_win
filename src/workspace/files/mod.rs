@@ -1299,6 +1299,7 @@ impl Screen for Files {
             Event::CaptureLost
                 | Event::Layout
                 | Event::Button(_)
+                | Event::Travel(..)
                 | Event::Context(..)
                 | Event::Preferences
                 | Event::LocationsChanged
@@ -1369,6 +1370,7 @@ impl Screen for Files {
                 }
             }
             Event::Navigation => self.toggle_navigation(win)?,
+            Event::Travel(back, at) => self.travel_at(win, back, at),
             Event::Button(PLACE_MENU) => self.place_menu(win, PLACE_MENU)?,
             Event::Button(SETTINGS) => crate::workspace::launch(win, "--start-settings", None),
             Event::Button(id @ CARD..CARD_END) => self.card_click(win, id),
@@ -1578,7 +1580,12 @@ impl Screen for Files {
         id: u16,
         mods: Modifiers,
     ) -> bool {
+        let step = mods.alt && !mods.ctrl && !mods.shift && matches!(key, VK_LEFT | VK_RIGHT);
         if id == operations::NAME {
+            if step {
+                self.travel_at(win, key == VK_LEFT, None);
+                return true;
+            }
             return self.name_key(win, key);
         }
         if self.marquee.is_some() {
@@ -1630,6 +1637,10 @@ impl Screen for Files {
             return true;
         }
         if mods.plain() && id == OFFER_UNDO && self.offer_key(win, key) {
+            return true;
+        }
+        if step {
+            self.travel(win, key == VK_LEFT);
             return true;
         }
         let Modifiers { ctrl, alt, shift } = mods;
@@ -1737,8 +1748,6 @@ impl Screen for Files {
                 self.layout(win);
             }
             VK_ESCAPE if self.tab().zoomed => self.action(win, ZOOM),
-            VK_LEFT if alt => self.action(win, BACK),
-            VK_RIGHT if alt => self.action(win, NEXT),
             VK_UP if alt => self.action(win, UP),
             VK_DOWN if alt && matches!(id, ADDRESS | PATH_MENU) => {
                 if let Err(error) = self.path_menu(win) {
