@@ -833,6 +833,41 @@ mod tests {
         paint::clear();
     }
 
+    /// From the page to its preview and back the main answer stays where it is.
+    #[test]
+    fn the_answers_do_not_move_when_the_preview_opens() {
+        for (width, height) in [(320, 248), (432, 300), (496, 424), (640, 512)] {
+            for language in [Language::Ukrainian, Language::English] {
+                let made = || {
+                    let layout = Layout::fit(width + 24, height + 24);
+                    let mut menu = Menu::new(layout, Settings::default());
+                    menu.settings.language = language;
+                    menu
+                };
+                let menu = made();
+                let mut editor = Editor::new(&menu);
+                // From the left and the bottom edge of the window.
+                let mut places = |preview: Option<Menu>| {
+                    editor.preview = preview;
+                    let shown = editor.preview.as_ref().unwrap_or(&menu);
+                    let mut f = Frame::build(shown, 96, Notice::Idle, &HashMap::new());
+                    editor.render(&mut f, &menu, "", Notice::Idle, false, false);
+                    let place = |id| {
+                        let found = f.controls.iter().find(|c| c.id == id);
+                        let (x, y, w, h) = found.unwrap().bounds;
+                        (x, f.height - y, w, h)
+                    };
+                    (place(SAVE), place(ALL))
+                };
+                let (save, cancel) = places(None);
+                let (same, back) = places(Some(made()));
+                assert_eq!(save, same, "{width} × {height}");
+                assert_eq!((cancel.0, cancel.1), (back.0, back.1));
+                assert_eq!(cancel.0, width - save.0 - save.2);
+            }
+        }
+    }
+
     #[test]
     fn a_history_that_cannot_be_changed_is_named_in_the_editor() {
         let mut ui = Ui::new().unwrap();

@@ -425,7 +425,7 @@ pub fn tiny_width(text: &str) -> Option<i32> {
 /// as what it holds.
 pub fn choice_width(text: &str, dot: bool, arrow: bool) -> i32 {
     let words = logical_width(text, |t| if arrow { t.small } else { t.strong });
-    let around = if arrow { 40 } else { 12 };
+    let around = if arrow { 42 } else { 12 };
     words.unwrap_or(80) + around + if dot { 15 } else { 0 }
 }
 /// The same for a command among the places of the side bar. Its mark stands

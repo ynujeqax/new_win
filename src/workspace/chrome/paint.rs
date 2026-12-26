@@ -1839,9 +1839,9 @@ impl Key<'_> {
     /// The value of a color label in the details.
     fn choice(&self) {
         let (t, b) = (self.t, self.b);
-        // `controls::choice_width` has the same 8 on both sides.
+        // `controls::choice_width` has the same 10 on both sides.
         self.sign(-15, "\u{e70d}", 14, self.quiet(t.faint));
-        let mut left = 8;
+        let mut left = 10;
         if let Some(tint) = b.dot {
             self.dot(self.p(left), tint);
             left += 15;
