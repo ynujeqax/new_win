@@ -12,6 +12,7 @@ use crate::message::{self, Mark, Message};
 use crate::surface::{
     glass,
     halo::{self, Lid, Shape},
+    live,
 };
 use language::{Caption, Captions, Preferences};
 pub use menu::Menu;
@@ -63,7 +64,7 @@ use windows::{
 pub const WAKE: u32 = WM_APP + 12;
 pub const PROCESSES: u32 = WM_APP + 13;
 const EDGE_CHANGED: u32 = WM_APP + 14;
-const GLASS_CHANGED: u32 = WM_APP + 15;
+pub(super) const GLASS_CHANGED: u32 = WM_APP + 15;
 /// The timer that asks Explorer again for the strip of the bar.
 const EDGE_AGAIN: usize = 90;
 thread_local! {
@@ -562,7 +563,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     if !bar {
         match msg {
             WM_MOVE => chrome::moved(hwnd),
-            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => chrome::drag(hwnd, msg == WM_ENTERSIZEMOVE),
+            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+                live::drag(msg == WM_ENTERSIZEMOVE);
+                chrome::drag(hwnd, msg == WM_ENTERSIZEMOVE);
+            }
+            // Also when only its place in the order is another one.
+            WM_WINDOWPOSCHANGED => live::stir(),
+            // A minimised window comes back.
+            WM_QUERYOPEN => {
+                live::arrive(hwnd);
+                chrome::relit(hwnd);
+            }
             _ => {}
         }
     }
@@ -845,7 +856,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 emit(Event::Ready);
                 while_dragging();
             }
-            GLASS_CHANGED => {
+            // Only the pictures of `live` can have been shown by now.
+            GLASS_CHANGED if w.0 == 0 || live::waits() => {
                 emit(Event::Glass);
                 while_dragging();
             }
@@ -2858,6 +2870,7 @@ impl Window {
 
     pub fn pump(&self, screen: &mut impl Screen, initial: u16) -> Result<()> {
         use_mouse(true);
+        live::first(self.handle);
         self.first_layout(screen)?;
         let mut laid = Ok(());
         crate::surface::halo::reveal(self.handle, || unsafe {
@@ -2882,6 +2895,7 @@ impl Window {
                 self.release_page();
             }
         });
+        live::stir();
         laid?;
         loop {
             loop {

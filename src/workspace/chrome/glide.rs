@@ -3,7 +3,7 @@
 //! under a copy of them, and they are painted again once at the end.
 use super::paint::{Ground, ground};
 use crate::{
-    surface::{Surface, halo},
+    surface::{Surface, halo, live},
     workspace::window,
 };
 use std::cell::{Cell, RefCell};
@@ -61,31 +61,37 @@ pub fn moved(hwnd: HWND) {
         super::stands(to);
         repaint(hwnd);
     } else {
-        LOOSE.set(true);
-        // The copy needs the place where the glass was painted.
-        if STRIPS.with_borrow(Vec::is_empty) {
-            let _ = unsafe { UpdateWindow(hwnd) };
-            let strips = ground(|g| {
-                let all = g.strips().into_iter();
-                all.filter_map(|place| Strip::copy(hwnd, g, place))
-                    .collect()
-            });
-            STRIPS.set(strips.unwrap_or_default());
-        }
-        super::stands(to);
-        ground(|g| STRIPS.with_borrow_mut(|all| all.iter_mut().for_each(|s| s.show(hwnd, g))));
+        slide(hwnd, || super::stands(to));
     }
 }
 
-/// The desktop has another picture. Only what lies on the glass is painted, all
-/// of it at once.
+/// Changes the glass, but not what is on it.
+fn slide(hwnd: HWND, change: impl FnOnce()) {
+    LOOSE.set(true);
+    // The copy needs the glass that was painted.
+    if STRIPS.with_borrow(Vec::is_empty) {
+        let _ = unsafe { UpdateWindow(hwnd) };
+        let strips = ground(|g| {
+            let all = g.strips().into_iter();
+            all.filter_map(|place| Strip::copy(hwnd, g, place))
+                .collect()
+        });
+        STRIPS.set(strips.unwrap_or_default());
+    }
+    change();
+    ground(|g| STRIPS.with_borrow_mut(|all| all.iter_mut().for_each(|s| s.show(hwnd, g))));
+}
+
+/// The desktop or what is below the window has another picture. Only what lies
+/// on the glass is painted, all of it at once.
 pub fn relit(hwnd: HWND) {
+    if DRAGGED.get() {
+        return slide(hwnd, || live::take(hwnd));
+    }
+    live::take(hwnd);
     if unsafe { IsIconic(hwnd) }.as_bool() {
         // It comes back from there and is painted then.
         super::stands((-32000, -32000));
-    } else if DRAGGED.get() {
-        // The next step shows it.
-        LOOSE.set(true);
     } else if let Some([first, rest @ ..]) = ground(Ground::strips) {
         unsafe {
             let all = CreateRectRgnIndirect(&first);

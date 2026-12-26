@@ -1,7 +1,8 @@
 //! Glass that new_win makes itself, for a Windows with its transparency effects
 //! off. The blurred picture of the desktop lies under the translucent colours
 //! of a window, painted together with them, so there is no empty first frame.
-//! What stands above other windows shows a picture of them instead, see `look`.
+//! What stands above other windows shows a picture of them instead, see `look`,
+//! and `live` for a window that stays open.
 use new_win::native::{
     beneath, shell,
     wallpaper::{self, CELL, Scene},
@@ -304,10 +305,6 @@ fn state() -> MutexGuard<'static, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn pane(material: Material, dpi: u32) -> Pane {
-    pane_for(HWND::default(), material, dpi)
-}
-
 /// The glass of a window that `look` has shown what lies below it.
 pub fn pane_for(window: HWND, material: Material, dpi: u32) -> Pane {
     type Made = (u64, Material, u32, Pane);
@@ -357,17 +354,33 @@ pub fn look(window: HWND, scene: Option<Scene>) -> bool {
         (Some(known), Some(scene)) => alike(&known.2[0], scene),
         (known, scene) => known.is_none() && scene.is_none(),
     };
-    if same {
-        return false;
+    if !same {
+        state.put(window, scene.into_iter().collect());
     }
-    let there = |window| unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool();
-    state.beneath.retain(|b| b.0 != window && there(b.0));
-    if let Some(scene) = scene {
-        state.last += 1;
-        let turn = state.last;
-        state.beneath.push((window, turn, Arc::new([scene])));
+    !same
+}
+
+/// The same with a picture for every display, none for the desktop.
+pub fn put(window: HWND, scenes: Vec<Scene>) {
+    state().put(window.0 as usize, scenes.into());
+}
+
+/// What a window shows below its colours, nothing for the desktop.
+pub fn shown(window: HWND) -> Option<Arc<[Scene]>> {
+    let state = state();
+    let mut all = state.beneath.iter();
+    all.find(|b| b.0 == window.0 as usize).map(|b| b.2.clone())
+}
+
+impl State {
+    fn put(&mut self, window: usize, scenes: Arc<[Scene]>) {
+        let there = |window| unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool();
+        self.beneath.retain(|b| b.0 != window && there(b.0));
+        if !scenes.is_empty() {
+            self.last += 1;
+            self.beneath.push((window, self.last, scenes));
+        }
     }
-    true
 }
 
 /// Looks at what is in the area now, before a window comes to the screen there.
@@ -403,6 +416,9 @@ fn show(key: u64, scenes: Vec<Scene>) {
             None => unsafe { RedrawWindow(window, None, None, all) }.as_bool(),
         }
     });
+    drop(state);
+    // The desktop beside a program is in the picture of what is below.
+    super::live::stir();
 }
 
 /// Shows another picture when the desktop has one. False if nobody could tell.

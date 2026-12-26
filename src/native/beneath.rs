@@ -6,6 +6,7 @@
 //! cloaked window of our own shows live thumbnails of the others, and only that
 //! one is pictured. The other programs get no message, and nobody waits for them.
 use super::wallpaper::{CELL, Scene};
+use std::hash::{Hash, Hasher};
 #[cfg(test)]
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::{
@@ -59,15 +60,18 @@ impl Cover {
 struct Search {
     /// Only what comes after this window counts.
     after: Option<HWND>,
+    /// Only what comes before this window counts.
+    until: Option<HWND>,
     area: RECT,
     found: Vec<Cover>,
 }
 
 /// The windows in the area from top to bottom, down to the first one that hides
 /// all others. Asks only Windows, never the programs.
-fn covers(after: Option<HWND>, area: RECT) -> Vec<Cover> {
+fn covers(after: Option<HWND>, until: Option<HWND>, area: RECT) -> Vec<Cover> {
     let mut search = Search {
         after,
+        until,
         area,
         found: Vec::new(),
     };
@@ -79,6 +83,9 @@ fn covers(after: Option<HWND>, area: RECT) -> Vec<Cover> {
 unsafe extern "system" fn next(window: HWND, context: LPARAM) -> BOOL {
     // EnumWindows calls this on the same thread, while `search` waits above.
     let search = unsafe { &mut *(context.0 as *mut Search) };
+    if search.until == Some(window) {
+        return BOOL(0);
+    }
     if let Some(after) = search.after {
         if after == window {
             search.after = None;
@@ -93,9 +100,37 @@ unsafe extern "system" fn next(window: HWND, context: LPARAM) -> BOOL {
     let Some(cover) = cover(window, &search.area) else {
         return BOOL(1);
     };
+    // Of a window below a large one only what is seen beside that counts.
+    let mut seen = RECT::default();
+    let _ = unsafe { IntersectRect(&mut seen, &cover.frame, &search.area) };
+    if search.found.iter().any(|upper| upper.hides(&seen)) {
+        return BOOL(1);
+    }
     let last = cover.hides(&search.area);
     search.found.push(cover);
     BOOL::from(!last)
+}
+
+/// Another number means that other windows are below this one in the area, or
+/// the same ones at other places. It takes no picture.
+pub fn order(window: HWND, area: RECT) -> u64 {
+    let mut hash = std::hash::DefaultHasher::new();
+    for Cover {
+        window,
+        frame,
+        alpha,
+    } in covers(Some(window), None, area)
+    {
+        let place = [frame.left, frame.top, frame.right, frame.bottom];
+        (window.0 as usize, place, alpha).hash(&mut hash);
+    }
+    hash.finish()
+}
+
+/// Whether another window lies over the whole area of this one.
+pub fn covered(window: HWND, area: RECT) -> bool {
+    let above = covers(None, Some(window), area);
+    above.last().is_some_and(|cover| cover.hides(&area))
 }
 
 fn cover(window: HWND, area: &RECT) -> Option<Cover> {
@@ -154,8 +189,12 @@ fn counts(class: &str) -> bool {
     }
 }
 
-fn size(area: &RECT) -> Option<(i32, i32)> {
-    let side = |a: i32, b: i32| b.checked_sub(a).filter(|n| (1..=32_768).contains(n));
+/// The size of the picture when so many pixels of the screen are one of it.
+fn size(area: &RECT, part: i32) -> Option<(i32, i32)> {
+    let side = |a: i32, b: i32| {
+        let length = b.checked_sub(a).filter(|n| (1..=32_768).contains(n));
+        length.map(|n| (n + part - 1) / part)
+    };
     let (w, h) = (side(area.left, area.right)?, side(area.top, area.bottom)?);
     (i64::from(w) * i64::from(h) <= 16_777_216).then_some((w, h))
 }
@@ -281,7 +320,7 @@ impl Stage {
     }
 
     /// Lays a window over those from before, in its place on the screen.
-    fn add(&mut self, cover: &Cover, area: &RECT) -> bool {
+    fn add(&mut self, cover: &Cover, area: &RECT, part: i32) -> bool {
         unsafe {
             let Ok(thumbnail) = DwmRegisterThumbnail(self.window, cover.window) else {
                 return false;
@@ -291,11 +330,13 @@ impl Stage {
             // would have to be named in the pixels of the program, which are
             // others when Windows enlarges it.
             let frame = &cover.frame;
+            // To the first pixel with its middle inside, as `fill` counts them.
+            let at = |v: i32| (v + part - 1 - part / 2).div_euclid(part);
             let place = RECT {
-                left: frame.left - area.left,
-                top: frame.top - area.top,
-                right: frame.right - area.left,
-                bottom: frame.bottom - area.top,
+                left: at(frame.left - area.left),
+                top: at(frame.top - area.top),
+                right: at(frame.right - area.left),
+                bottom: at(frame.bottom - area.top),
             };
             let look = DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
@@ -322,15 +363,16 @@ impl Drop for Stage {
 
 /// The average of every cell. Every pixel counts, so that thin lines of a text
 /// do not come and go. It takes 0.04 ms for a bar and 0.13 ms for Start.
-fn shrink(area: RECT, picture: &Picture) -> Scene {
-    let width = picture.width.div_ceil(CELL);
-    let mut pixels = Vec::with_capacity(width * picture.height.div_ceil(CELL));
+fn shrink(area: RECT, picture: &Picture, part: i32) -> Scene {
+    let cell = CELL / part as usize;
+    let width = picture.width.div_ceil(cell);
+    let mut pixels = Vec::with_capacity(width * picture.height.div_ceil(cell));
     let mut sums = vec![[0u32; 2]; width];
-    for band in picture.pixels().chunks(picture.width * CELL) {
+    for band in picture.pixels().chunks(picture.width * cell) {
         sums.fill([0; 2]);
         for row in band.chunks_exact(picture.width) {
-            for (sum, part) in sums.iter_mut().zip(row.chunks(CELL)) {
-                for pixel in part {
+            for (sum, some) in sums.iter_mut().zip(row.chunks(cell)) {
+                for pixel in some {
                     // Red and blue together: 64 times 255 fits in half a number.
                     sum[0] += pixel & 0xff00ff;
                     sum[1] += pixel >> 8 & 0xff;
@@ -340,7 +382,7 @@ fn shrink(area: RECT, picture: &Picture) -> Scene {
         let rows = band.len() / picture.width;
         pixels.extend(sums.iter().enumerate().map(|(n, &[both, green])| {
             // The last cells can be cut by the edge.
-            let count = (rows * CELL.min(picture.width - n * CELL)) as u32;
+            let count = (rows * cell.min(picture.width - n * cell)) as u32;
             let even = |sum: u32| (sum + count / 2) / count;
             even(both >> 16) << 16 | even(green) << 8 | even(both & 0xffff)
         }));
@@ -348,7 +390,7 @@ fn shrink(area: RECT, picture: &Picture) -> Scene {
     Scene {
         area,
         width,
-        height: picture.height.div_ceil(CELL),
+        height: picture.height.div_ceil(cell),
         pixels,
     }
 }
@@ -369,7 +411,7 @@ fn ground(desktop: &[Scene], x: i32, y: i32) -> u32 {
 
 /// Lays the wallpaper below the windows, which stand on black. It is so soft
 /// that one point of it is enough for a cell.
-fn fill(scene: &mut Scene, picture: &Picture, covers: &[Cover], desktop: &[Scene]) {
+fn fill(scene: &mut Scene, picture: &Picture, covers: &[Cover], desktop: &[Scene], part: i32) {
     let (area, pixels) = (scene.area, picture.pixels());
     for (n, cell) in scene.pixels.iter_mut().enumerate() {
         let left = area.left + (n % scene.width * CELL) as i32;
@@ -384,10 +426,13 @@ fn fill(scene: &mut Scene, picture: &Picture, covers: &[Cover], desktop: &[Scene
             continue;
         }
         let (mut free, mut count) = (0, 0);
-        for y in place.top..place.bottom {
-            for x in place.left..place.right {
-                let at = (y - area.top) as usize * picture.width + (x - area.left) as usize;
-                let through = |light, c: &Cover| light * c.passes(x, y, pixels[at]) / 255;
+        for y in (place.top..place.bottom).step_by(part as usize) {
+            for x in (place.left..place.right).step_by(part as usize) {
+                let (row, column) = ((y - area.top) / part, (x - area.left) / part);
+                let pixel = pixels[row as usize * picture.width + column as usize];
+                let x = (x + part / 2).min(place.right - 1);
+                let y = (y + part / 2).min(place.bottom - 1);
+                let through = |light, c: &Cover| light * c.passes(x, y, pixel) / 255;
                 free += covers.iter().fold(255, through);
                 count += 255;
             }
@@ -410,24 +455,35 @@ fn fill(scene: &mut Scene, picture: &Picture, covers: &[Cover], desktop: &[Scene
 ///
 /// It waits about 10 ms for the next frame, so it belongs on a worker thread.
 pub fn behind(window: HWND, area: RECT, desktop: &[Scene]) -> Option<Scene> {
-    let size = size(&area)?;
+    picture(window, area, desktop, 1)
+}
+
+/// The same for a whole display. Windows makes the picture small, so there are
+/// 16 times fewer pixels to bring back from the graphics card.
+pub fn far_behind(window: HWND, area: RECT, desktop: &[Scene]) -> Option<Scene> {
+    picture(window, area, desktop, 4)
+}
+
+/// `part` pixels of the screen in a row are one of the picture.
+fn picture(window: HWND, area: RECT, desktop: &[Scene], part: i32) -> Option<Scene> {
+    let size = size(&area, part)?;
     let after = (!window.is_invalid()).then_some(window);
-    let mut covers = covers(after, area);
+    let mut covers = covers(after, None, area);
     if covers.is_empty() {
         return None;
     }
     let mut stage = Stage::new(&area, size)?;
     // The last thumbnail lies on top.
     covers.reverse();
-    covers.retain(|cover| stage.add(cover, &area));
+    covers.retain(|cover| stage.add(cover, &area, part));
     let picture = Picture::new(size)?;
     let done = unsafe { PrintWindow(stage.window, picture.dc, PW_RENDERFULLCONTENT) };
     if covers.is_empty() || !done.as_bool() {
         return None;
     }
-    let mut scene = shrink(area, &picture);
+    let mut scene = shrink(area, &picture, part);
     if !covers.iter().any(|cover| cover.hides(&area)) {
-        fill(&mut scene, &picture, &covers, desktop);
+        fill(&mut scene, &picture, &covers, desktop, part);
     }
     Some(scene)
 }
@@ -761,7 +817,7 @@ mod tests {
                 _ => 0,
             };
         }
-        let scene = shrink(rect(3, 5, 22, 15), &picture);
+        let scene = shrink(rect(3, 5, 22, 15), &picture, 1);
         assert_eq!((scene.width, scene.height), (3, 2));
         assert_eq!(scene.pixels, [0xffffff, 0x80007f, 0x000100, 0, 0, 0x102030]);
     }

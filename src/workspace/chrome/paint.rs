@@ -15,6 +15,7 @@ use windows::Win32::UI::Controls::{ODS_DISABLED, ODS_FLAGS, ODS_FOCUS, ODS_SELEC
 const CLEAR: u32 = 0xffffff00;
 #[derive(Default)]
 struct Frame {
+    window: HWND,
     area: Option<Area>,
     parts: Parts,
     title: String,
@@ -98,7 +99,7 @@ pub(in crate::workspace) fn base() -> Option<Base> {
             task: f.task,
             panes: f.panes.clone(),
             focus: f.fields.iter().map(|v| v.0).find(|id| *id == focus),
-            pane: f.own.then(|| glass::pane(GLASS, f.dpi)),
+            pane: f.own.then(|| glass::pane_for(f.window, GLASS, f.dpi)),
         })
     })
 }
@@ -126,9 +127,12 @@ pub fn configure(win: &Window) {
     let (wanted, system) = win.glass();
     let glass = surface::backdrop(win.handle, system);
     let at = window::corner(win.handle);
+    let own = wanted && !glass;
+    surface::live::follow(win.handle, window::GLASS_CHANGED, own);
     FRAME.with_borrow_mut(|f| {
+        f.window = win.handle;
         f.glass = glass;
-        f.own = wanted && !glass;
+        f.own = own;
         f.at = at;
         f.dpi = win.dpi();
         f.files = win.surface == Surface::Files;
@@ -160,7 +164,7 @@ pub(super) fn ground<T>(work: impl FnOnce(&Ground) -> T) -> Option<T> {
             area,
             size: (pixels(area.w, f.dpi), pixels(area.h, f.dpi)),
             dpi: f.dpi,
-            pane: glass::pane(GLASS, f.dpi),
+            pane: glass::pane_for(f.window, GLASS, f.dpi),
         })
     });
     ground.as_ref().map(work)
@@ -283,6 +287,7 @@ pub(super) fn without(win: &Window) {
             area.w = 0;
         }
     });
+    surface::live::around([0; 4]);
     // The outline changes together with the size.
     if !window::ahead() {
         surface::halo::clear(win.handle);
@@ -305,6 +310,15 @@ pub(super) fn layout(win: &Window, area: Area, parts: Parts, title: &str, maximi
         resize
     });
     if resize {
+        let dpi = win.dpi();
+        let open = opening(area, dpi);
+        let (right, bottom) = (pixels(area.w, dpi), pixels(area.h, dpi));
+        surface::live::around([
+            open.left,
+            open.top,
+            right - open.right,
+            bottom - open.bottom,
+        ]);
         if window::ahead() {
             // The outline changes together with the size.
             if let Some(round) = clip(win.handle) {
@@ -870,7 +884,7 @@ fn render(dst: HDC, r: RECT, part: RECT, t: &Theme, dpi: u32, f: &mut Frame, dra
     };
     let [solid, clear, tint] = &*GRADIENT;
     let clear = (f.glass && flat.is_none()).then_some(clear);
-    let own = (f.own && flat.is_none()).then(|| glass::pane(GLASS, dpi));
+    let own = (f.own && flat.is_none()).then(|| glass::pane_for(f.window, GLASS, dpi));
     let open = opening(a, dpi);
     let at = f.at;
     // The rest of the page is a still, see `still`.

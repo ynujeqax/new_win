@@ -4,6 +4,7 @@ pub mod clock;
 pub mod field;
 pub mod glass;
 pub mod halo;
+pub mod live;
 pub mod popup;
 pub mod whole;
 
