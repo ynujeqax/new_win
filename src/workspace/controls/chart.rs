@@ -46,8 +46,12 @@ pub struct Hint {
     pub plot: usize,
     /// The place on the time axis.
     pub at: f32,
-    /// Only the chart that has the cursor shows the box.
+    /// Only one of the charts shows the box.
     pub tip: Option<Tip>,
+    /// Below the line of a small chart, while the box is on the wide one.
+    pub value: Option<String>,
+    /// Where the box stood last.
+    pub spot: Rc<Cell<usize>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -846,7 +850,13 @@ impl Pen<'_> {
     }
 
     /// A line at the time of the cursor, a dot on every curve and the values.
-    fn hint(&self, r: RECT, area: RECT, curves: &[Curve], (hint, late): (&Hint, f32)) {
+    fn hint(
+        &self,
+        r: RECT,
+        (cell, area): (RECT, RECT),
+        curves: &[Curve],
+        (hint, late): (&Hint, f32),
+    ) {
         let px = |v| self.px(v);
         let tint = |color, share| {
             if self.t.contrast {
@@ -869,9 +879,29 @@ impl Pen<'_> {
                 Pen { color, ..*self }.dot(x, y);
             }
         }
-        let Some(tip) = &hint.tip else { return };
         let (small, strong) = (self.t.small, self.t.caption);
         let width = |font, text: &str| ink::measure(font, text).map_or(0, |(w, _)| w + 2);
+        // The names of the time axis give way, the curve stays free.
+        if let Some(value) = hint.value.as_ref().filter(|_| !self.low(cell)) {
+            let wide = width(strong, value) + px(18);
+            let (from, to) = (cell.left + px(8), cell.right - px(8) - wide);
+            let left = (x - wide / 2).min(to).max(from);
+            let tile = RECT {
+                left,
+                right: left + wide,
+                top: area.bottom + px(4),
+                bottom: area.bottom + px(26),
+            };
+            let row = RECT {
+                left: area.left - px(2),
+                right: area.right + px(2),
+                ..tile
+            };
+            self.block(row, 0, self.fill(shade::CARD & 255));
+            self.plate(tile, px(11));
+            self.label(tile, value, strong, self.t.text, DT_CENTER);
+        }
+        let Some(tip) = &hint.tip else { return };
         let all = px(45 + 22 * tip.rows.len() as i32) <= r.bottom - r.top;
         let own = tip.rows.get(tip.own).map(std::slice::from_ref);
         let shown = if all {
@@ -888,28 +918,17 @@ impl Pen<'_> {
             + px(26);
         let lines = shown.len() + usize::from(tip.note.is_some());
         let high = px(45 + 22 * lines as i32);
-        // The side of the past first, then the other one, never outside. Over
-        // a small chart the box may cover its neighbours, not its curve.
-        let room = area.right - area.left > 2 * wide;
-        let left = if x - px(13) - wide >= if room { area.left } else { r.left } {
-            x - px(13) - wide
-        } else {
-            x + px(13)
-        };
-        let left = left.min(r.right - wide).max(r.left);
-        let top = (area.top + px(12)).min(r.bottom - high).max(r.top);
-        let tile = RECT {
-            left,
-            top,
-            right: left + wide,
-            bottom: top + high,
-        };
-        let (fill, border) = if self.t.contrast {
-            (self.t.bg, self.t.text)
-        } else {
-            (rgb(0x2c2c2c), ink::blend(rgb(0x2c2c2c), self.t.text, 39))
-        };
-        self.framed(tile, px(20), fill, border);
+        let spots = self.spots(r, area, x, (wide, high));
+        let last = hint.spot.get();
+        // It stays where it is until another place hides clearly less.
+        let hidden = |n: usize| spots[n].map(|tile| self.hidden(tile, area, curves));
+        let found = (0..spots.len())
+            .filter_map(|n| Some((hidden(n)? + i32::from(n != last), n != last, n)));
+        let Some((.., n)) = found.min() else { return };
+        let Some(tile) = spots[n] else { return };
+        hint.spot.set(n);
+        self.plate(tile, px(20));
+        let (left, top) = (tile.left, tile.top);
         let line = |middle: i32| RECT {
             left: left + px(13),
             right: tile.right - px(13),
@@ -941,6 +960,73 @@ impl Pen<'_> {
             self.label(name_area, name, small, quiet, DT_LEFT);
             self.label(row, value, strong, self.t.text, DT_RIGHT);
         }
+    }
+
+    /// The ground of the values at a point.
+    fn plate(&self, tile: RECT, diameter: i32) {
+        let (fill, border) = if self.t.contrast {
+            (self.t.bg, self.t.text)
+        } else {
+            (rgb(0x2c2c2c), ink::blend(rgb(0x2c2c2c), self.t.text, 39))
+        };
+        self.framed(tile, diameter, fill, border);
+    }
+
+    /// The places of a box beside the line at `x`, the best one first and none
+    /// of them outside of `r`: on the side of the past and on the other one,
+    /// high and low. Over a peak it moves up to the title. Where the chart is not
+    /// much wider than the box, it goes above or below the whole curve.
+    fn spots(&self, r: RECT, area: RECT, x: i32, (wide, high): (i32, i32)) -> [Option<RECT>; 9] {
+        let (gap, air) = (self.px(13), self.px(12));
+        let tile = |left: i32, top: i32| RECT {
+            left,
+            top,
+            right: left + wide,
+            bottom: top + high,
+        };
+        let within = |v: i32, from: i32, to: i32| v.min(to).max(from);
+        let room = area.right - area.left > 2 * wide;
+        let middle = within(x - wide / 2, r.left, r.right - wide);
+        let outside = |top: i32| {
+            let fits = !room && top >= r.top && top + high <= r.bottom;
+            fits.then(|| tile(middle, top))
+        };
+        let past = Some(x - gap - wide).filter(|&v| v >= if room { area.left } else { r.left });
+        let next = Some(x + gap).filter(|&v| v + wide <= r.right);
+        let up = within(area.top + air, r.top, r.bottom - high);
+        let down = Some(area.bottom - air - high).filter(|&v| v > up);
+        let beside = |left: Option<i32>, top: Option<i32>| Some(tile(left?, top?));
+        // A chart as narrow as the box has no place beside the line.
+        let over = past.or(next).is_none();
+        [
+            outside(area.top - air / 2 - high),
+            outside(area.bottom + air / 2),
+            beside(past, Some(up)),
+            beside(next, Some(up)),
+            beside(past, down),
+            beside(next, down),
+            beside(past, Some(r.top)),
+            beside(next, Some(r.top)),
+            over.then(|| tile(within(x + gap, r.left, r.right - wide), up)),
+        ]
+    }
+
+    /// How much of the curves lies under a box, in eighths of its width.
+    fn hidden(&self, tile: RECT, area: RECT, curves: &[Curve]) -> i32 {
+        let step = self.px(4).max(1);
+        let last = (area.right - area.left - 1).max(1) as f32;
+        let near = tile.top - step..tile.bottom + step;
+        let across = tile.left.max(area.left)..tile.right.min(area.right);
+        let mut under = 0;
+        for (plot, _) in curves {
+            for x in across.clone().step_by(step as usize) {
+                let at = (x - area.left) as f32 / last;
+                let high = height_at(&plot.runs, at).map(|h| self.point(area, at, h).1);
+                under += i32::from(high.is_some_and(|y| near.contains(&y)));
+            }
+        }
+        let all = ((tile.right - tile.left) / step).max(1);
+        (under * 8 + all - 1) / all
     }
 
     /// Over the curves stands what each one is, with its value now, so the
@@ -1468,7 +1554,7 @@ impl Chart {
             && let Some(area) = place.area
         {
             let curves = self.curves(pen, hint.plot);
-            pen.hint(inner(pen, r), area, &curves, (hint, late));
+            pen.hint(inner(pen, r), (place.cell, area), &curves, (hint, late));
         }
     }
 
@@ -2026,6 +2112,74 @@ mod tests {
             };
             assert_eq!(left("60 MB/s"), left("400 MB/s"));
             assert_eq!(left("1 KB/s"), left("400 MB/s"));
+        }
+    }
+
+    #[test]
+    fn the_values_stand_where_they_hide_the_least_of_a_curve() {
+        crate::ink::prepare();
+        let theme = Theme::new(96);
+        let chart = |runs: Runs| Chart {
+            now: None,
+            hint: Default::default(),
+            late: Default::default(),
+            still: Default::default(),
+            color: 0,
+            plots: vec![Plot {
+                name: String::new(),
+                note: String::new(),
+                value: String::new(),
+                scale: Vec::new(),
+                runs,
+                full: 1.0,
+                read: |_, _| String::new(),
+                longest: Vec::new(),
+                gaps: Vec::new(),
+            }],
+            facts: Vec::new(),
+            strip: None,
+            ends: Default::default(),
+            marks: Vec::new(),
+            look: Look::Page,
+        };
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let level = |high| chart(vec![vec![(0.0, high), (1.0, high)]]);
+        let (low, high) = (level(0.1), level(0.9));
+        let pen = low.pen(HDC::default(), &theme, 96);
+        let size = (200, 150);
+        // The wide chart: beside the line, on the side of the past, and low
+        // where the curve is high.
+        let (r, area) = (rect(0, 0, 1000, 350), rect(60, 60, 990, 310));
+        let best = |r, area, x, chart: &Chart| {
+            let curves = chart.curves(&pen, 0);
+            let spots = pen.spots(r, area, x, size).into_iter().flatten();
+            let all = spots.map(|tile| (pen.hidden(tile, area, &curves), tile));
+            all.min_by_key(|spot| spot.0).unwrap()
+        };
+        let (hidden, tile) = best(r, area, 600, &low);
+        assert_eq!((hidden, tile), (0, rect(387, 72, 587, 222)));
+        let (hidden, tile) = best(r, area, 600, &high);
+        assert_eq!((hidden, tile), (0, rect(387, 148, 587, 298)));
+        // At the first reading only the other side has room.
+        assert_eq!(best(r, area, 60, &low).1.left, 73);
+        // One of many small charts stays free as a whole.
+        let (r, area) = (rect(0, 0, 1000, 700), rect(300, 200, 500, 290));
+        for x in [300, 400, 499] {
+            let (hidden, tile) = best(r, area, x, &high);
+            assert_eq!(hidden, 0);
+            assert!(tile.bottom <= area.top && tile.left <= x && x <= tile.right);
+        }
+        // Wherever the line is, the box stays on the control.
+        for x in (300..500).step_by(7) {
+            for tile in pen.spots(r, area, x, size).into_iter().flatten() {
+                assert!(tile.left >= r.left && tile.right <= r.right, "{tile:?}");
+                assert!(tile.top >= r.top && tile.bottom <= r.bottom, "{tile:?}");
+            }
         }
     }
 

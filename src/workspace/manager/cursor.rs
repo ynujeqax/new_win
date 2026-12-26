@@ -1,7 +1,7 @@
 //! The point under the mouse or chosen with the arrow keys on the charts of the
 //! last minute and of a longer period. On the Performance page a point can be
 //! pinned, which stops the charts until it is released.
-use super::*;
+use super::{performance::FIRST, *};
 use crate::workspace::controls::{
     self,
     chart::{Chart, Hint, Runs, Tip, height_at},
@@ -34,6 +34,8 @@ pub(super) struct Board {
     period: Cell<Option<Period>>,
     cursor: Option<Cursor>,
     pinned: bool,
+    /// Where the box with the values stood last.
+    spot: Rc<Cell<usize>>,
     /// Windows repeats the last position of a mouse that did not move.
     mouse: isize,
 }
@@ -206,7 +208,7 @@ impl Board {
         (!stop.gap).then(|| self.time(stop))
     }
 
-    /// The box on the chart `own`.
+    /// The values of the moment, `own` is the chart with the cursor.
     fn tip(&self, win: &Window, stop: Stop, members: &[(u16, Rc<Chart>, usize)], own: u16) -> Tip {
         let period = self.period.get();
         let (from, to) = self.time(stop);
@@ -244,7 +246,10 @@ impl Board {
         for (_, chart) in self.charts() {
             chart.hint.take();
         }
-        let cursor = self.cursor?;
+        let Some(cursor) = self.cursor else {
+            self.spot.set(0);
+            return None;
+        };
         // Another window in front does not count as leaving the chart.
         let left = ![0, cursor.id].contains(&win.focused());
         if cursor.keys && !self.pinned && left {
@@ -259,15 +264,16 @@ impl Board {
         let stops = self.stops(cursor.id, cursor.plot);
         let stop = stops[nearest(&stops, place)?];
         let members = self.members(cursor.id, cursor.plot);
-        let mut spoken = None;
-        for (id, chart, _) in &members {
-            let tip = (*id == cursor.id).then(|| self.tip(win, stop, &members, *id));
-            if let Some(tip) = &tip {
-                let mut text = vec![tip.title.clone()];
-                text.extend(tip.rows.iter().map(|(_, n, v)| format!("{n} {v}")));
-                text.extend(tip.note.map(str::to_owned));
-                spoken = Some((*id, text.join(", ")));
-            }
+        let tip = self.tip(win, stop, &members, cursor.id);
+        let mut text = vec![tip.title.clone()];
+        text.extend(tip.rows.iter().map(|(_, n, v)| format!("{n} {v}")));
+        text.extend(tip.note.map(str::to_owned));
+        // The box would hide a small chart as a whole, so the wide one shows it.
+        let value = tip.rows.get(tip.own).map(|row| row.2.clone());
+        let (mut tip, mut value) = (Some(tip), value.filter(|_| cursor.id != FIRST));
+        let mut charts = members;
+        charts.dedup_by_key(|member| member.0);
+        for (id, chart, _) in &charts {
             // The mouse shows a gap where it is, the middle can be far away. A
             // moving curve goes on below the line, which stays under the mouse.
             let at = if moves || stop.gap && !cursor.keys {
@@ -278,10 +284,12 @@ impl Board {
             chart.hint.replace(Some(Hint {
                 plot: cursor.plot,
                 at: at as f32,
-                tip,
+                tip: tip.take_if(|_| *id == FIRST),
+                value: value.take_if(|_| *id == cursor.id),
+                spot: self.spot.clone(),
             }));
         }
-        spoken
+        Some((cursor.id, text.join(", ")))
     }
 
     fn step(&mut self, id: u16, key: VIRTUAL_KEY) -> bool {
@@ -653,6 +661,45 @@ mod tests {
             assert_eq!(m.performance.board.pinned(), pinned);
             m.filter_pointer(&win, SECOND, &message(WM_MOUSELEAVE, 0, 0));
             assert_eq!(m.performance.board.pinned(), pinned);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_small_chart_keeps_its_value_below_and_the_wide_one_shows_all() -> Result<()> {
+        let mut win = Window::isolated(Surface::Manager)?;
+        let mut m = Manager::new(&mut win)?;
+        win.resize_hidden(1584, 960)?;
+        m.open_section(&win, Section::Performance);
+        m.show_period(&win, Some(Period::Hour));
+        let now = timeline::now();
+        let values = [Some(20.0), None, Some(80.0), None, None];
+        assert_eq!(values.len(), METRICS);
+        m.timeline.record(now, 15.0, values);
+        m.render_performance(&win);
+        // The box of all charts, the value on the chart itself.
+        let shown = |m: &Manager| -> Vec<_> {
+            let charts = m.performance.board.charts();
+            let hint = |(id, chart): &(u16, Rc<Chart>)| {
+                let hint = chart.hint.borrow();
+                let hint = hint.as_ref().unwrap();
+                (*id, hint.tip.as_ref().map(|t| t.own), hint.value.clone())
+            };
+            charts.iter().map(hint).collect()
+        };
+        let gpu = SECOND + 1;
+        for id in [FIRST, gpu] {
+            win.focus(id);
+            assert!(m.key_with_modifiers(&win, VK_END, id, Modifiers::default()));
+            assert!(m.key_with_modifiers(&win, VK_LEFT, id, Modifiers::default()));
+            let own = usize::from(id == gpu) * 2;
+            for (n, tip, value) in shown(&m) {
+                assert_eq!(tip, (n == FIRST).then_some(own), "{id} {n}");
+                let below = (n == id && n != FIRST).then(|| "80%".to_owned());
+                assert_eq!(value, below, "{id} {n}");
+            }
+            // The words belong to the chart that has the focus.
+            assert!(win.value(id).contains("CPU 20%"), "{}", win.value(id));
         }
         Ok(())
     }
