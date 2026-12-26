@@ -2738,7 +2738,10 @@ impl Window {
             return false;
         }
         let ours = msg.hwnd == self.handle || unsafe { IsChild(self.handle, msg.hwnd) }.as_bool();
-        if ours && !held(VK_LBUTTON) && !held(VK_RBUTTON) {
+        // On the title bar the same bits tell which part of it that is.
+        let others = (MK_LBUTTON | MK_RBUTTON).0 as usize;
+        let drags = msg.message == WM_XBUTTONUP && msg.wParam.0 & others != 0;
+        if ours && !drags {
             let back = msg.wParam.0 >> 16 & 0xffff == usize::from(XBUTTON1);
             emit(Event::Travel(back, Some(msg.pt)));
         }
@@ -3156,6 +3159,14 @@ mod lifetime_tests {
             press(win.handle, WM_NCXBUTTONUP, XBUTTON1),
             (true, vec![true])
         );
+        // The left button still drags something.
+        let dragged = win.side_button(&MSG {
+            hwnd: win.handle,
+            message: WM_XBUTTONUP,
+            wParam: WPARAM(usize::from(XBUTTON1) << 16 | MK_LBUTTON.0 as usize),
+            ..Default::default()
+        });
+        assert!(dragged && EVENTS.take().is_empty());
         // A menu or a message is another window.
         assert_eq!(
             press(HWND::default(), WM_XBUTTONUP, XBUTTON1),
