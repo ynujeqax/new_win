@@ -411,7 +411,7 @@ impl View {
         let text = if on {
             win.tr(
                 "Start and pinned programs stay on the main one.",
-                "«Пуск» і закріплені програми лишаються на основному.",
+                "«Пуск» і закріплене лишаються на основному.",
             )
         } else {
             win.tr(
@@ -691,6 +691,17 @@ mod tests {
                 );
                 assert_eq!(end(row.last().unwrap()) + 3, end(track));
                 assert_eq!(end(track), 363);
+            }
+            for on in [true, false] {
+                let mut page = Vec::new();
+                View::windows_page(&win, on, &[], &mut page);
+                for item in page.iter().filter(|item| item.rect[2] == 346) {
+                    let wide = controls::themed(|t, dpi, _| {
+                        let (wide, _) = crate::ink::measure(t.body, &item.label).unwrap();
+                        wide * 96 / dpi as i32
+                    });
+                    assert!(wide < item.rect[2], "{}", item.label);
+                }
             }
         }
         Ok(())
