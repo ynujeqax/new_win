@@ -699,9 +699,13 @@ impl Canvas {
             if panel {
                 return super::material::panel(row, place, size);
             }
-            self.gradient.ground(row, place, size, place.1 >= line);
-            if let Some((pane, at)) = &pane {
-                pane.under(row, (at.0 + place.0, at.1 + place.1));
+            let footer = place.1 >= line;
+            match &pane {
+                Some((pane, at)) => {
+                    let above = self.gradient.above(place, size, footer);
+                    pane.under(row, above, (at.0 + place.0, at.1 + place.1));
+                }
+                None => self.gradient.ground(row, place, size, footer),
             }
         };
         let mut below = Vec::new();

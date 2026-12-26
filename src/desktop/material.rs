@@ -1,6 +1,6 @@
 //! The backdrop is owned by DWM. We only touch pixels drawn by our own HWND.
 //! Colors in the lookup table are premultiplied, in Windows BGRA byte order.
-use crate::surface::glass::{Material, contrast, over};
+use crate::surface::glass::{Fine, Material, contrast, grey, over};
 use new_win::start::appearance::Appearance;
 
 const STOPS: [[u8; 3]; 3] = [[35, 35, 35], [27, 27, 27], [22, 22, 22]];
@@ -90,6 +90,8 @@ pub struct Gradient {
     pub system: bool,
     pub shield: u8,
     ramp: Vec<[u32; 2]>,
+    /// The same above the glass of new_win.
+    fine: Vec<[Fine; 2]>,
 }
 
 impl Gradient {
@@ -116,12 +118,37 @@ impl Gradient {
                 [body, layer(body, [9, 9, 9], 40)]
             })
             .collect();
+        let fine = |n| {
+            let t = n as f32 / 1024.0;
+            let (i, part) = if t <= 0.52 {
+                (0, t / 0.52)
+            } else {
+                (1, (t - 0.52) / 0.48)
+            };
+            let stop = |i: usize| [STOPS[i][0], alpha[i]].map(f32::from);
+            let body = grey(stop(i), stop(i + 1), part);
+            // The footer has 40 parts of 255 of a darker grey above that.
+            let over = grey([9.0, 40.0], [9.0, 40.0], 0.0);
+            let below = |v: u16| (u32::from(v) * (255 - 40) / 255) as u16;
+            [body, std::array::from_fn(|n| over[n] + below(body[n]))]
+        };
         Self {
             opacity,
             system,
             shield,
             ramp,
+            fine: (0..=1024).map(fine).collect(),
         }
+    }
+
+    /// The colours above the glass of new_win.
+    pub fn above(
+        &self,
+        origin: (i32, i32),
+        size: (i32, i32),
+        footer: bool,
+    ) -> impl Iterator<Item = Fine> {
+        steps(origin, size).map(move |i| self.fine[i][usize::from(footer)])
     }
 
     /// The ground without glass, before anything is drawn on it.

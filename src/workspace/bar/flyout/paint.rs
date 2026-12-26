@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
-    surface::glass::{self, Material},
+    surface::glass::{self, Fine, Material},
     theme::{LAVENDER, Theme, accented, accented_part, corner, rgb, rgba, shade},
 };
+use std::sync::LazyLock;
 
 const KEY: u32 = 0x1d1d1e;
 
@@ -17,8 +18,20 @@ enum Below {
     Nothing,
     /// The glass of Windows, which can be as light as a white window.
     System,
-    /// The glass of new_win, which is never too light for the words.
-    Own,
+}
+
+/// The same for all steps above the glass of new_win, which is never too light
+/// for the words.
+static TINT: LazyLock<Vec<Fine>> = LazyLock::new(|| {
+    let tone = |n| glass::grey([39.0, 217.0], [24.0, 220.0], n as f32 / 1024.0);
+    (0..=1024).map(tone).collect()
+});
+
+/// The steps of the gradient from a point of the panel to the right.
+fn slope((x, y): (i32, i32), (w, h): (i32, i32)) -> impl Iterator<Item = usize> {
+    let step = (430_i64 << 16) / i64::from(w.max(1));
+    let down = 594 * y.clamp(0, h) / h.max(1);
+    (i64::from(x.max(0))..).map(move |x| (((step * x) >> 16) as i32 + down).min(1024) as usize)
 }
 
 /// The blur 60 of the design under its lightest colour.
@@ -46,18 +59,12 @@ fn gradient(n: u32, below: Below) -> u32 {
 }
 
 fn tint(row: &mut [u32], offset: (i32, i32), size: (i32, i32), below: Below, contrast: bool) {
-    let (x, y) = offset;
-    let (w, h) = size;
-    let step = (430_i64 << 16) / i64::from(w.max(1));
-    let mut pos = step * i64::from(x.max(0));
-    let vert = 594 * y.clamp(0, h) / h.max(1);
-    for c in row {
+    for (c, n) in row.iter_mut().zip(slope(offset, size)) {
         if !contrast && *c & 0xffffff == KEY {
-            *c = gradient(((pos >> 16) as i32 + vert).min(1024) as u32, below)
+            *c = gradient(n as u32, below)
         } else {
             *c |= 0xff000000;
         }
-        pos += step;
     }
 }
 
@@ -954,18 +961,21 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
         frame.buffer = surface::Surface::new(frame.width, frame.height);
     }
     let whole = (frame.width, frame.height);
-    let below = match (frame.glass, frame.own) {
-        (true, _) => Below::System,
-        (_, Some(_)) => Below::Own,
-        _ => Below::Nothing,
+    let below = match frame.glass {
+        true => Below::System,
+        false => Below::Nothing,
     };
-    let own = frame.own.filter(|_| below == Below::Own);
+    let own = frame.own.filter(|_| below == Below::Nothing && !t.contrast);
     let pane = own.map(|window| glass::pane_for(window, GLASS, dpi));
     let at = (frame.at.0 + origin.0, frame.at.1 + origin.1);
     let row = |row: &mut [u32], y| {
-        tint(row, (origin.0, origin.1 + y), whole, below, t.contrast);
-        if let Some(pane) = &pane {
-            pane.under(row, (at.0, at.1 + y));
+        let place = (origin.0, origin.1 + y);
+        match &pane {
+            Some(pane) => {
+                let above = slope(place, whole).map(|n| TINT[n]);
+                pane.under(row, above, (at.0, at.1 + y));
+            }
+            None => tint(row, place, whole, below, t.contrast),
         }
     };
     // Without the glass of Windows the ground is ready before the translucent
@@ -1005,7 +1015,7 @@ mod tests {
         assert_eq!(gradient(1024, Below::Nothing), 0xff181818);
         assert_eq!(gradient(0, Below::System) >> 24, 223);
         assert_eq!(gradient(1024, Below::System) >> 24, 225);
-        assert_eq!(gradient(0, Below::Own) >> 24, 217);
+        assert_eq!((TINT[0][0], TINT[1024][0]), (217 << 8, 220 << 8));
         let mut row = [KEY; 360];
         tint(&mut row, (0, 201), (360, 386), Below::System, false);
         let mut cell = [KEY; 44];

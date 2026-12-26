@@ -191,25 +191,26 @@ pub fn update(win: &Window, layout: &Layout) {
 }
 
 fn ramp(y: i32, h: i32, glass: bool) -> u32 {
-    let color = tone(y, h, glass, glass);
+    let color = tone(y, h, glass);
     if y == 0 { 0xff323232 } else { color }
 }
 
 /// The colours of the design. A dark layer below them takes a fifth of the
 /// light where nothing else keeps a white window from shining through.
-fn tone(y: i32, h: i32, glass: bool, dark: bool) -> u32 {
+fn tone(y: i32, h: i32, glass: bool) -> u32 {
     let t = y as u32 * 255 / (h - 1).max(1) as u32;
     let mix = |a: u32, b: u32| (a * (255 - t) + b * t + 127) / 255;
     let alpha = if glass { mix(191, 236) } else { 255 };
-    let shield = if dark { (255 - alpha + 2) / 5 } else { 0 };
+    let shield = if glass { (255 - alpha + 2) / 5 } else { 0 };
     let grey = (mix(19, 13) * alpha + shield * 13 + 127) / 255;
     ((alpha + shield) << 24) | (grey * 0x010101)
 }
 
 /// A row of the bar over the glass of new_win, from the point of the screen.
 fn pane(row: &mut [u32], pane: &Pane, at: (i32, i32), y: i32, h: i32) {
-    row.fill(tone(y, h, true, false));
-    pane.under(row, (at.0, at.1 + y));
+    let part = y as f32 / (h - 1).max(1) as f32;
+    let tone = glass::grey([19.0, 191.0], [13.0, 236.0], part);
+    pane.under(row, std::iter::repeat(tone), (at.0, at.1 + y));
     if y == 0 {
         // The line on the upper edge, white with the opacity of the design.
         for pixel in row {

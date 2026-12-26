@@ -79,6 +79,34 @@ impl Material {
 /// Channels of a cell in 1/256 of a step, so that a slow change has no bands.
 type Cell = [u16; 3];
 
+/// A premultiplied colour above the glass in the same small steps: its opacity,
+/// red, green and blue. A gradient in whole steps would be seen as stripes.
+pub type Fine = [u16; 4];
+
+/// A premultiplied colour that has no smaller steps.
+pub fn fine(color: u32) -> Fine {
+    color.to_be_bytes().map(|v| u16::from(v) * 256)
+}
+
+/// A grey and its opacity, a part of the way from the first to the second one.
+pub fn grey(from: [f32; 2], to: [f32; 2], part: f32) -> Fine {
+    let [grey, alpha] = std::array::from_fn(|n| from[n] + (to[n] - from[n]) * part);
+    let own = (grey * alpha / 255.0 * 256.0).round() as u16;
+    [(alpha * 256.0).round() as u16, own, own, own]
+}
+
+/// All that lies over a pixel together with the light from below, both in
+/// 1/256. Only the sum is rounded.
+fn laid([alpha, own @ ..]: Fine, light: [u32; 3], dot: u32) -> u32 {
+    const FULL: u32 = 255 * 256;
+    let rest = FULL - u32::from(alpha);
+    let [r, g, b] = std::array::from_fn(|i| {
+        let sum = u32::from(own[i]) + light[i] * rest / FULL + dot;
+        (sum >> 8).min(255)
+    });
+    0xff000000 | r << 16 | g << 8 | b
+}
+
 struct Layer {
     area: RECT,
     width: usize,
@@ -159,9 +187,15 @@ impl Layer {
         }
     }
 
-    /// Puts the picture under premultiplied colours. The row begins at the point
-    /// of the screen and stays inside the display or beyond one edge of it.
-    fn under(&self, row: &mut [u32], x: i32, y: i32, mixed: &mut Vec<[u32; 3]>) {
+    /// Shows the picture under the colours. The row begins at the point of the
+    /// screen and stays inside the display or beyond one edge of it.
+    fn under(
+        &self,
+        row: &mut [u32],
+        above: &mut impl Iterator<Item = Fine>,
+        (x, y): (i32, i32),
+        mixed: &mut Vec<[u32; 3]>,
+    ) {
         let side = |v: i32, from: i32, to: i32| (v.clamp(from, to - 1) - from) as usize;
         let line = side(y, self.area.top, self.area.bottom);
         // One cell more on each side, or a button would differ from its ground.
@@ -180,22 +214,16 @@ impl Layer {
             })
         }));
         let dots = &DOTS[(y & 7) as usize];
-        for (n, pixel) in row.iter_mut().enumerate() {
+        // The row comes first, or a colour of the next display would be lost.
+        for ((n, pixel), above) in row.iter_mut().enumerate().zip(above) {
             let x = x + n as i32;
             let place = side(x, self.area.left, self.area.right);
             let [a, b, c] = near(place / CELL - first, mixed.len());
             let across = WEIGHTS[place % CELL];
-            let dot = dots[(x & 7) as usize];
-            let [alpha, r, g, b_] = pixel.to_be_bytes().map(u32::from);
-            let rest = 255 - alpha;
-            let own = [r, g, b_];
-            let [r, g, b] = std::array::from_fn(|i| {
-                let light =
-                    (mixed[a][i] * across[0] + mixed[b][i] * across[1] + mixed[c][i] * across[2])
-                        >> 9;
-                (own[i] + ((light * rest / 255 + dot) >> 8)).min(255)
+            let light = std::array::from_fn(|i| {
+                (mixed[a][i] * across[0] + mixed[b][i] * across[1] + mixed[c][i] * across[2]) >> 9
             });
-            *pixel = 0xff000000 | r << 16 | g << 8 | b;
+            *pixel = laid(above, light, dots[(x & 7) as usize]);
         }
     }
 }
@@ -248,12 +276,17 @@ impl PartialEq for Pane {
 }
 
 impl Pane {
-    /// Puts the glass under a row of premultiplied colours, which becomes
-    /// opaque. The row begins at the point of the screen.
-    pub fn under(&self, row: &mut [u32], (mut x, y): (i32, i32)) {
+    /// Fills a row with the colours above the glass and what shines through
+    /// them. The row begins at the point of the screen.
+    pub fn under(
+        &self,
+        row: &mut [u32],
+        above: impl IntoIterator<Item = Fine>,
+        (mut x, y): (i32, i32),
+    ) {
         thread_local! {static MIXED: RefCell<Vec<[u32; 3]>> = const { RefCell::new(Vec::new()) };}
         MIXED.with_borrow_mut(|mixed| {
-            let mut rest = row;
+            let (mut rest, mut above) = (row, above.into_iter());
             while !rest.is_empty() {
                 let away = |v: i32, from: i32, to: i32| (from - v).max(v - to + 1).max(0);
                 let layer = self.0.iter().min_by_key(|layer| {
@@ -261,15 +294,10 @@ impl Pane {
                     away(x, r.left, r.right) + away(y, r.top, r.bottom)
                 });
                 let Some(layer) = layer else {
-                    let [r, g, b] = self.1;
-                    for pixel in rest {
-                        let [a, own @ ..] = pixel.to_be_bytes();
-                        let mut below = [r, g, b].into_iter();
-                        let [r, g, b] = own.map(|v| {
-                            let light = u32::from(below.next().unwrap_or(0));
-                            v + (light * u32::from(255 - a) / 255) as u8
-                        });
-                        *pixel = u32::from_be_bytes([255, r, g, b]);
+                    let light = self.1.map(|v| u32::from(v) * 256);
+                    let dots = &DOTS[(y & 7) as usize];
+                    for ((pixel, above), x) in rest.iter_mut().zip(above).zip(x..) {
+                        *pixel = laid(above, light, dots[(x & 7) as usize]);
                     }
                     return;
                 };
@@ -277,7 +305,7 @@ impl Pane {
                 let end = ends.filter(|&end| end > x).min().unwrap_or(i32::MAX);
                 let count = rest.len().min(end.saturating_sub(x) as usize);
                 let (part, after) = rest.split_at_mut(count);
-                layer.under(part, x, y, mixed);
+                layer.under(part, &mut above, (x, y), mixed);
                 x += count as i32;
                 rest = after;
             }
@@ -599,11 +627,12 @@ mod tests {
         let waves = scene(DISPLAY, |x, y| (x * 3 % 256) as u32 | ((y * 5) as u32) << 8);
         let pane = pane(&[waves]);
         for y in [0, 7, 150, 319] {
-            let mut row = [0x40101010; 640];
-            pane.under(&mut row, (0, y));
+            let own = || std::iter::repeat(fine(0x40101010));
+            let mut row = [0; 640];
+            pane.under(&mut row, own(), (0, y));
             for (from, to) in [(0, 1), (3, 47), (100, 101), (593, 640)] {
-                let mut part = vec![0x40101010; to - from];
-                pane.under(&mut part, (from as i32, y));
+                let mut part = vec![0; to - from];
+                pane.under(&mut part, own(), (from as i32, y));
                 assert_eq!(part, row[from..to]);
             }
             assert!(row.iter().all(|p| p >> 24 == 255));
@@ -619,7 +648,7 @@ mod tests {
         };
         let color = |window| {
             let mut row = [0; 64];
-            pane_for(window, PLAIN, 96).under(&mut row, (200, 100));
+            pane_for(window, PLAIN, 96).under(&mut row, [[0; 4]; 64], (200, 100));
             assert!(row.iter().all(|p| *p == row[0]));
             row[0]
         };
@@ -697,8 +726,8 @@ mod tests {
             .map(|v| v * u32::from(PLAIN.alpha) / 255);
         stop.reverse();
         let own = u32::from(PLAIN.alpha) << 24 | stop[2] << 16 | stop[1] << 8 | stop[0];
-        let mut row = [own; 64];
-        white.under(&mut row, (200, 100));
+        let mut row = [0; 64];
+        white.under(&mut row, [fine(own); 64], (200, 100));
         for pixel in row {
             let [_, r, g, b] = pixel.to_be_bytes();
             assert!(contrast(PLAIN.text, [r, g, b]) >= 4.5, "{pixel:x}");
@@ -707,7 +736,7 @@ mod tests {
         let light = |v: u32| {
             let grey = pane(&[scene(DISPLAY, |_, _| v * 0x010101)]);
             let mut row = [0; 64];
-            grey.under(&mut row, (200, 100));
+            grey.under(&mut row, [[0; 4]; 64], (200, 100));
             row.iter().map(|p| p & 255).sum::<u32>()
         };
         assert!(light(20) < light(120) && light(120) < light(250));
@@ -726,10 +755,41 @@ mod tests {
             scene(right, |_, _| 0x002000),
         ];
         let mut row = [0; 100];
-        pane(&both).under(&mut row, (600, 400));
+        pane(&both).under(&mut row, [[0; 4]; 100], (600, 400));
         assert_eq!((row[39], row[40]), (0xff200000, 0xff002000));
-        let mut row = [0x80100000, 0xff123456];
-        Pane(Rc::new([]), [0x20; 3]).under(&mut row, (-5, 0));
-        assert_eq!(row, [0xff1f0f0f, 0xff123456]);
+        let mut row = [0; 2];
+        let above = [0x80100000, 0xff123456].map(fine);
+        Pane(Rc::new([]), [0x20; 3]).under(&mut row, above, (-5, 0));
+        assert_eq!(row[1], 0xff123456);
+        assert!([0xff1f0f0f, 0xff201010].contains(&row[0]), "{:x}", row[0]);
+    }
+
+    /// The eye takes the average of a few pixels. A step of only half a level
+    /// along a line is seen as a stripe.
+    #[test]
+    fn a_slow_gradient_above_the_glass_has_no_steps() {
+        const SIDE: usize = 8;
+        let (width, height) = (640, 320);
+        for below in [0x000000, 0x202020, 0x808080, 0xffffff] {
+            let glass = pane(&[scene(DISPLAY, |_, _| below)]);
+            let part = |x: usize, y: usize| (x * 430 / width + y * 594 / height) as f32 / 1024.0;
+            let above = |x, y| grey([38.0, 161.0], [22.0, 180.0], part(x, y));
+            let mut all = vec![0; width * height];
+            for (y, row) in all.chunks_exact_mut(width).enumerate() {
+                glass.under(row, (0..).map(|x| above(x, y)), (0, y as i32));
+            }
+            let light = f32::from(glass.0[0].cells[0][0]);
+            for n in 0..width * height / (SIDE * SIDE) {
+                let (x, y) = (n * SIDE % width, n * SIDE / width * SIDE);
+                let (mut seen, mut exact) = (0.0, 0.0);
+                for (x, y) in (0..SIDE * SIDE).map(|n| (x + n % SIDE, y + n / SIDE)) {
+                    let [alpha, own, ..] = above(x, y).map(f32::from);
+                    seen += (all[y * width + x] & 255) as f32;
+                    exact += (own + light * (65280.0 - alpha) / 65280.0) / 256.0;
+                }
+                let away = (seen - exact).abs() / (SIDE * SIDE) as f32;
+                assert!(away < 0.1, "{below:x} at {x}, {y}: {away}");
+            }
+        }
     }
 }

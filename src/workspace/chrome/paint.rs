@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    surface::{self, glass},
+    surface::{
+        self,
+        glass::{self, Fine},
+    },
     theme::{self, Theme, accented, accented_part, corner, rgb, shade, size},
     workspace::{
         bar::paint::{Mark, brand},
@@ -201,13 +204,17 @@ impl Ground {
         let (across, down) = (out(x, page.left, page.right), out(y, page.top, page.bottom));
         color & 0xffffff == line || across * across + down * down <= round * round
     }
-    pub fn tint(&self, (x, y): (i32, i32)) -> impl Iterator<Item = u32> {
-        let [_, _, tint] = &*GRADIENT;
-        slope(self.size, x, y).map(|n| tint[n])
+    pub fn tint(&self, (x, y): (i32, i32)) -> impl Iterator<Item = Fine> {
+        slope(self.size, x, y).map(|n| TINT[n])
     }
     /// The row begins at the point of the window.
-    pub fn glass(&self, row: &mut [u32], (x, y): (i32, i32)) {
-        self.pane.under(row, (self.at.0 + x, self.at.1 + y));
+    pub fn glass(
+        &self,
+        row: &mut [u32],
+        above: impl IntoIterator<Item = Fine>,
+        (x, y): (i32, i32),
+    ) {
+        self.pane.under(row, above, (self.at.0 + x, self.at.1 + y));
     }
 }
 /// What lies on everything around a card.
@@ -541,11 +548,8 @@ fn gradient(n: u32, glass: bool) -> u32 {
 }
 
 /// The same colours for the glass of new_win, which is dark enough itself.
-pub(super) fn tint(n: u32) -> u32 {
-    let mix = |a: u32, b: u32| (a * (1024 - n) + b * n + 512) / 1024;
-    let a = mix(161, 180);
-    let grey = (mix(38, 22) * a + 127) / 255;
-    (a << 24) | (grey * 0x010101)
+pub(super) fn tint(n: u32) -> Fine {
+    glass::grey([38.0, 161.0], [22.0, 180.0], n as f32 / 1024.0)
 }
 
 const GLASS: glass::Material = glass::Material {
@@ -556,15 +560,10 @@ const GLASS: glass::Material = glass::Material {
     text: [174, 174, 174],
 };
 
-/// The same for all steps: opaque, for the glass of Windows and for the own one.
-static GRADIENT: LazyLock<[Vec<u32>; 3]> = LazyLock::new(|| {
-    let all = |color: fn(u32) -> u32| (0..=1024).map(color).collect();
-    [
-        all(|n| gradient(n, false)),
-        all(|n| gradient(n, true)),
-        all(tint),
-    ]
-});
+/// The same for all steps: opaque and for the glass of Windows.
+static GRADIENT: LazyLock<[Vec<u32>; 2]> =
+    LazyLock::new(|| [false, true].map(|glass| (0..=1024).map(|n| gradient(n, glass)).collect()));
+static TINT: LazyLock<Vec<Fine>> = LazyLock::new(|| (0..=1024).map(tint).collect());
 
 pub(in crate::workspace) fn panel(t: &Theme) -> COLORREF {
     t.panel
@@ -882,7 +881,7 @@ fn render(dst: HDC, r: RECT, part: RECT, t: &Theme, dpi: u32, f: &mut Frame, dra
     } else {
         f.maximized.then_some(t.side)
     };
-    let [solid, clear, tint] = &*GRADIENT;
+    let [solid, clear] = &*GRADIENT;
     let clear = (f.glass && flat.is_none()).then_some(clear);
     let own = (f.own && flat.is_none()).then(|| glass::pane_for(f.window, GLASS, dpi));
     let open = opening(a, dpi);
@@ -904,7 +903,6 @@ fn render(dst: HDC, r: RECT, part: RECT, t: &Theme, dpi: u32, f: &mut Frame, dra
     let mut ground = |row: &mut [u32], y: i32| match flat {
         Some(flat) => row.fill(flat),
         None => {
-            let colors = if own.is_some() { tint } else { solid };
             let top = r.top + part.top + y;
             // The page covers the most of the window, nothing is seen under it.
             let (from, to) = match (open.top..open.bottom).contains(&top) {
@@ -915,11 +913,13 @@ fn render(dst: HDC, r: RECT, part: RECT, t: &Theme, dpi: u32, f: &mut Frame, dra
             row[from as usize..to as usize].fill(page);
             for (from, to) in [(0, from), (to, w)] {
                 let part = &mut row[from as usize..to as usize];
-                for (cell, n) in part.iter_mut().zip(tones(from, y)) {
-                    *cell = colors[n];
-                }
-                if let Some(pane) = &own {
-                    pane.under(part, (at.0 + left + from, at.1 + top));
+                let tones = tones(from, y);
+                match &own {
+                    Some(pane) => {
+                        let above = tones.map(|n| TINT[n]);
+                        pane.under(part, above, (at.0 + left + from, at.1 + top));
+                    }
+                    None => (part.iter_mut().zip(tones)).for_each(|(cell, n)| *cell = solid[n]),
                 }
             }
         }
