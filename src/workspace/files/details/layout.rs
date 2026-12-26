@@ -22,8 +22,6 @@ pub(super) enum End {
     View,
     /// The file could not be removed.
     Retry,
-    /// The note with the undo button places itself.
-    Offer,
 }
 
 /// What the room below the fields is used for.
@@ -139,7 +137,6 @@ impl Layout<'_> {
                 self.put(DETAIL_STATE, [x, bottom - 66, w, 48]);
                 74
             }
-            End::Offer => 74,
         };
         let end = bottom - end;
         // A low panel scrolls the label with the other fields. It has the same

@@ -669,8 +669,6 @@ impl Files {
         }
         let end = if kept.is_some() {
             End::Retry
-        } else if self.offer_strip(win).is_some() {
-            End::Offer
         } else if preview {
             End::View
         } else {

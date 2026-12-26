@@ -228,17 +228,16 @@ pub enum Text {
     SideState {
         free: bool,
     },
-    /// What has just been done. A button lies over its right end.
-    Offer(Offer),
+    /// What has just been done. A button lies over its right end, which is that
+    /// wide with the space beside it.
+    Offer(Offer, i32),
 }
 
-/// The looks of the note that offers to undo a change.
+/// What the notice tells that offers to undo a change.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
-    /// Over the list.
-    Card,
-    /// At the end of the details.
-    Done,
+    Recycled,
+    Renamed,
     Label,
 }
 pub fn create(win: &mut Window) -> Result<()> {

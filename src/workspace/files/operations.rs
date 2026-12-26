@@ -999,7 +999,7 @@ impl Files {
                 self.end_offer(win);
                 self.offer_recycled(win, &undo);
                 if let Some(text) = text {
-                    self.offer(win, crate::workspace::chrome::Offer::Done, text);
+                    self.offer(win, crate::workspace::chrome::Offer::Renamed, "", text);
                 }
                 self.operations.undone.clear();
                 self.operations.done.push(Done::Files(undo));

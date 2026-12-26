@@ -1,8 +1,9 @@
-//! What has just been done, with a button that takes it back: over the
-//! list, or at the end of the details.
+//! What has just been done, with a button that takes it back: a small notice
+//! in the lower right corner of the files.
 use super::*;
 use crate::{
-    theme::size,
+    surface::halo,
+    theme::corner,
     workspace::{
         chrome::{self, Face, Offer as Look, Text},
         controls,
@@ -20,17 +21,53 @@ use windows::Win32::{
 };
 
 const LIFETIME: u32 = 10_000;
-const CARD: i32 = 464;
+const HEIGHT: i32 = 36;
+const WIDEST: i32 = 380;
+/// To the edges of the list. The bar that scrolls stays free.
+const MARGIN: i32 = 14;
+/// Before the words, with the mark.
+const START: i32 = 36;
+/// Around the button, and between it and the words.
+const INNER: i32 = 5;
+const GAP: i32 = 12;
+/// A name with less room than this tells nothing.
+const NAME: i32 = 60;
 
 /// Ctrl+Z works without it. It is about the latest change only.
 pub(super) struct Offer {
     look: Look,
+    /// What the text tells about, if it is one item. It is cut, so that the
+    /// whole sentence is seen.
+    name: String,
     text: String,
 }
 
+/// How wide the words of the notice are.
+fn wide(text: &str) -> i32 {
+    controls::button_width(text).unwrap_or(WIDEST)
+}
+
+impl Offer {
+    fn words(&self, win: &Window, room: i32) -> String {
+        let Self { name, text, .. } = self;
+        if name.is_empty() {
+            return text.clone();
+        }
+        let whole = |name: &str| format!("{name} {text}");
+        match chrome::file_caption(name, |name| wide(&whole(name)) <= room) {
+            None => whole(name),
+            Some(short) if room - wide(text) >= NAME => whole(&short),
+            _ => win
+                .tr("Moved to the Recycle Bin", "Переміщено до Кошика")
+                .into(),
+        }
+    }
+}
+
 impl Files {
-    pub(super) fn offer(&mut self, win: &Window, look: Look, text: String) {
-        self.operations.offer = Some(Offer { look, text });
+    pub(super) fn offer(&mut self, win: &Window, look: Look, name: &str, text: String) {
+        let name = name.to_owned();
+        self.operations.offer = Some(Offer { look, name, text });
         win.timer(OFFER_TIMER, LIFETIME);
         self.detail(win);
         let note = win.child(OFFER);
@@ -45,35 +82,24 @@ impl Files {
         let Some((first, count)) = undo.recycled() else {
             return;
         };
-        let text = if count > 1 {
+        let name = first.file_name().unwrap_or_default().to_string_lossy();
+        let (name, text) = if count > 1 {
             let noun = win.noun(
                 count as u64,
                 ["item", "items"],
                 ["об’єкт", "об’єкти", "об’єктів"],
             );
-            if win.uk() {
+            let text = if win.uk() {
                 format!("До Кошика переміщено {count} {noun}")
             } else {
                 format!("{count} {noun} moved to the Recycle Bin")
-            }
+            };
+            ("", text)
         } else {
-            Self::recycled_text(
-                win,
-                &first.file_name().unwrap_or_default().to_string_lossy(),
-            )
+            let text = win.tr("moved to the Recycle Bin", "переміщено до Кошика");
+            (&*name, text.to_owned())
         };
-        self.offer(win, Look::Card, text);
-    }
-
-    /// The name is cut, so that the whole sentence is seen between the mark
-    /// and the button.
-    fn recycled_text(win: &Window, name: &str) -> String {
-        let rest = win.tr("moved to the Recycle Bin", "переміщено до Кошика");
-        let short = chrome::file_caption(name, |name| {
-            let width = controls::bare_width(&format!("{name} {rest}"), false) - 32;
-            width <= CARD - 52 - 126
-        });
-        format!("{} {rest}", short.as_deref().unwrap_or(name))
+        self.offer(win, Look::Recycled, name, text);
     }
 
     pub(super) fn end_offer(&mut self, win: &Window) {
@@ -96,17 +122,21 @@ impl Files {
         }
     }
 
-    /// The end of the details, if the offer belongs there.
-    pub(super) fn offer_strip(&self, win: &Window) -> Option<[i32; 4]> {
-        let offer = self.operations.offer.as_ref()?;
-        let pane = self.pane();
-        let chosen = pane.grouped() || pane.entry().is_some();
-        if matches!(offer.look, Look::Card) || !chosen || self.kept_here().is_some() {
-            return None;
+    /// Where the files are: the only list, or the last one of several.
+    fn offer_place(&self, win: &Window) -> [i32; 4] {
+        let (a, tab) = (self.area(win), self.tab());
+        if tab.panes.len() == 1 {
+            let end = self.side_panel(win).map_or(a.x + a.width, |s| s.x);
+            return [a.x, 157, end - a.x, a.h - 203];
         }
-        let side = self.side_panel(win)?;
-        let (x, w) = (side.x + size::DETAILS, side.w - 2 * size::DETAILS);
-        Some([x, side.y + side.h - 66, w, 48])
+        let bottom = if self.metadata_visible(win) { 78 } else { 0 };
+        let (width, height) = (a.width - 16, Self::grid_height(a.h, bottom));
+        let (x, y, w, h) = if tab.zoomed || !self.grid_fits(win) {
+            (0, 0, width, height)
+        } else {
+            tab.bounds(tab.panes.len() - 1, width, height)
+        };
+        [a.x + 8 + x, 110 + y, w, h]
     }
 
     pub(super) fn show_offer(&self, win: &Window) {
@@ -119,42 +149,35 @@ impl Files {
             win.hide(OFFER);
             return;
         };
-        let strip = self.offer_strip(win);
-        let look = if strip.is_some() {
-            offer.look
-        } else {
-            Look::Card
-        };
-        let [x, y, w, h] = strip.unwrap_or_else(|| {
-            let a = self.area(win);
-            let end = self.side_panel(win).map_or(a.x + a.width, |s| s.x);
-            let w = (end - a.x - 24).min(CARD);
-            let bottom = if self.tab().panes.len() > 1 && self.metadata_visible(win) {
-                78
-            } else {
-                0
-            };
-            [a.x + (end - a.x - w) / 2, a.h - 137 - bottom, w, 65]
-        });
-        let (high, gap) = match look {
-            Look::Card => (32, 17),
-            _ => (30, 9),
-        };
-        win.lettering(OFFER, Text::Offer(look));
-        if win.value(OFFER) != offer.text {
-            win.text(OFFER, &offer.text);
+        let undo = win.tr("Undo", "Повернути");
+        let button = wide(undo) + 20;
+        let end = GAP + button + INNER;
+        let [left, top, width, height] = self.offer_place(win);
+        let room = (width - 2 * MARGIN).min(WIDEST) - START - end;
+        let words = offer.words(win, room);
+        let w = START + wide(&words).min(room) + end;
+        let (x, y) = (left + width - MARGIN - w, top + height - MARGIN - HEIGHT);
+        // Not a point is cut off the last letter at any scale.
+        win.lettering(OFFER, Text::Offer(offer.look, end - 4));
+        if win.value(OFFER) != words {
+            win.text(OFFER, &words);
         }
-        let name = win.tr("Undo", "Повернути");
-        let wide = controls::command_width(name, false);
-        win.tool(OFFER_UNDO, Face::Offer(look), "", name, false);
+        win.tool(OFFER_UNDO, Face::Offer(offer.look), "", undo, false);
         win.place(
             OFFER_UNDO,
-            x + w - gap - wide,
-            y + (h - high) / 2,
-            wide,
-            high,
+            x + w - INNER - button,
+            y + INNER,
+            button,
+            HEIGHT - 2 * INNER,
         );
-        win.place(OFFER, x, y, w, h);
+        // The rows go on around its round corners.
+        if win.placed(OFFER).is_none_or(|old| old[2] != w) {
+            win.hide(OFFER);
+            let size = (win.px(x + w) - win.px(x), win.px(y + HEIGHT) - win.px(y));
+            let shape = halo::Shape::all(size, win.px(corner::CARD));
+            halo::clip(win.child(OFFER), &[shape]);
+        }
+        win.place(OFFER, x, y, w, HEIGHT);
         win.repaint(OFFER);
     }
 
@@ -183,13 +206,25 @@ mod tests {
         let win = Window::isolated(Surface::Files)?;
         for language in [Language::English, Language::Ukrainian] {
             win.test_language(language);
-            let rest = win.tr(" moved to the Recycle Bin", " переміщено до Кошика");
-            assert_eq!(Files::recycled_text(&win, "b.txt"), format!("b.txt{rest}"));
-            for name in ["IMG_20261224_183015.jpg", "WWWWWWWWWWWWWWWWWWWWWW.xlsx"] {
-                let text = Files::recycled_text(&win, name);
+            let rest = win.tr("moved to the Recycle Bin", "переміщено до Кошика");
+            let said = |name: &str, room| {
+                let offer = Offer {
+                    look: Look::Recycled,
+                    name: name.into(),
+                    text: rest.into(),
+                };
+                let text = offer.words(&win, room);
+                assert!(wide(&text) <= room, "{text}");
+                text
+            };
+            assert_eq!(said("b.txt", 240), format!("b.txt {rest}"));
+            for name in ["IMG_20261224_183015_1.jpg", "WWWWWWWWWWWWWWWWWWWWWW.xlsx"] {
+                let text = said(name, 240);
                 assert!(text.contains('…') && text.ends_with(rest), "{text}");
                 assert!(text.contains(&name[name.len() - 4..]), "{text}");
-                assert!(controls::bare_width(&text, false) - 32 <= 286, "{text}");
+                // Without room for a name the sentence goes on without it.
+                let text = said(name, wide(rest) + 20);
+                assert_eq!(text.to_lowercase(), rest.to_lowercase());
             }
         }
         Ok(())
@@ -216,9 +251,10 @@ mod tests {
         settle(&mut files, &win, |f| f.operations.offer.is_some());
         assert!(!root.join("b.txt").exists());
         assert_eq!(win.value(OFFER), "b.txt moved to the Recycle Bin");
-        let [x, _, w, h] = win.placed(OFFER).unwrap();
-        let end = files.side_panel(&win).map_or(1574, |s| s.x);
-        assert!((w, h) == (464, 65) && (2 * x + w - 217 - end).abs() <= 2);
+        assert!(
+            win.placed(OFFER)
+                .is_some_and(|[_, _, w, h]| w < 330 && h == 36)
+        );
 
         // The button works from another tab too.
         files.action(&win, ADD_TAB);
@@ -241,12 +277,10 @@ mod tests {
         assert!(root.join("b.txt").exists() && win.placed(OFFER).is_none());
 
         // The time is over, and the change can still be taken back.
-        files.offer(&win, Look::Done, "2 items renamed".into());
-        let [x, _, _, h] = win.placed(OFFER).unwrap();
-        assert!(h == 48 && x > files.side_panel(&win).unwrap().x);
-        assert!(win.placed(DETAIL_VIEW).is_none());
+        files.offer(&win, Look::Renamed, "", "2 items renamed".into());
+        assert!(win.placed(OFFER).is_some() && win.placed(DETAIL_VIEW).is_some());
         files.event(&win, Event::Timer(OFFER_TIMER))?;
-        assert!(win.placed(OFFER).is_none() && win.placed(DETAIL_VIEW).is_some());
+        assert!(win.placed(OFFER).is_none());
         drop(files);
         fs::remove_dir_all(root).unwrap();
         Ok(())

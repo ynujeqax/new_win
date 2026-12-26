@@ -47,6 +47,7 @@ The first three have a switch in *Taskbar settings*. When the taskbar of new_win
 | Opening a window on a busy computer | Could wait for the picture of what is below | Opens at once, the picture comes under it afterwards |
 | What lights up under the mouse | Touched the chosen value beside it, or was much wider than the button | Keeps its distance everywhere and is as wide as the button |
 | Settings of Start, *Preview* | The buttons at the bottom jumped by a few pixels | They stay where they are |
+| Notice after deleting in Files, with *Undo* | A large bright card in the middle of the list | A small reddish one in the lower right corner. Renaming and labels have the same with a colour of their own |
 | Preview of a window above the taskbar | A thick frame in the accent color under the mouse | A thin grey line, the accent color is for the keyboard |
 | Calendar | In a month of six weeks the days were lower, and the ring of the chosen day went over its highlight | The days have the same places in every month |
 | An update by the installer | Gave up when another copy of the program ran on a hidden desktop of Windows, and left the taskbar closed | Such a copy is in nobody's way. If the installer has to give up, it names what is not finished and the taskbar returns |

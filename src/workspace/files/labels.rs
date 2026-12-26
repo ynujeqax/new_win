@@ -224,7 +224,7 @@ impl Files {
             } else {
                 format!("{} {many}", win.tr("Labels changed:", "Змінено міток:"))
             };
-            self.offer(win, crate::workspace::chrome::Offer::Label, text);
+            self.offer(win, crate::workspace::chrome::Offer::Label, "", text);
         }
         if let Some(message) = message {
             self.pane_mut().message = message;

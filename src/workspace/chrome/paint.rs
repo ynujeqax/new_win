@@ -506,9 +506,9 @@ fn state(free: bool) -> Note {
 
 fn offer(look: Offer) -> Note {
     match look {
-        Offer::Card => note(false, 0x323232ff, 0xffffff30, 0x6be1bd),
-        Offer::Done => note(true, 0x6be1bd0e, 0x6be1bd29, 0x6be1bd),
-        Offer::Label => lit(note(true, 0xbdb0ff0e, 0xbdb0ff29, theme::LAVENDER)),
+        Offer::Recycled => note(false, 0xff65752b, 0xff929d44, 0xff96a0),
+        Offer::Renamed => note(false, 0x6be1bd22, 0x6be1bd3a, 0x6be1bd),
+        Offer::Label => lit(note(false, 0xbdb0ff22, 0xbdb0ff3a, theme::LAVENDER)),
     }
 }
 
@@ -1098,39 +1098,26 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
         ..rc
     };
     match kind {
-        Text::SideState { .. } | Text::Offer(_) => {
-            let (note, card) = match kind {
-                Text::Offer(look) => (offer(look), look == Offer::Card),
-                Text::SideState { free } => (state(free), false),
+        Text::SideState { .. } | Text::Offer(..) => {
+            let (note, round, [left, words, end]) = match kind {
+                Text::Offer(look, end) => (offer(look), corner::CARD, [12, 36, end]),
+                Text::SideState { free } => (state(free), corner::FIELD, [13, 39, 147]),
                 _ => return,
             };
             block(dc, rc, 0, if note.side { t.side } else { t.panel });
             let glyph = match kind {
                 Text::SideState { free: false } => "\u{e72e}",
-                Text::Offer(Offer::Label) => "\u{e8ec}",
+                Text::Offer(Offer::Recycled, _) => "\u{e74d}",
+                Text::Offer(Offer::Label, _) => "\u{e8ec}",
                 _ => "\u{e930}",
             };
-            let round = if card { corner::CARD } else { corner::FIELD };
             note.draw(dc, rc, p(round), t);
-            let (left, side, words) = if card { (18, 20, 52) } else { (13, 16, 39) };
             let tint = pick(t, note.mark, t.text);
             let mut icon = from(p(left), 0);
-            icon.right = icon.left + p(side);
-            sign(dc, icon, glyph, p(side), t, tint);
-            let (font, color) = match kind {
-                Text::Offer(Offer::Card) => (t.strong, t.text),
-                Text::Offer(Offer::Done) => (t.small, tint),
-                Text::Offer(_) => (t.small, t.soft),
-                _ => (t.small, t.text),
-            };
-            // The button covers the right end. In Ukrainian it is 102 wide.
-            let end = if card { 126 } else { 119 };
-            let end = if matches!(kind, Text::SideState { .. }) {
-                147
-            } else {
-                end
-            };
-            return label(dc, from(p(words), p(end)), text, font, color, DT_LEFT);
+            icon.right = icon.left + p(16);
+            sign(dc, icon, glyph, p(16), t, tint);
+            let words = from(p(words), p(end));
+            return label(dc, words, text, t.small, t.text, DT_LEFT);
         }
         Text::SideRule => {
             block(dc, rc, 0, t.side);
@@ -1200,7 +1187,7 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
         | Text::SideRule
         | Text::SideOver
         | Text::SideState { .. }
-        | Text::Offer(_) => (t.small, t.text),
+        | Text::Offer(..) => (t.small, t.text),
     };
     match kind {
         Text::Status => status(dc, rc, text, t, dpi),
@@ -2234,11 +2221,7 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
             | Face::FieldIcon
             | Face::Stage { .. }
     ) || face == Face::SideTool && bare;
-    let main = b.active
-        || matches!(
-            face,
-            Face::Strip | Face::Retry { .. } | Face::Offer(Offer::Card)
-        );
+    let main = b.active || matches!(face, Face::Strip | Face::Retry { .. });
     let framed = matches!(
         face,
         Face::Tool

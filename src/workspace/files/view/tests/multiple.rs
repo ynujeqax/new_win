@@ -120,6 +120,48 @@ fn what_lights_up_keeps_its_distance_on_every_page() -> Result<()> {
 }
 
 #[test]
+fn the_notice_stays_small_and_in_the_corner_of_the_files() -> Result<()> {
+    use crate::workspace::chrome::Offer;
+    use new_win::start::settings::Language;
+    let (_sample, win, mut f) = Sample::open("notice")?;
+    for language in [Language::English, Language::Ukrainian] {
+        win.test_language(language);
+        f.event(&win, Event::Preferences)?;
+        for (w, h) in [(1840, 990), (1300, 800), (1000, 640), (640, 480)] {
+            win.resize_hidden(w, h)?;
+            for split in [false, true] {
+                f.change(&win, if split { SPLIT } else { MERGE });
+                for (look, name) in [
+                    (Offer::Recycled, "a long name of a picture 20261227.jpg"),
+                    (Offer::Renamed, ""),
+                    (Offer::Label, ""),
+                ] {
+                    let text = win.tr("moved to the Recycle Bin", "переміщено до Кошика");
+                    f.offer(&win, look, name, text.into());
+                    f.layout(&win);
+                    let at = format!("{language:?} {w} {split}");
+                    let [x, y, wide, high] = win.placed(OFFER).unwrap();
+                    let last = (0..4).rev().find_map(|n| win.placed(LIST + n)).unwrap();
+                    let end = f.side_panel(&win).map_or(last[0] + last[2], |s| s.x);
+                    assert!(wide <= 380 && high == 36, "{at}: {wide}");
+                    assert!(
+                        x >= last[0] && (12..=16).contains(&(end - x - wide)),
+                        "{at}"
+                    );
+                    let below = last[1] + last[3] - y - high;
+                    assert!((8..=16).contains(&below), "{at}: {below}");
+                    let undo = win.placed(OFFER_UNDO).unwrap();
+                    assert_eq!(undo[1] - y, 5, "{at}");
+                    assert_eq!(x + wide - undo[0] - undo[2], 5, "{at}");
+                    win.check_grounds();
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_folder_and_a_tab_open_under_dragged_files() -> Result<()> {
     let (sample, win, mut f) = Sample::open("dwell")?;
     let row = (0..f.pane().view.len())
