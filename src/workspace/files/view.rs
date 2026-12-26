@@ -1,12 +1,15 @@
 use super::*;
 use crate::{
-    theme::size,
+    theme::{self, size},
     workspace::{
         chrome::{Area, Face, PARTS, Parts, Text},
         controls::{self, Button, gallery},
     },
 };
 use new_win::files::Entry;
+
+/// The list, the gallery and the panes, side by side.
+const VIEWS: [i32; 3] = [37; 3];
 
 pub(super) fn entry_type(win: &Window, entry: &Entry) -> String {
     if entry.link {
@@ -945,7 +948,7 @@ impl Files {
     /// command. Zero when only the split command is available.
     fn view_width(&self, a: Area) -> i32 {
         if !self.pane().is_page() && self.preview.is_none() && a.width >= 740 {
-            117
+            theme::track_width(&VIEWS)
         } else {
             0
         }
@@ -1068,12 +1071,18 @@ impl Files {
             win.hide(GALLERY);
             win.place(SPLIT, left, y + 1, 30, 30);
         } else {
-            win.well([left, y, view, 32]);
+            win.well([left, y, view, size::FIELD]);
+            let mut places = theme::track([left, y], &VIEWS);
+            let mut place = |id| {
+                if let Some([x, y, w, h]) = places.next() {
+                    win.place(id, x, y, w, h);
+                }
+            };
             let both = self.pane().view.multiple();
             let gallery = both && self.pane().gallery;
-            for (id, x, mark, active) in [
-                (VIEW_LIST, left + 3, "\u{e8fd}", !gallery && !multiple),
-                (GALLERY, left + 40, "\u{f0e2}", gallery && !multiple),
+            for (id, mark, active) in [
+                (VIEW_LIST, "\u{e8fd}", !gallery && !multiple),
+                (GALLERY, "\u{f0e2}", gallery && !multiple),
             ] {
                 let name = if id == VIEW_LIST {
                     win.tr("List · Ctrl+Shift+6", "Список · Ctrl+Shift+6")
@@ -1082,9 +1091,9 @@ impl Files {
                 };
                 win.tool(id, Face::Segment, mark, name, active);
                 win.enable(id, both && self.pane().ready());
-                win.place(id, x, y + 3, 37, 26);
+                place(id);
             }
-            win.place(SPLIT, left + 77, y + 3, 37, 26);
+            place(SPLIT);
         }
         if page {
             win.hide(PREVIEW_BUTTON);

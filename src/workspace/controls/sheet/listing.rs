@@ -1,7 +1,7 @@
 //! A part of a page: its heading and the facts below it, a name at the left and
 //! its value at the right. Also a row of a list of actions.
 use super::*;
-use crate::theme::{corner, shade, size};
+use crate::theme::{corner, row, shade, size};
 
 /// The heading with the distance to the first line.
 pub const HEAD: i32 = 32 + size::GAP;
@@ -102,7 +102,7 @@ pub(super) fn action(pen: &Pen, r: RECT, mark: char, name: &str, hot: bool) {
         } else {
             t.fill(shade::HOVER)
         };
-        block(pen.dc, r, pen.px(corner::BUTTON), fill);
+        block(pen.dc, row(r, pen.dpi), pen.px(corner::BUTTON), fill);
     }
     let middle = r.bottom * 96 / pen.dpi.max(1) as i32 / 2;
     let quiet = if t.contrast { ink } else { t.muted };

@@ -393,7 +393,7 @@ pub fn render(
     primary.kind = Kind::Primary;
     primary.hint = caption.hint;
     controls.push(primary);
-    let mut next = y + if g.split { 45 } else { 36 };
+    let mut next = y + if g.split { 45 } else { 37 };
     // Wide enough for "Запустити від імені адміністратора", up to the edge of the field.
     let wide = if g.split { 252 } else { width + 2 };
     let mut extra = |id: u16, icon: &'static str, title: &str| {

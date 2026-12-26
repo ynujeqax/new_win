@@ -1,6 +1,6 @@
 //! Settings are a draft. Preview shares the catalog but not the live page selection.
 use super::*;
-use crate::theme::size;
+use crate::theme::{size, track, track_width};
 use new_win::start::appearance::Appearance;
 
 const NORMAL: u16 = FIRST;
@@ -22,6 +22,27 @@ const GLASS: u16 = PIN + 6;
 /// Where the slider begins, after the switch of the glass.
 fn slider(w: i32) -> i32 {
     if w < 496 { w / 3 + 20 } else { w - 311 }
+}
+
+/// The places of the way back, of the preview and of the main answer. The same
+/// while the preview is open, so nothing jumps from one to the other.
+fn answers((w, h): (i32, i32), [back, preview, save]: [i32; 3]) -> [Bounds; 3] {
+    let (gap, y) = (size::FRAMES, h - 45);
+    if w < 496 {
+        let third = (w - 26 - 2 * gap) / 3;
+        let middle = w - 26 - 2 * (third + gap);
+        return [
+            (13, y, third, 34),
+            (13 + third + gap, y, middle, 34),
+            (w - 13 - third, y, third, 34),
+        ];
+    }
+    let right = w - 26 - save;
+    [
+        (26, y, back, 34),
+        (right - gap - preview, y, preview, 34),
+        (right, y, save, 34),
+    ]
 }
 
 pub(super) struct Editor {
@@ -98,26 +119,27 @@ impl Editor {
             [96, 96, 96, 136]
         };
         if self.preview.is_some() {
-            let (w, h) = (frame.width, frame.height);
-            let base = h - effect.footer() + (effect.footer() - 34) / 2;
-            let small = w < 490;
+            let w = frame.width;
+            let small = w < 496;
             frame
                 .controls
                 .retain(|c| (FIRST..PIN).contains(&c.id) || matches!(c.id, NEXT | PREV));
             if small {
                 frame.controls.retain(|c| !matches!(c.id, PREV | NEXT));
             }
-            // Below the edges of the field.
-            let side = frame.field().0;
-            let (width, words) = if small {
-                (96, tr("Edit", "Змінити"))
+            let words = if small {
+                tr("Edit", "Змінити")
             } else {
-                (back, tr("Back to editing", "До редагування"))
+                tr("Back to editing", "До редагування")
             };
-            frame
-                .controls
-                .push(framed(ALL, (side, base, width, 34), words));
-            apply.bounds = (w - side - save, base, save, 34);
+            let places = answers((w, frame.height), [back, preview, save]);
+            for arrow in &mut frame.controls {
+                if matches!(arrow.id, PREV | NEXT) {
+                    arrow.bounds.1 = places[0].1 + 1;
+                }
+            }
+            frame.controls.push(framed(ALL, places[0], words));
+            apply.bounds = places[2];
             frame.controls.push(apply);
             frame.status = tr(
                 "Preview · App launching is disabled",
@@ -213,11 +235,13 @@ impl Editor {
         let tracks = &mut frame.tracks;
         tracks.clear();
         let mut choice = |controls: &mut Vec<Control>, y, title: &str, values: &[Choice]| {
-            let wide: i32 = values.iter().map(|value| value.1).sum();
-            let mut x = w - 26 - 3 - wide;
-            tracks.push((x - 3, y, wide + 6, 32));
-            for (id, width, text, name, chosen) in values {
-                let mut c = Control::new(*id, (x, y + 3, *width, 26), text);
+            let widths: Vec<_> = values.iter().map(|value| value.1).collect();
+            let wide = track_width(&widths);
+            let left = w - 26 - wide;
+            tracks.push((left, y, wide, size::FIELD));
+            let places = track([left, y], &widths);
+            for ((id, _, text, name, chosen), [x, y, w, h]) in values.iter().zip(places) {
+                let mut c = Control::new(*id, (x, y, w, h), text);
                 c.kind = Kind::Value;
                 c.accent = *chosen;
                 c.name = format!("{title} · {name}");
@@ -225,7 +249,6 @@ impl Editor {
                     c.name = format!("{} · {}", c.name, tr("Selected", "Вибрано"));
                 }
                 controls.push(c);
-                x += width;
             }
         };
         let has = |n| (first..last).contains(&n);
@@ -393,23 +416,7 @@ impl Editor {
             row.subtitle = search.into();
             controls.push(row);
         }
-        let gap = size::FRAMES;
-        let third = (w - 26 - 2 * gap) / 3;
-        let (y, right) = (base + 11, w - 26 - save);
-        let places = if short {
-            let middle = w - 26 - 2 * (third + gap);
-            [
-                (13, y, third, 34),
-                (13 + third + gap, y, middle, 34),
-                (w - 13 - third, y, third, 34),
-            ]
-        } else {
-            [
-                (26, y, cancel, 34),
-                (right - gap - preview, y, preview, 34),
-                (right, y, save, 34),
-            ]
-        };
+        let places = answers((w, h), [cancel, preview, save]);
         controls.push(framed(ALL, places[0], tr("Cancel", "Скасувати")));
         controls.push(framed(PREVIEW, places[1], tr("Preview", "Переглянути")));
         apply.bounds = places[2];

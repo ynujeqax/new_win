@@ -1,11 +1,8 @@
 //! The free pixels between the commands of every page, measured in their
 //! pictures. What a person sees counts, not the control around it.
 use super::*;
-use crate::surface::Surface as Picture;
-use crate::workspace::controls;
 use new_win::{native::processes, start::settings::Language};
 use sections::{ACTION, Section};
-use windows::Win32::UI::WindowsAndMessaging::{PRF_CLIENT, PRF_ERASEBKGND, WM_PRINT};
 
 /// Everything that starts something with one click, but no rows of a list.
 pub(super) fn commands() -> impl Iterator<Item = u16> {
@@ -56,28 +53,7 @@ struct Seen {
 
 fn seen(win: &Window, id: u16) -> Option<Seen> {
     let [x, y, w, h] = win.placed(id)?;
-    let picture = Picture::new(w, h)?;
-    let parts = (PRF_CLIENT | PRF_ERASEBKGND) as isize;
-    let dc = picture.destination().0 as usize;
-    controls::send(win.child(id), WM_PRINT, dc, parts);
-    // The corner is outside of a round frame.
-    let ground = picture.sample(0, 0).to_le_bytes();
-    let differs = |x, y| {
-        let pixel = picture.sample(x, y).to_le_bytes();
-        (0..3).any(|n| pixel[n].abs_diff(ground[n]) > 9)
-    };
-    let mut edge = [w, h, 0, 0];
-    for (px, py) in (0..h).flat_map(|py| (0..w).map(move |px| (px, py))) {
-        if differs(px, py) {
-            let [left, top, right, bottom] = edge;
-            edge = [
-                left.min(px),
-                top.min(py),
-                right.max(px + 1),
-                bottom.max(py + 1),
-            ];
-        }
-    }
+    let edge = win.drawn(id)?;
     let [left, top, right, bottom] = edge;
     Some(Seen {
         id,
@@ -133,6 +109,7 @@ fn commands_beside_each_other_keep_one_distance() -> Result<()> {
             m.inspecting = true;
             win.resize_hidden(w, h)?;
             let mut check = |win: &Window, state: &str| {
+                win.check_grounds();
                 let uneven = uneven(win).into_iter();
                 wrong.extend(uneven.map(|pair| format!("{language:?} {w} {state}: {pair}")));
             };

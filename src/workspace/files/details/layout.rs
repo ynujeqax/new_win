@@ -58,6 +58,8 @@ pub(super) struct Shape {
     /// The widths of the two buttons with words.
     pub view: i32,
     pub all: i32,
+    /// The width of the label with its arrow.
+    pub label: i32,
     pub uk: bool,
     pub fields: [Option<(u16, &'static str)>; (PICTURE - DETAIL_KEY) as usize],
 }
@@ -100,6 +102,12 @@ impl Layout<'_> {
     fn label(&mut self, id: u16, kind: Text, rect: [i32; 4]) {
         self.win.lettering(id, kind);
         self.put(id, rect);
+    }
+
+    /// The label as a button. Its arrow ends in line with the values above it.
+    fn choice(&mut self, [x, y, w]: [i32; 3], high: i32) {
+        let wide = self.shape.label.min(w - 119 + 16);
+        self.put(DETAIL_LABEL, [x + w + 8 - wide, y, wide, high]);
     }
 
     /// The name with what the file is below it.
@@ -195,7 +203,7 @@ impl Layout<'_> {
             win.text(key, field.title);
             self.label(key, Text::SideKey, [x, y, 114, 25]);
             if field.id == DETAIL_LABEL {
-                self.put(field.id, [x + 119, y - 1, w - 117, 27]);
+                self.choice([x, y - 1, w], 27);
                 continue;
             }
             let style = if field.id == DETAIL_PATH {
@@ -211,7 +219,7 @@ impl Layout<'_> {
             win.text(key, field.title);
             self.label(DETAIL_LINE, Text::SideRule, [x, y + 10, w, 1]);
             self.label(key, Text::SideKey, [x, y + 24, 114, 25]);
-            self.put(field.id, [x + 119, y + 22, w - 117, 29]);
+            self.choice([x, y + 22, w], 29);
             y += 51;
         }
         // Fields that have to be scrolled leave no room.
@@ -340,7 +348,7 @@ impl Layout<'_> {
             win.text(id, field.title);
             self.label(id, Text::Hint, [next, y + 16, 144, 22]);
             if field.id == DETAIL_LABEL {
-                self.put(field.id, [next - 6, y + 38, 150, 23]);
+                self.put(field.id, [next - 6, y + 38, shape.label.min(150), 23]);
             } else {
                 self.label(field.id, Text::Fact, [next, y + 38, 144, 23]);
             }

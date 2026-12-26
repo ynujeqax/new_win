@@ -4,7 +4,10 @@ use super::{
     flyout::{self, Item, Style},
     *,
 };
-use crate::workspace::controls;
+use crate::{
+    theme::{size, track, track_width},
+    workspace::controls,
+};
 use new_win::{
     native::{displays, folders, startup},
     taskbar::{Grouping, Hide},
@@ -232,17 +235,15 @@ fn choice(win: &Window, id: u16, y: i32, now: Options, v: &mut Vec<Item>) {
             let wide = crate::ink::measure(t.caption, text).map_or(0, |(w, _)| w);
             (wide * 96 + dpi as i32 - 1) / dpi as i32
         });
-        (wide + 20).max(37)
+        (wide + 16).max(37)
     };
     let widths: Vec<_> = values.iter().map(|value| width(&value.label)).collect();
     // It ends where the switches end.
-    let mut x = 363 - 3 - widths.iter().sum::<i32>();
-    v.push(Item::label(
-        [x - 3, y + 2, 363 - x + 3, 32],
-        Style::Track,
-        "",
-    ));
-    for (n, (value, wide)) in values.into_iter().zip(widths).enumerate() {
+    let whole = track_width(&widths);
+    let (x, y) = (363 - whole, y + 2);
+    v.push(Item::label([x, y, whole, size::FIELD], Style::Track, ""));
+    let places = track([x, y], &widths);
+    for (n, (value, place)) in values.into_iter().zip(places).enumerate() {
         let on = value.next == now;
         let state = match value.reason {
             Some(reason) => format!(" · {reason}"),
@@ -256,9 +257,8 @@ fn choice(win: &Window, id: u16, y: i32, now: Options, v: &mut Vec<Item>) {
                 || value.name != value.label && !matches!(id, HEIGHT | ICONS),
         };
         let name = format!("{title} · {}{state}", value.name);
-        let cell = Item::label([x, y + 5, wide, 26], style, value.label);
+        let cell = Item::label(place, style, value.label);
         v.push(cell.button(button(id, n), name));
-        x += wide;
     }
 }
 
@@ -684,12 +684,10 @@ mod tests {
                 assert!(wide > 20, "the font is there");
                 assert!(20 + wide + 8 <= track.rect[0], "{}", name.label);
                 let end = |item: &Item| item.rect[0] + item.rect[2];
-                assert!(
-                    row[2..]
-                        .windows(2)
-                        .all(|two| end(&two[0]) == two[1].rect[0])
-                );
-                assert_eq!(end(row.last().unwrap()) + 3, end(track));
+                let apart = |two: &[Item]| two[1].rect[0] - end(&two[0]);
+                assert!(row[2..].windows(2).all(|two| apart(two) == size::APART));
+                assert_eq!(row[2].rect[0] - track.rect[0], size::WELL);
+                assert_eq!(end(track) - end(row.last().unwrap()), size::WELL);
                 assert_eq!(end(track), 363);
             }
             for on in [true, false] {

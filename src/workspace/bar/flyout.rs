@@ -185,6 +185,43 @@ pub struct Item {
     style: Style,
 }
 
+/// Every panel that a test opens is measured.
+#[cfg(test)]
+fn check_grounds(items: &[Item], size: (i32, i32)) {
+    use crate::grounds::{Ground, Role};
+    let mut all = Vec::new();
+    let mut end = size.1;
+    let mut shape = 0;
+    for i in items {
+        let mut area = i.rect;
+        end = end.max(area[1] + area[3]);
+        match i.style {
+            Style::Glyph(side) | Style::Tool(side) => {
+                let side = (side + 12) & !1;
+                let [x, y, w, h] = area;
+                area = [x + (w - side) / 2, y + (h - side) / 2, side, side];
+            }
+            // The first part comes right before the other.
+            Style::Tile { part, .. } if part != Part::More => shape += 1,
+            _ => {}
+        }
+        let role = match i.style {
+            Style::Tile { .. } => Role::Button(shape),
+            Style::Track => Role::Track,
+            _ if i.id != 0 => Role::Button(0),
+            _ => continue,
+        };
+        let name = format!("{} «{}»", i.id, i.name);
+        all.push(Ground { name, role, area });
+    }
+    all.push(Ground {
+        name: "the panel".into(),
+        role: Role::Page,
+        area: [0, 0, size.0, end],
+    });
+    crate::grounds::check("a panel", &all);
+}
+
 impl Item {
     pub fn label(rect: [i32; 4], style: Style, label: impl Into<String>) -> Self {
         Self {
@@ -422,6 +459,8 @@ impl Panel {
         focus: u16,
         keyboard: bool,
     ) -> Result<()> {
+        #[cfg(test)]
+        check_grounds(&items, size);
         let loc = location(win, self.from, size.0, size.1)?;
         let (width, height) = (loc.right - loc.left, loc.bottom - loc.top);
         self.max_scroll = (win.px(size.1) - height).max(0);

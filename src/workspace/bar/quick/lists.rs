@@ -330,14 +330,15 @@ impl View {
         if others.len() > VISIBLE {
             title += &format!(" · {}", others.len());
         }
+        // The ground of the button beside it stays away from the first row.
         v.push(Item::label(
-            [20, y, width - 80, 18],
+            [20, y - 2, width - 80, 18],
             Style::Hint(false),
             title,
         ));
         if silent.is_none() {
             v.push(
-                Item::label([width - 47, y - 7, 32, 32], Style::Tool(15), "\u{e895}")
+                Item::label([width - 47, y - 9, 32, 32], Style::Tool(15), "\u{e895}")
                     .button(SEARCH, win.tr("Search again", "Шукати знову")),
             );
         }
@@ -545,7 +546,7 @@ impl View {
                 .button(id, format!("{} · {kind} · {state}", d.name));
             row.detail = state.into();
             v.push(row);
-            y += 37;
+            y += 38;
         }
         v.push(Item::label([18, y + 8, width - 36, 1], Style::Rule, ""));
         let text = win.tr("Add a device", "Додати пристрій");
@@ -1154,13 +1155,13 @@ mod tests {
         ];
         bar.quick_ready(&win, Answer::Paired(Some(list.clone())))?;
         let r = place(&mut bar);
-        assert_eq!((r.left, r.top), (p(2181), p(990)));
-        assert_eq!((r.right - r.left, r.bottom - r.top), (p(367), p(390)));
+        assert_eq!((r.left, r.top), (p(2181), p(988)));
+        assert_eq!((r.right - r.left, r.bottom - r.top), (p(367), p(392)));
         assert_eq!(button(&mut bar, ROW), (p(12), p(88), p(343), p(48)));
         assert_eq!(button(&mut bar, ROW + 1), (p(12), p(141), p(343), p(48)));
         assert_eq!(button(&mut bar, ROW + 2), (p(12), p(248), p(343), p(36)));
-        assert_eq!(button(&mut bar, ROW + 3), (p(12), p(285), p(343), p(36)));
-        assert_eq!(button(&mut bar, FOOT), (p(12), p(342), p(343), p(32)));
+        assert_eq!(button(&mut bar, ROW + 3), (p(12), p(286), p(343), p(36)));
+        assert_eq!(button(&mut bar, FOOT), (p(12), p(344), p(343), p(32)));
         // Menus are closed and questions are declined in tests.
         bar.quick_click(&win, ROW + 1, false)?;
         bar.remove_device(&win, list[1].clone())?;

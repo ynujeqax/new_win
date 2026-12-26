@@ -355,6 +355,12 @@ pub fn reshape(hwnd: HWND) {
     }
 }
 
+/// Where the track of the switch of this page is.
+#[cfg(test)]
+pub fn well() -> Option<[i32; 4]> {
+    FRAME.with_borrow(|f| f.well)
+}
+
 impl Window {
     pub fn lettering(&self, id: u16, kind: Text) {
         let old = FRAME.with_borrow_mut(|f| f.labels.insert(id, kind));
@@ -1833,15 +1839,14 @@ impl Key<'_> {
     /// The value of a color label in the details.
     fn choice(&self) {
         let (t, b) = (self.t, self.b);
-        self.sign(-8, "\u{e70d}", 14, self.quiet(t.faint));
-        // It ends right before the mark, as the other values do at the edge.
-        let width = crate::ink::measure(t.small, &b.label).map_or(0, |(w, _)| w);
-        let mut words = self.part(18, -25);
-        words.left = (words.right - width).max(words.left);
-        self.text(words, t.small, DT_LEFT);
+        // `controls::choice_width` has the same 8 on both sides.
+        self.sign(-15, "\u{e70d}", 14, self.quiet(t.faint));
+        let mut left = 8;
         if let Some(tint) = b.dot {
-            self.dot(words.left - self.p(15), tint);
+            self.dot(self.p(left), tint);
+            left += 15;
         }
+        self.text(self.part(left, -32), t.small, DT_LEFT);
     }
 
     fn row(&self, [x, y, end, height]: [i32; 4]) -> RECT {
@@ -2308,6 +2313,7 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
     // Both halves of a tab draw the same shape and show their part.
     let mut whole = rc;
     match face {
+        Face::Part(_) => whole = crate::theme::row(rc, dpi),
         Face::Tab => whole.right += p(24),
         Face::TabClose => whole.left -= p(24),
         _ => {}
@@ -2350,10 +2356,11 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
             block(dc, bubble, p(corner::ROW), crate::theme::rgba(over));
         }
     } else if !tab {
-        block(dc, rc, p(round), crate::theme::rgba(over));
+        block(dc, whole, p(round), crate::theme::rgba(over));
     }
     if s.focus {
-        crate::ink::ring(dc, rc, p(round), p(2), t.accent);
+        let place = if tab { rc } else { whole };
+        crate::ink::ring(dc, place, p(round), p(2), t.accent);
     }
     if s.insertion && tab {
         let left = if face == Face::Tab {

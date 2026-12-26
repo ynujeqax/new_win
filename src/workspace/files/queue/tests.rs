@@ -141,6 +141,7 @@ fn the_buttons_stay_inside_their_rows_in_both_languages() -> Result<()> {
         for (width, height) in [(640, 420), (900, 700), (1400, 900)] {
             win.resize_hidden(width, height)?;
             f.layout(&win);
+            win.check_grounds();
             for slot in 0..f.queue.slots.len() as u16 {
                 let [x, y, w, h] = win.placed(QUEUE_ITEM + slot).unwrap();
                 let mut end = x;

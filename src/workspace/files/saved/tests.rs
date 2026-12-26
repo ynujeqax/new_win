@@ -295,6 +295,7 @@ fn saved_headers_and_actions_fit_in_both_languages() -> Result<()> {
         for w in [640, 700, 866, 975, 1280, 1584] {
             win.resize_hidden(w, 420)?;
             display(&mut f, &win, &data, Pinned, &folder);
+            win.check_grounds();
             let a = f.area(&win);
             let right = a.x + a.width - 16;
             // The name, the refresh and the filter stand in the first line.

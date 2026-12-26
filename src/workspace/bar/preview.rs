@@ -385,7 +385,7 @@ impl Popup {
                 } else {
                     win.tr("Preview unavailable", "Перегляд недоступний")
                 };
-                picture(n as u16, note, n == 0);
+                picture(n as u16, note, false);
                 popup.notes.push(note);
                 let child = CreateWindowExW(
                     WINDOW_EX_STYLE::default(),
@@ -512,10 +512,10 @@ impl Popup {
 
     pub fn highlight(&self) {
         for (n, note) in self.notes.iter().enumerate() {
-            let here = n == self.selected;
-            let stop = if self.keyboard { self.stop } else { 0 };
-            symbol(CLOSE + n as u16, "\u{e711}", here && stop == 1);
-            picture(n as u16, note, here && stop == 0);
+            // The pointer shows by itself where it is.
+            let here = n == self.selected && self.keyboard;
+            symbol(CLOSE + n as u16, "\u{e711}", here && self.stop == 1);
+            picture(n as u16, note, here && self.stop == 0);
         }
         for (n, &(id, mark)) in self.taps.iter().enumerate() {
             symbol(id, mark, self.keyboard && self.stop == n + 2);

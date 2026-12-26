@@ -346,6 +346,7 @@ fn every_card_fits_its_window_in_both_languages() -> Result<()> {
                     f.layout(&win);
                 }
                 check(&f, &win, size, case);
+                win.check_grounds();
                 f.end_preview(&win);
                 f.pane_mut().location.path = sample.0.clone();
                 if case == "split" {

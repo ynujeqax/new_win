@@ -420,6 +420,19 @@ pub fn bare_width(text: &str, mark: bool) -> i32 {
 pub fn tiny_width(text: &str) -> Option<i32> {
     logical_width(text, |t| t.tiny)
 }
+/// A value that opens a menu, alone or with the arrow of `Face::Choice`. The
+/// ground under the pointer ends where the button does, so it is only as wide
+/// as what it holds.
+pub fn choice_width(text: &str, dot: bool, arrow: bool) -> i32 {
+    let words = logical_width(text, |t| if arrow { t.small } else { t.strong });
+    let around = if arrow { 40 } else { 12 };
+    words.unwrap_or(80) + around + if dot { 15 } else { 0 }
+}
+/// The same for a command among the places of the side bar. Its mark stands
+/// in line with theirs.
+pub fn nav_width(text: &str) -> i32 {
+    logical_width(text, |t| t.body).unwrap_or(80) + 37 + 11
+}
 
 /// The example text of an empty field.
 pub fn cue(edit: HWND, text: &str) {
@@ -3470,6 +3483,28 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
                 CDRF_SKIPDEFAULT
             } as isize)
         })
+    })
+}
+
+/// What lights up of a button under the pointer, as the distances from its
+/// left, top, right and bottom edge, and the number of the shape that it is a
+/// part of. Nothing for a picture, a chart and what only shows something.
+#[cfg(test)]
+pub fn lit(id: u16) -> Option<([i32; 4], u16)> {
+    use super::chrome::Face;
+    STATE.with_borrow(|s| {
+        let b = s.buttons.get(&id)?;
+        let edges = match (&b.frame, &b.sheet) {
+            (Some(Face::Badge | Face::Divider { .. } | Face::Slider | Face::Thumbnail(_)), _) => {
+                return None;
+            }
+            (Some(Face::Part(_)), _) => [0, 1, 0, 1],
+            (Some(_), _) => [0; 4],
+            (None, Some(sheet)) => sheet.lit()?,
+            _ => return None,
+        };
+        let shape = if b.pair == 0 { 0 } else { id.min(b.pair) };
+        Some((edges, shape))
     })
 }
 

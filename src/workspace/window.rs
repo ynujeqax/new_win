@@ -1518,6 +1518,77 @@ impl Window {
             .collect()
     }
 
+    /// The part of a button that stands out from the ground of the page: left,
+    /// top, right and bottom, from the corner of the button.
+    #[cfg(test)]
+    pub fn drawn(&self, id: u16) -> Option<[i32; 4]> {
+        use windows::Win32::UI::WindowsAndMessaging::{PRF_CLIENT, PRF_ERASEBKGND, WM_PRINT};
+        let [.., w, h] = self.placed(id)?;
+        let picture = crate::surface::Surface::new(w, h)?;
+        let parts = (PRF_CLIENT | PRF_ERASEBKGND) as isize;
+        let dc = picture.destination().0 as usize;
+        send(self.child(id), WM_PRINT, dc, parts);
+        // The corner is outside of a round frame.
+        let ground = picture.sample(0, 0).to_le_bytes();
+        let differs = |x, y| {
+            let pixel = picture.sample(x, y).to_le_bytes();
+            (0..3).any(|n| pixel[n].abs_diff(ground[n]) > 9)
+        };
+        let mut edge = [w, h, 0, 0];
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            if differs(x, y) {
+                let [left, top, right, bottom] = edge;
+                edge = [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)];
+            }
+        }
+        Some(edge)
+    }
+
+    /// What a test leaves open is measured at its end. A test that goes from
+    /// page to page does it on each.
+    #[cfg(test)]
+    pub fn check_grounds(&self) {
+        use crate::grounds::{Ground, Role};
+        let ids: Vec<u16> = self.children.borrow().keys().copied().collect();
+        let mut all = Vec::new();
+        for id in ids {
+            let Some(([left, top, right, bottom], shape)) = controls::lit(id) else {
+                continue;
+            };
+            if let Some([x, y, w, h]) = self.placed(id) {
+                all.push(Ground {
+                    name: format!("{id} «{}»", Self::content(self.child(id))),
+                    role: Role::Button(shape),
+                    area: [x + left, y + top, w - left - right, h - top - bottom],
+                });
+            }
+        }
+        if let Some(area) = chrome::well() {
+            all.push(Ground {
+                name: "the track".into(),
+                role: Role::Track,
+                area,
+            });
+        }
+        crate::grounds::check(&format!("{:?}", self.surface), &all);
+    }
+
+    /// The ground of a single command is as wide as what it holds: the same
+    /// space is free at its left and at its right.
+    #[cfg(test)]
+    pub fn check_width(&self, id: u16) {
+        let Some([.., w, _]) = self.placed(id) else {
+            return;
+        };
+        let [left, _, right, _] = self.drawn(id).unwrap();
+        let (before, after) = (left, w - right);
+        let name = Self::content(self.child(id));
+        assert!(
+            before.abs_diff(after) <= 4,
+            "{id} «{name}» has {before} before and {after} after"
+        );
+    }
+
     pub fn placed(&self, id: u16) -> Option<[i32; 4]> {
         unsafe {
             let child = self.made(id)?;
@@ -3120,6 +3191,8 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        #[cfg(test)]
+        self.check_grounds();
         let marks = [ICON_SMALL, ICON_BIG].map(|n| send(self.handle, WM_GETICON, n as usize, 0));
         unsafe {
             if let Some(annotations) = &self.annotations {

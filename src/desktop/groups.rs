@@ -213,7 +213,7 @@ impl GroupPanel {
             let id = ITEM + i as u16;
             let mut c = Control::pin(id, bounds(i), app, menu.settings.language, icons);
             if adding {
-                c.bounds = (10, 49 + i as i32 * 36, w - 20, 36);
+                c.bounds = (10, 48 + i as i32 * 36, w - 20, 36);
                 let member = self.group.members.iter().any(|m| m.id == app.id);
                 let chosen = self.chosen.iter().any(|m| m.id == app.id);
                 let from = menu
@@ -251,7 +251,7 @@ impl GroupPanel {
             frame.controls.push(add);
         }
         if pages > 1 && !editing {
-            let y = if adding { h - 79 } else { h - 38 };
+            let y = if adding { h - 77 } else { h - 38 };
             if self.page > 0 {
                 frame
                     .controls

@@ -441,7 +441,7 @@ impl View {
         ));
         let slider = |v: &mut Vec<Item>, y: i32, id: u16, level: u8, name: String| {
             v.push(
-                Item::label([46, y - 16, width - 140, 32], Style::Slider(level), "")
+                Item::label([48, y - 16, width - 142, 32], Style::Slider(level), "")
                     .button(id, name),
             );
             v.push(Item::label(

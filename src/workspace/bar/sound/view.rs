@@ -99,9 +99,9 @@ impl View {
         let (cx, x, w, end) = if session {
             (166, 192, 100, 346)
         } else if self.page == Page::Mixer {
-            (31, 54, 238, 346)
+            (31, 56, 236, 346)
         } else {
-            (30, 53, 226, 333)
+            (30, 55, 224, 333)
         };
         let level = self.display(c);
         let mic = self.page == Page::Input;

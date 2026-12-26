@@ -237,7 +237,7 @@ impl View {
             y += 23;
             for (id, name) in (first..).zip(rows) {
                 let spoken = format!("{name}{kind}");
-                let place = [8, y, WIDTH - 16, ROW - 1];
+                let place = [8, y, WIDTH - 16, ROW - 2];
                 v.push(Item::label(place, style, name).button(id, spoken));
                 y += ROW;
             }
@@ -248,7 +248,7 @@ impl View {
             y = 52;
         }
         for (id, mark, text) in self.actions(win) {
-            let place = [8, y, WIDTH - 16, ROW - 1];
+            let place = [8, y, WIDTH - 16, ROW - 2];
             v.push(Item::label(place, Style::Listed(mark), text.clone()).button(id, text));
             y += ROW;
         }

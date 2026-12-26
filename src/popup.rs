@@ -181,7 +181,7 @@ pub const BAR: Look = Look {
     rule: 16,
     pad: 10,
     foot: 10,
-    face: 33,
+    face: 32,
     step: 34,
     gap: 15,
     narrow: 268,
@@ -197,7 +197,7 @@ pub const START: Look = Look {
     rule: 12,
     pad: 9,
     foot: 9,
-    face: 32,
+    face: 30,
     step: 32,
     gap: 10,
     narrow: 220,
@@ -1436,6 +1436,15 @@ mod tests {
             id,
             separator: id == 0,
             ..Default::default()
+        }
+    }
+
+    /// The ground of a row meets neither the next one nor the edge.
+    #[test]
+    fn rows_of_every_menu_stay_apart() {
+        for look in [FILES, CHOICE, LABELS, PROCESS, PRIORITY, BAR, START] {
+            assert!(look.step - look.face >= 2 && look.edge >= theme::size::APART);
+            assert!(look.pad >= look.edge && look.foot >= look.edge);
         }
     }
 

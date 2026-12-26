@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     surface::glass::{self, Fine, Material},
-    theme::{LAVENDER, Theme, accented, accented_part, corner, rgb, rgba, shade},
+    theme::{LAVENDER, Theme, accented, accented_part, corner, rgb, rgba, shade, size},
 };
 use std::sync::LazyLock;
 
@@ -940,6 +940,8 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
     let p = |n| pixels(n, dpi);
     let active = state.hot || state.down;
     let shape = match node.style {
+        // The open row is the top of its card.
+        Style::Fold(_, true) => inset(r, p(size::APART)),
         // The button of an icon is smaller than the place it answers to.
         Style::Glyph(side) | Style::Tool(side) => {
             let side = p((side + 12) & !1);

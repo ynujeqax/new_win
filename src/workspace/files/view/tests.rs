@@ -267,6 +267,8 @@ fn larger_text_enlarges_the_rows_and_buttons_with_the_letters() -> Result<()> {
         let places = win.places();
         let row = crate::workspace::controls::row_bounds(win.child(LIST), 0).unwrap();
         let row = row.bottom - row.top;
+        // It is measured at its end, still with the larger text.
+        drop((f, win));
         crate::theme::set_text_size(100);
         Ok((places, row))
     };

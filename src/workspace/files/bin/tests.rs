@@ -219,6 +219,7 @@ fn commands_fit_in_both_languages_and_a_restored_file_can_be_shown() -> Result<(
         for width in [660, 900, 1024, 1400] {
             win.resize_hidden(width, 700)?;
             f.layout(&win);
+            win.check_grounds();
             let mut end = 0;
             for id in [BIN_RESTORE, BIN_ERASE, BIN_ALL, BIN_EMPTY, BIN_SHOW] {
                 let [x, _, w, _] = win.placed(id).unwrap();

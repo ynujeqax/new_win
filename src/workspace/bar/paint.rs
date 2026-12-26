@@ -511,10 +511,13 @@ fn card(
         }
         Card::Picture => {
             crate::ink::text(dc, r, &b.label, t.small, t.muted, align | DT_CENTER);
-            let (width, color) = if hot || b.active {
-                (2, t.accent)
-            } else {
-                (1, t.separator)
+            // The accent is for the keyboard. Under the pointer the outline is
+            // only a little lighter, as of a desktop in its overview.
+            let (width, color) = match (b.active, hot) {
+                (true, _) => (2, t.accent),
+                (_, true) if t.contrast => (2, t.accent),
+                (_, true) => (1, t.muted),
+                _ => (1, t.separator),
             };
             crate::ink::ring(dc, r, px(16), px(width), color);
         }

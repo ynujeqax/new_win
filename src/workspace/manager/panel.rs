@@ -298,7 +298,7 @@ impl Manager {
         if p.low {
             win.hide(FILE_CARD);
             win.lettering(FILE_NAME, Text::SidePath);
-            win.place(FILE_NAME, x, 104, copy - size::GAP - x, 22);
+            win.place(FILE_NAME, x, 106, copy - size::GAP - x, 22);
         } else {
             win.place(FILE_CARD, x, 123, c, 76);
             win.lettering(FILE_NAME, Text::SideFolder);
@@ -308,7 +308,7 @@ impl Manager {
         if known {
             let name = win.tr("Copy path", "Копіювати шлях");
             win.tool(COPY_FILE, Face::SideTool, "\u{e8c8}", name, false);
-            win.place(COPY_FILE, copy, if p.low { 102 } else { 214 }, 26, 26);
+            win.place(COPY_FILE, copy, if p.low { 104 } else { 214 }, 26, 26);
         } else {
             win.hide(COPY_FILE);
         }
@@ -338,12 +338,12 @@ impl Manager {
         } else {
             win.tool(SHOW_FILE, Face::SideLink, "\u{e8ad}", back, false);
             let [at, y] = if p.low {
-                [right - 14 - link, 100]
+                [right - 14 - link, 105]
             } else {
                 // Its words begin where the name of the file does.
-                [x + 85, 169]
+                [x + 85, 172]
             };
-            win.place(SHOW_FILE, at, y, link, 30);
+            win.place(SHOW_FILE, at, y, link, 24);
         }
         if known {
             let head = p.top - 38;

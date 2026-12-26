@@ -3,7 +3,7 @@
 use super::*;
 use crate::workspace::{
     chrome::{Area, Face},
-    controls::Button,
+    controls::{self, Button},
 };
 use new_win::files::bookmarks::{Collection, Link};
 use std::{
@@ -649,15 +649,10 @@ impl Files {
         }
         if let Some((top, high)) = self.sidebar.thumb(space, space) {
             win.rule([210, TOP + top, 3, high]);
-            win.tool(
-                PLACE_MENU,
-                Face::Nav,
-                "\u{e712}",
-                win.tr("All locations", "Усі розташування"),
-                false,
-            );
+            let name = win.tr("All locations", "Усі розташування");
+            win.tool(PLACE_MENU, Face::Nav, "\u{e712}", name, false);
             // As far from the line below it as Settings.
-            win.place(PLACE_MENU, LEFT, a.h - 111, WIDTH, 34);
+            win.place(PLACE_MENU, LEFT, a.h - 111, controls::nav_width(name), 34);
         } else {
             win.hide(PLACE_MENU);
         }
@@ -665,7 +660,8 @@ impl Files {
             win.rule([18, a.h - 65, 180, 1]);
             let name = win.tr("Settings", "Параметри");
             win.tool(SETTINGS, Face::Nav, "\u{e713}", name, false);
-            win.place(SETTINGS, LEFT, a.h - 52, WIDTH, 34);
+            // It opens a window of its own, so it is a button and no place.
+            win.place(SETTINGS, LEFT, a.h - 52, controls::nav_width(name), 34);
         } else {
             win.hide(SETTINGS);
         }

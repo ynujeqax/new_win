@@ -92,6 +92,11 @@ pub mod size {
     /// In a row of marks without frames: from one to the next. 18 pixels or
     /// so of it can be seen, and 4 are between the grounds under the pointer.
     pub const MARKS: i32 = 34;
+    /// Between two grounds under the pointer, so that one never touches the
+    /// other or what is chosen beside it.
+    pub const APART: i32 = 4;
+    /// From the edge of a track to the values that stand on it.
+    pub const WELL: i32 = 3;
     /// A place in the side bar.
     pub const NAV: i32 = 34;
     /// A row of a list, and the distance between the tops of two rows.
@@ -165,6 +170,34 @@ pub mod shade {
     pub const PLACE: u32 = 0xb9adff26;
     pub const CARD: u32 = 0xffffff07;
     pub const CARD_EDGE: u32 = 0xffffff12;
+}
+
+/// How wide a track is under values of these widths.
+pub fn track_width(cells: &[i32]) -> i32 {
+    2 * size::WELL + cells.iter().sum::<i32>() + size::APART * (cells.len() as i32 - 1)
+}
+
+/// The values of one setting side by side on a track that begins at this
+/// corner: left, top, width and height of each.
+pub fn track([mut x, y]: [i32; 2], cells: &[i32]) -> impl Iterator<Item = [i32; 4]> {
+    x += size::WELL;
+    cells.iter().map(move |&wide| {
+        let left = x;
+        x += wide + size::APART;
+        let high = size::FIELD - 2 * size::WELL;
+        [left, y + size::WELL, wide, high]
+    })
+}
+
+/// The ground of a row in a list whose rows follow each other without a gap,
+/// so that all of it answers to the pointer. The grounds of two rows never
+/// meet.
+pub fn row(r: RECT, dpi: u32) -> RECT {
+    RECT {
+        top: r.top + pixels(1, dpi),
+        bottom: r.bottom - pixels(1, dpi),
+        ..r
+    }
 }
 
 // GDI owns a copy and exposes it only inside this process. Keep one reference

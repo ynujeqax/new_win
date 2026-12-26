@@ -2891,7 +2891,7 @@ impl Manager {
             }
             let width = label_width(win, section, n, label, !mark.is_empty());
             if section == Performance && n == 0 {
-                let start = end - 21 - timeline::PERIODS_WIDTH;
+                let start = end - 21 - timeline::periods_width();
                 if start - left >= title_width {
                     x = start - foot::APART;
                     self.layout_periods(win, start);

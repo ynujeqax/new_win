@@ -6,6 +6,8 @@ mod clipboard;
 mod desktop;
 #[cfg(windows)]
 mod failures;
+#[cfg(test)]
+mod grounds;
 #[cfg(windows)]
 mod ink;
 #[cfg(windows)]

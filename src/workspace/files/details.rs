@@ -606,8 +606,10 @@ impl Files {
             },
         );
         win.enable(DETAIL_THUMB, preview);
+        let mut label = 0;
         if let Some(common) = self.common_label() {
             let (value, dot) = common_text(win, common);
+            label = controls::choice_width(value, dot.is_some(), !bottom);
             win.draw_button(
                 DETAIL_LABEL,
                 &format!("{}: {value}", win.tr("Color label", "Кольорова мітка")),
@@ -688,6 +690,7 @@ impl Files {
             fill,
             view: controls::command_width(view, true),
             all: controls::command_width(all, true),
+            label,
             uk: win.uk(),
             ..Shape::of(&fields)
         };

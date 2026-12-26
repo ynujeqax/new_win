@@ -136,7 +136,7 @@ pub(super) fn actions(
     let show = show_label(directory, uk);
     let copy = tr("Copy path", "Копіювати шлях");
     let has_alt = item.path().parent().is_some();
-    let mut top = y + if split { 45 } else { 36 };
+    let mut top = y + if split { 45 } else { 37 };
     let beside = has_alt && top + 104 > end;
     let primary_width = if beside {
         (width - size::FRAMES) / 2

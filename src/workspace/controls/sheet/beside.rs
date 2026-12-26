@@ -93,6 +93,7 @@ impl Place {
                 bottom: pen.px(height),
                 ..Default::default()
             };
+            let r = crate::theme::row(r, pen.dpi);
             block(pen.dc, r, pen.px(crate::theme::corner::ROW), t.hover);
         }
         // The same lines as in the rows of volumes above it.

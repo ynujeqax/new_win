@@ -8,7 +8,7 @@ use crate::surface::{
     glass::{self, Pane},
     halo::{Cast, Depth},
 };
-use crate::theme::{Theme, accented, accented_part, corner, rgb, rgba, shade};
+use crate::theme::{Theme, accented, accented_part, corner, rgb, rgba, row, shade};
 use new_win::start::menu::pixels;
 use std::cell::{Cell, RefCell};
 use windows::Win32::{
@@ -242,15 +242,65 @@ pub fn install(mut frame: Frame) -> (HFONT, Vec<Bounds>) {
         Cast::new((p(w), p(h)), p(2 * l.radius()), look, frame.dpi)
     };
     let cast = frame.overlay.as_ref().filter(|_| !theme.contrast);
-    CANVAS.set(Some(Canvas {
+    let canvas = Canvas {
         cast: cast.map(shade),
         fading,
         theme,
         frame,
         buffer,
         gradient,
-    }));
+    };
+    #[cfg(test)]
+    check_grounds(&canvas);
+    CANVAS.set(Some(canvas));
     (font, places)
+}
+
+/// Every page and every panel of the menu that a test opens is measured.
+#[cfg(test)]
+fn check_grounds(c: &Canvas) {
+    use crate::grounds::{Ground, Role};
+    let frame = &c.frame;
+    let above = frame.overlay.is_some();
+    let mut all = Vec::new();
+    for control in frame.controls.iter().filter(|c| (c.id > PANEL) == above) {
+        let role = match control.kind {
+            // These draw no ground.
+            Kind::Switch(_) | Kind::Swatch(_) | Kind::Slider(_) | Kind::Track(_) | Kind::Clear => {
+                continue;
+            }
+            // A row and its arrow are one shape.
+            _ => Role::Button(c.partner(control).map_or(0, |half| half.id.min(control.id))),
+        };
+        let (x, y, w, h) = control.bounds;
+        let area = match control.kind {
+            Kind::Tile | Kind::Group | Kind::Add => {
+                let inset = if above { 3 } else { 4 };
+                [x + inset, y + 2, w - 2 * inset, h - 4]
+            }
+            _ if c.in_list(control) => [x, y + 1, w, h - 2],
+            _ => [x, y, w, h],
+        };
+        let name = format!("{} «{}»", control.id, control.name);
+        all.push(Ground { name, role, area });
+    }
+    let mut add = |name: &str, role, (x, y, w, h): Bounds| {
+        let name = name.to_owned();
+        let area = [x, y, w, h];
+        all.push(Ground { name, role, area });
+    };
+    match &frame.overlay {
+        // Its buttons count from its own corner.
+        Some(l) => add("the panel", Role::Page, (0, 0, l.rect.2, l.rect.3)),
+        None => {
+            let page = (0, 0, frame.width, frame.height);
+            add("the menu", Role::Page, page);
+            for track in &frame.tracks {
+                add("a track", Role::Track, *track);
+            }
+        }
+    }
+    crate::grounds::check("a page of Start", &all);
 }
 
 /// Commands whose words do not fit.
@@ -1205,6 +1255,11 @@ impl Canvas {
                 && (result(control) && c.text == "›" || result(c) && control.text == "›")
         })
     }
+    /// The rows of these lists follow each other without a gap.
+    fn in_list(&self, control: &Control) -> bool {
+        let list = |c: &Control| matches!(c.kind, Kind::Row | Kind::Path { .. } | Kind::Action(_));
+        list(control) || self.partner(control).is_some_and(list)
+    }
     fn look(&self, control: &Control, pressed: bool, hot: bool, ring: bool) -> Look {
         use super::view::{COPY, COPY_NUMBER, UNDO};
         let inside = control.id > PANEL;
@@ -1344,6 +1399,11 @@ impl Canvas {
                 self.within((left, y, width, h), (x, y))
             }
             None => self.rect(all),
+        };
+        let shape = if self.in_list(control) {
+            row(shape, self.frame.dpi)
+        } else {
+            shape
         };
         if let Some(card) = self.frame.card.as_ref().filter(|_| !page && !inside) {
             self.plate(dc, card, (x, y));

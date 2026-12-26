@@ -74,6 +74,24 @@ pub enum Sheet {
 }
 
 impl Sheet {
+    /// How far the ground under the pointer stays from the left, the top, the
+    /// right and the bottom edge. Nothing for what has none.
+    #[cfg(test)]
+    pub(super) fn lit(&self) -> Option<[i32; 4]> {
+        Some(match self {
+            Self::Action(_) | Self::Place(_) => [0, 1, 0, 1],
+            Self::Most(most::Most::Program(..)) => [0, 1, 0, 1],
+            Self::Setting(_) => [0, 4, 0, 4],
+            Self::Ended(line) => [0, 4, line.buttons, 5],
+            Self::Figure(_)
+            | Self::Session(_)
+            | Self::Danger(..)
+            | Self::Primary(_)
+            | Self::Plain(_) => [0; 4],
+            _ => return None,
+        })
+    }
+
     /// What a card with facts has no room for on a canvas of this size.
     /// Nothing for the other parts.
     pub(super) fn cut(&self, t: &Theme, dpi: u32, (w, h): (i32, i32)) -> Option<Option<String>> {

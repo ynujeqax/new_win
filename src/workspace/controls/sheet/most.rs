@@ -1,6 +1,6 @@
 //! The panel that says which programs use the most, line by line.
 use super::*;
-use crate::theme::{corner, shade, size};
+use crate::theme::{corner, row, shade, size};
 
 /// The text of the button is the words of the line, its label for a program.
 pub enum Most {
@@ -61,7 +61,7 @@ impl Most {
                     } else {
                         t.fill(shade::HOVER)
                     };
-                    block(pen.dc, r, pen.px(corner::ROW), fill);
+                    block(pen.dc, row(r, pen.dpi), pen.px(corner::ROW), fill);
                 }
                 match image {
                     Some(image) => image.icon(pen.dc, icon),

@@ -2,10 +2,13 @@
 //! Manager is open, one every 15 seconds when another page is shown, and after
 //! that by `background`. Pausing the app history pauses this as well.
 use super::{sections::Section, *};
-use crate::workspace::{
-    chrome::Face,
-    controls::{Button, chart::Gap},
-    window::Menu,
+use crate::{
+    theme::{size, track, track_width},
+    workspace::{
+        chrome::Face,
+        controls::{Button, chart::Gap},
+        window::Menu,
+    },
 };
 use new_win::{
     load::{History, Line, METRICS, Period, Store},
@@ -17,12 +20,16 @@ use new_win::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SAMPLE: Duration = Duration::from_secs(15);
-/// Five segments of 57 with a margin of 3.
-pub(super) const PERIODS_WIDTH: i32 = 5 * 57 + 6;
+/// The periods side by side.
+const PERIODS: [i32; 5] = [57; 5];
 const SAVE: Duration = Duration::from_secs(300);
 /// How often the open page asks Windows again when the computer was off. It
 /// could have slept since.
 const LOOK: Duration = Duration::from_secs(300);
+
+pub(super) fn periods_width() -> i32 {
+    track_width(&PERIODS)
+}
 
 pub(super) struct Timeline {
     /// Missing in tests and when the folder is not known.
@@ -349,7 +356,7 @@ impl Manager {
 
     /// The periods side by side, as in the design.
     pub(super) fn layout_periods(&self, win: &Window, x: i32) {
-        win.well([x, 72, PERIODS_WIDTH, 32]);
+        win.well([x, 72, periods_width(), size::FIELD]);
         let short = [
             win.tr("Live", "Зараз"),
             win.tr("1 h", "1 год"),
@@ -357,10 +364,8 @@ impl Manager {
             win.tr("7 d", "7 дн"),
             win.tr("30 d", "30 дн"),
         ];
-        for ((n, id), (label, period)) in (0..)
-            .zip(performance::PERIODS)
-            .zip(short.into_iter().zip(periods()))
-        {
+        let places = performance::PERIODS.zip(track([x, 72], &PERIODS));
+        for ((id, [x, y, w, h]), (label, period)) in places.zip(short.into_iter().zip(periods())) {
             let button = Button {
                 label: label.into(),
                 active: period == self.timeline.period,
@@ -368,7 +373,7 @@ impl Manager {
                 ..Default::default()
             };
             win.draw_button(id, title(win, period), button);
-            win.place(id, x + 3 + 57 * n, 75, 57, 26);
+            win.place(id, x, y, w, h);
         }
     }
 

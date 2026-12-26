@@ -72,6 +72,53 @@ fn names(win: &Window, f: &Files) -> Vec<String> {
         .collect()
 }
 
+/// Every page of a window in four sizes and in both languages: what lights up
+/// stays away from its neighbours, and a single command is as wide as what it
+/// holds.
+#[test]
+fn what_lights_up_keeps_its_distance_on_every_page() -> Result<()> {
+    use new_win::start::settings::Language;
+    let (_sample, win, mut f) = Sample::open("grounds")?;
+    let list = f.list();
+    for language in [Language::English, Language::Ukrainian] {
+        win.test_language(language);
+        f.event(&win, Event::Preferences)?;
+        for (w, h) in [(1840, 990), (1300, 990), (1000, 640), (640, 480)] {
+            win.resize_hidden(w, h)?;
+            f.layout(&win);
+            let check = |win: &Window, single: &[u16]| {
+                win.check_grounds();
+                for &id in [SETTINGS, PLACE_MENU].iter().chain(single) {
+                    win.check_width(id);
+                }
+            };
+            check(&win, &[]);
+            for row in [0, 1] {
+                win.rows(list, f.pane().view.clone(), Some(row), true);
+                f.select(&win, list);
+                f.layout(&win);
+                check(&win, &[DETAIL_LABEL]);
+            }
+            f.switch_view(&win, true);
+            f.layout(&win);
+            check(&win, &[]);
+            f.switch_view(&win, false);
+            f.change(&win, SPLIT);
+            f.layout(&win);
+            check(&win, &[]);
+            f.change(&win, MERGE);
+            for page in [HOME, FAVORITES, QUEUE_NAV] {
+                f.change(&win, ADD_TAB);
+                f.open_place(&win, page);
+                f.layout(&win);
+                check(&win, &[]);
+                f.change(&win, CLOSE_TAB);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_folder_and_a_tab_open_under_dragged_files() -> Result<()> {
     let (sample, win, mut f) = Sample::open("dwell")?;

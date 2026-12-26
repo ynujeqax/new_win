@@ -2,6 +2,7 @@ use super::{
     flyout::{self, Item, Style},
     *,
 };
+use crate::theme::size;
 use new_win::{
     native::clock,
     taskbar::calendar::{Calendar, Date},
@@ -65,10 +66,10 @@ fn items(win: &Window, c: &Calendar) -> Vec<Item> {
             name.push_str(win.tr(", selected", ", вибрано"))
         }
         let bounds = [
-            20 + 46 * i32::from(i % 7),
+            21 + 46 * i32::from(i % 7),
             95 + 215 * i32::from(i / 7) / weeks,
-            44,
-            215 / weeks - 3,
+            46 - size::APART,
+            215 / weeks - size::APART,
         ];
         v.push(
             Item::label(
@@ -285,10 +286,10 @@ mod tests {
         assert!(view.key(&win, VK_TAB, false)?);
         assert_eq!(view.panel.focused(), DAY + 20);
         let cell = rect(unsafe { GetDlgItem(Some(hwnd), i32::from(DAY + 20)) }?);
-        assert_eq!(cell.left - r.left, p(296));
+        assert_eq!(cell.left - r.left, p(297));
         assert_eq!(cell.top - r.top, p(181));
-        assert_eq!(cell.bottom - r.top, p(221));
-        assert_eq!(cell.right - r.left, p(340));
+        assert_eq!(cell.bottom - r.top, p(220));
+        assert_eq!(cell.right - r.left, p(339));
         view.click(&win, DAY, false)?;
         assert_eq!(view.state.selected, day(11, 30));
         // The sixth week leaves the panel and its arrows where they are.

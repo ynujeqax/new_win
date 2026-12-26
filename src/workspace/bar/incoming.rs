@@ -371,7 +371,7 @@ impl Bar {
             for (n, task) in windows.iter().take(ROWS).enumerate() {
                 v.push(
                     Item::label(
-                        [8, y, WIDTH - 16, 34],
+                        [8, y, WIDTH - 16, 33],
                         Style::Listed("\u{ecaa}"),
                         &task.title,
                     )

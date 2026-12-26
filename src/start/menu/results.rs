@@ -85,7 +85,7 @@ impl Results {
                 self.left,
                 self.others + (slot as i32 - 1) * self.step,
                 width - 2,
-                32,
+                32.min(self.step - 2),
             )
         }
     }
