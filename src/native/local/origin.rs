@@ -84,7 +84,7 @@ pub fn digest(path: &Path, ends: bool, go: impl Fn() -> bool) -> io::Result<[u8;
     hash(first.chain(file), |_| go())
 }
 
-fn hash(mut from: impl Read, mut told: impl FnMut(u64) -> bool) -> io::Result<[u8; 32]> {
+pub(crate) fn hash(mut from: impl Read, mut told: impl FnMut(u64) -> bool) -> io::Result<[u8; 32]> {
     let mut part = vec![0; 1 << 20];
     let mut hash = [0; 32];
     let mut read = 0;

@@ -99,6 +99,7 @@ pub(super) struct Settings {
     pub(super) data: Tracking,
     /// The file could not be read. The next change replaces it.
     error: Option<String>,
+    pub(super) news: super::update::News,
     ticks: u64,
     /// Unix time of the last reading of the open page.
     read: u64,
@@ -113,6 +114,7 @@ impl Default for Settings {
             store: None,
             data: Tracking::default(),
             error: None,
+            news: Default::default(),
             ticks: 0,
             read: 0,
             expired: Instant::now(),
@@ -227,6 +229,7 @@ impl Manager {
                     Err(error) => s.error = Some(win.why(&error)),
                 }
                 s.store = Some(store);
+                new_win::native::release::forget();
             }
             Err(error) => s.error = Some(error.message()),
         }
@@ -571,7 +574,12 @@ impl Manager {
             win.tr("version", "версія"),
             env!("CARGO_PKG_VERSION")
         );
-        foot::say(win, failed.unwrap_or(&version));
+        let news = self.settings.news.words(win);
+        match (failed, &news) {
+            (Some(failed), _) => foot::say(win, failed),
+            (None, Some(news)) => foot::show(win, false, &[&version, news], None),
+            (None, None) => foot::say(win, &version),
+        }
         self.section_actions(win, Section::Settings);
     }
 
@@ -926,7 +934,7 @@ mod tests {
         assert!(win.value(ICON).starts_with("Show system tray icon: off"));
         m.event(&win, Event::Button(ICON))?;
         assert!(win.value(ICON).starts_with("Show system tray icon: on"));
-        assert!(!win.tab_stop(LINK) && !win.tab_stop(STORED));
+        assert!(win.tab_stop(LINK) && !win.tab_stop(STORED));
         m.open_section(&win, Section::History);
         assert!(win.placed(TOP).is_none() && !win.tab_stop(CLEAR));
         Ok(())

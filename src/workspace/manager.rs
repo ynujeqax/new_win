@@ -46,6 +46,7 @@ mod system;
 mod timeline;
 mod trail;
 mod tweaks;
+mod update;
 mod view;
 #[cfg(test)]
 mod walk;
@@ -273,6 +274,10 @@ enum Reply {
     History(io::Result<new_win::usage::History>),
     Used(new_win::usage::Tracker, io::Result<history::Used>),
     HistorySaved(history::Kept),
+    Release(io::Result<Option<new_win::native::release::Release>>),
+    /// How much of a hundred of the installer is here.
+    Loaded(u64),
+    Installer(io::Result<new_win::native::release::Installer>),
     /// The processes of one program of the history.
     Running(PathBuf, Result<Vec<Row>>),
     /// The process that a service runs in, by the name of the service.
@@ -847,6 +852,9 @@ impl Manager {
                 }
             }
             Reply::Look(generation, found) => self.show_look(win, generation, found),
+            Reply::Release(found) => self.release_found(win, found),
+            Reply::Loaded(part) => self.turn_news(win, update::News::Loading(part)),
+            Reply::Installer(came) => self.installer_came(win, came),
             Reply::Access(generation, user, found) => {
                 self.show_access(win, generation, user, found)
             }

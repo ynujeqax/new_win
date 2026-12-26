@@ -57,11 +57,14 @@ const TEST: bool = cfg!(any(test, feature = "test-profile"));
 const PROGRAM: &str = "new_win.exe";
 pub const REMOVER: &str = "uninstall.exe";
 const NOTICES: &str = "THIRD-PARTY.txt";
+/// The program before the last update, for the case that the new one fails.
+const BEFORE: &str = "new_win.before.exe";
 const LINK: &str = "new_win.lnk";
 
 /// The orders that the installer gives to itself as an administrator.
 const PLACE: &str = "--place";
 const REMOVE: &str = "--remove";
+const RETURN: &str = "--return";
 
 fn failure(code: WIN32_ERROR) -> io::Error {
     io::Error::from_raw_os_error(code.0 as i32)
@@ -287,6 +290,10 @@ pub fn place(folder: &Path, load: &Load) -> io::Result<()> {
             // Nobody has put a file there in between.
             check(folder)?;
         }
+        let program = folder.join(PROGRAM);
+        if program.exists() {
+            fs::copy(&program, folder.join(BEFORE))?;
+        }
         for (name, data) in load.files() {
             storage::replace(&folder.join(name), data)?;
         }
@@ -297,6 +304,15 @@ pub fn place(folder: &Path, load: &Load) -> io::Result<()> {
         let _ = clear(folder);
     }
     result
+}
+
+/// As an administrator: the program before the update is the program again. The
+/// folder comes from the list of programs and not from the one who asks.
+fn put_back() -> io::Result<()> {
+    let folder = installed().ok_or(io::ErrorKind::NotFound)?;
+    let size = fs::metadata(folder.join(BEFORE))?.len();
+    fs::rename(folder.join(BEFORE), folder.join(PROGRAM))?;
+    enter(&folder, size as usize)
 }
 
 fn enter(folder: &Path, size: usize) -> io::Result<()> {
@@ -341,7 +357,7 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
 /// Only the own files. Something else in the folder keeps the folder.
 fn clear(folder: &Path) -> io::Result<()> {
     // The program first: while it runs nothing is taken away.
-    for name in [PROGRAM, NOTICES] {
+    for name in [PROGRAM, NOTICES, BEFORE] {
         gone(fs::remove_file(folder.join(name)))?;
     }
     let remover = folder.join(REMOVER);
@@ -441,6 +457,10 @@ pub fn ask_remove(owner: HWND) -> io::Result<()> {
     raised(owner, REMOVE)
 }
 
+pub fn ask_back(owner: HWND) -> io::Result<()> {
+    raised(owner, RETURN)
+}
+
 /// Follows such an order. None when the arguments are not one.
 pub fn obey(args: &[std::ffi::OsString]) -> Option<WIN32_ERROR> {
     let done = match args {
@@ -449,6 +469,7 @@ pub fn obey(args: &[std::ffi::OsString]) -> Option<WIN32_ERROR> {
             .and_then(|load| load.ok_or_else(|| failure(ERROR_INVALID_DATA)))
             .and_then(|load| place(Path::new(folder), &load)),
         [order] if order == REMOVE => remove(),
+        [order] if order == RETURN => put_back(),
         _ => return None,
     };
     Some(done.map_or_else(|error| code(&error), |()| ERROR_SUCCESS))
@@ -551,6 +572,27 @@ pub fn start(program: &Path) -> io::Result<()> {
 
 pub fn start_in(folder: &Path) -> io::Result<()> {
     start(&folder.join(PROGRAM))
+}
+
+/// Whether the taskbar comes after its start and stays for a moment. One that
+/// fails does so with its first picture.
+pub fn stays(folder: &Path) -> io::Result<bool> {
+    let until = Instant::now() + PATIENCE;
+    let mut since = None;
+    while Instant::now() < until {
+        let bar = windows(Surface::Bar, &running(folder)?).first().copied();
+        let bar = bar.map(tasks::pid);
+        match since {
+            Some((pid, seen)) if bar == Some(pid) => {
+                if Instant::now() - seen > Duration::from_secs(3) {
+                    return Ok(true);
+                }
+            }
+            _ => since = bar.map(|pid| (pid, Instant::now())),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(false)
 }
 
 fn data(folder: &Path) -> io::Result<PathBuf> {
@@ -807,6 +849,11 @@ mod tests {
             fs::write(folder.join("letter.txt"), "text")?;
             place(&folder, &load(b"next")?.unwrap())?;
             assert_eq!(fs::read(folder.join(PROGRAM))?, b"next");
+            // It did not start, so the one before is the program again.
+            put_back()?;
+            assert_eq!(fs::read(folder.join(PROGRAM))?, program);
+            assert!(put_back().is_err() && folder.join(PROGRAM).exists());
+            place(&folder, &load(b"next")?.unwrap())?;
             // The file in use stays, and so does everything beside it.
             let held = fs::File::options()
                 .read(true)

@@ -79,6 +79,8 @@ enum News {
     Step(usize),
     Done(bool),
     Failed(io::Error),
+    /// The new version did not start. Whether the one before it is back.
+    Returned(bool),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -842,6 +844,20 @@ impl App<'_> {
         )
     }
 
+    fn returned(&self, back: bool) -> &'static str {
+        if back {
+            self.tr(
+                "The new version did not start.\nThe one before it is back.",
+                "Нова версія не запустилася.\nПопередня знову на місці.",
+            )
+        } else {
+            self.tr(
+                "The new version did not start, and the one before it\ndid not return. The taskbar of Windows is back.",
+                "Нова версія не запустилася, а попередня не повернулася.\nПанель Windows знову на місці.",
+            )
+        }
+    }
+
     fn begin(&self) {
         let (folder, wishes) = (self.folder.borrow().clone(), self.wishes.get());
         let (mode, all) = (self.mode, self.all.get());
@@ -855,13 +871,13 @@ impl App<'_> {
             };
             let step = |n| tell(News::Step(n));
             let work = || match mode {
-                Mode::Remove => remove(window, &folder, all, &step).map(|()| false),
+                Mode::Remove => remove(window, &folder, all, &step).map(|()| News::Done(false)),
                 _ => install(window, &folder, wishes, &step),
             };
             // A window that waits for a thread that is gone would never close.
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
             tell(match done {
-                Ok(Ok(running)) => News::Done(running),
+                Ok(Ok(news)) => news,
                 Ok(Err(error)) => News::Failed(error),
                 Err(_) => News::Failed(io::Error::other("new_win")),
             });
@@ -1209,8 +1225,7 @@ impl App<'_> {
     }
 }
 
-/// True when the taskbar runs again.
-fn install(owner: HWND, folder: &Path, wishes: Wishes, step: &impl Fn(usize)) -> io::Result<bool> {
+fn install(owner: HWND, folder: &Path, wishes: Wishes, step: &impl Fn(usize)) -> io::Result<News> {
     let bar = setup::close(folder)?;
     step(1);
     if let Err(error) = setup::ask_place(owner, folder) {
@@ -1220,8 +1235,14 @@ fn install(owner: HWND, folder: &Path, wishes: Wishes, step: &impl Fn(usize)) ->
     let settled = setup::settle(folder, wishes);
     if bar.is_some() {
         setup::start_in(folder)?;
+        if !setup::stays(folder)? {
+            let back = setup::close(folder)
+                .and_then(|_| setup::ask_back(owner))
+                .and_then(|()| setup::start_in(folder));
+            return Ok(News::Returned(back.is_ok()));
+        }
     }
-    settled.map(|()| bar.is_some())
+    settled.map(|()| News::Done(bar.is_some()))
 }
 
 fn remove(owner: HWND, folder: &Path, all: bool, step: &impl Fn(usize)) -> io::Result<()> {
@@ -1313,6 +1334,7 @@ unsafe extern "system" fn procedure(window: HWND, msg: u32, w: WPARAM, l: LPARAM
                         News::Step(n) => Page::Work(n),
                         News::Done(running) => Page::Done(running),
                         News::Failed(error) => Page::Failed(app.reason(&error)),
+                        News::Returned(back) => Page::Failed(app.returned(back).into()),
                     };
                     app.turn(page);
                 }

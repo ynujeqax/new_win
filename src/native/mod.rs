@@ -38,6 +38,7 @@ pub mod process_control;
 pub mod processes;
 pub mod protection;
 pub mod quick;
+pub mod release;
 pub mod run;
 mod scheduled;
 pub mod sensors;

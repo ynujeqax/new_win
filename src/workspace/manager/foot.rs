@@ -158,6 +158,10 @@ impl Manager {
         match self.sections.shown? {
             Details => self.chosen_process().map(|_| properties),
             Services => self.service_runs().then_some(properties),
+            Settings => Some((
+                "\u{e896}",
+                win.tr("Check for updates", "Перевірити оновлення"),
+            )),
             section => section
                 .related()
                 .map(|(mark, (en, uk), _)| (mark, win.tr(en, uk))),
@@ -168,6 +172,7 @@ impl Manager {
         match self.sections.shown {
             Some(Details) => self.open_properties(win),
             Some(Services) => self.open_host(win),
+            Some(Settings) => self.ask_release(win),
             Some(section) => match section.related() {
                 Some((.., Some(target))) => {
                     if section == History {

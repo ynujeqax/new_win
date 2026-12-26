@@ -1,6 +1,6 @@
 /// Libraries of Windows that only some pages and commands need. They load at the
 /// first call, not with every start of the bar, of Start and of a window.
-const LATE: [&str; 19] = [
+const LATE: [&str; 20] = [
     "cfgmgr32",
     "crypt32",
     "dxva2",
@@ -16,6 +16,7 @@ const LATE: [&str; 19] = [
     "userenv",
     "version",
     "wevtapi",
+    "winhttp",
     "wintrust",
     "wscapi",
     "wtsapi32",

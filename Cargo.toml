@@ -29,6 +29,7 @@ windows-numerics = "0.3"
 windows-collections = "0.3"
 windows = { version = "0.62.2", features = [
     "ApplicationModel_DataTransfer",
+    "Data_Json",
     "Data_Pdf",
     "Graphics_DirectX_Direct3D11",
     "Media_Control",
@@ -95,6 +96,7 @@ windows = { version = "0.62.2", features = [
     "Win32_NetworkManagement_NetManagement",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
     "Win32_System_Power",
     "Win32_System_Shutdown",
