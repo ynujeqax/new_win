@@ -136,6 +136,8 @@ pub mod shade {
     /// Below the pointer, and pressed.
     pub const HOVER: u32 = 0xffffff0c;
     pub const PRESSED: u32 = 0xffffff19;
+    /// The outline of a picture of a window or of a desktop below the pointer.
+    pub const HOVER_EDGE: u32 = 0xffffff60;
     /// The outlines of a window, menu or hint, and of a question.
     pub const WINDOW_EDGE: u32 = 0xffffff30;
     pub const DIALOG_EDGE: u32 = 0xffffff2b;

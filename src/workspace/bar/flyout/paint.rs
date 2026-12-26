@@ -179,7 +179,7 @@ fn desktop(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
     let (width, line) = if current || target {
         (2, t.accent)
     } else if state.hot || state.down {
-        (1, t.muted)
+        (1, t.edge(shade::HOVER_EDGE))
     } else {
         (1, if t.contrast { t.text } else { edge })
     };

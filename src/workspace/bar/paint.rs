@@ -6,7 +6,7 @@ use crate::{
         self,
         glass::{self, Material, Pane, over},
     },
-    theme::{Theme, accented_part, rgb, rgba},
+    theme::{Theme, accented_part, rgb, rgba, shade},
 };
 use new_win::{
     start::menu::pixels,
@@ -516,7 +516,7 @@ fn card(
             let (width, color) = match (b.active, hot) {
                 (true, _) => (2, t.accent),
                 (_, true) if t.contrast => (2, t.accent),
-                (_, true) => (1, t.muted),
+                (_, true) => (1, t.edge(shade::HOVER_EDGE)),
                 _ => (1, t.separator),
             };
             crate::ink::ring(dc, r, px(16), px(width), color);
