@@ -5,14 +5,22 @@ use super::{
 use crate::theme::size;
 use new_win::{
     native::clock,
-    taskbar::calendar::{Calendar, Date},
+    taskbar::calendar::{Calendar, Date, WEEKS},
 };
 
 const PREV: u16 = flyout::FIRST_ID;
 const NEXT: u16 = PREV + 1;
 const TODAY: u16 = PREV + 2;
 const DAY: u16 = PREV + 3;
-const FINAL_DAY: u16 = DAY + 41;
+const FINAL_DAY: u16 = DAY + WEEKS * 7 - 1;
+
+/// The first day, and from one day to the next. The place of a day is the same
+/// in every month, and so are the panel and its arrows under the pointer.
+const FIRST: [i32; 2] = [21, 95];
+const STEP: [i32; 2] = [46, 43];
+/// The line below the days.
+const LINE: i32 = FIRST[1] + STEP[1] * WEEKS as i32 + 11;
+const SIZE: (i32, i32) = (360, LINE + 65);
 
 fn items(win: &Window, c: &Calendar) -> Vec<Item> {
     let uk = win.uk();
@@ -45,15 +53,12 @@ fn items(win: &Window, c: &Calendar) -> Vec<Item> {
     }
     for i in 0..7 {
         v.push(Item::label(
-            [20 + 46 * i32::from(i), 67, 44, 18],
+            [20 + STEP[0] * i32::from(i), 67, 44, 18],
             Style::Weekday,
             clock::weekday(uk, (c.week_start() + i) % 7),
         ));
     }
-    // Six weeks share the place of five. A taller panel would grow upwards and
-    // take the arrows away from the pointer.
-    let weeks = i32::from(c.weeks());
-    for i in 0..c.weeks() * 7 {
+    for i in 0..WEEKS * 7 {
         let Some(date) = c.cell(i) else { continue };
         let current = date == c.today;
         let selected = date == c.selected;
@@ -66,10 +71,10 @@ fn items(win: &Window, c: &Calendar) -> Vec<Item> {
             name.push_str(win.tr(", selected", ", вибрано"))
         }
         let bounds = [
-            21 + 46 * i32::from(i % 7),
-            95 + 215 * i32::from(i / 7) / weeks,
-            46 - size::APART,
-            215 / weeks - size::APART,
+            FIRST[0] + STEP[0] * i32::from(i % 7),
+            FIRST[1] + STEP[1] * i32::from(i / 7),
+            STEP[0] - size::APART,
+            STEP[1] - size::APART,
         ];
         v.push(
             Item::label(
@@ -84,16 +89,20 @@ fn items(win: &Window, c: &Calendar) -> Vec<Item> {
             .button(DAY + i, name),
         );
     }
-    v.push(Item::label([20, 321, 320, 1], Style::Rule, ""));
+    v.push(Item::label([20, LINE, 320, 1], Style::Rule, ""));
     v.push(Item::label(
-        [20, 332, 240, 20],
+        [20, LINE + 11, 240, 20],
         Style::Text,
         clock::long_date(c.selected, uk),
     ));
-    v.push(Item::label([20, 353, 240, 18], Style::Muted, about(win, c)));
+    v.push(Item::label(
+        [20, LINE + 32, 240, 18],
+        Style::Muted,
+        about(win, c),
+    ));
     if c.selected != c.today {
         let today = win.tr("Today", "Сьогодні");
-        v.push(Item::label([269, 336, 72, 32], Style::Link, today).button(TODAY, today));
+        v.push(Item::label([269, LINE + 15, 72, 32], Style::Link, today).button(TODAY, today));
     }
     v
 }
@@ -136,7 +145,7 @@ impl View {
         } else {
             self.selected()
         };
-        self.panel.update(win, (360, 386), v, focus, keyboard)
+        self.panel.update(win, SIZE, v, focus, keyboard)
     }
     fn available(&self, id: u16) -> bool {
         match id {
@@ -244,7 +253,7 @@ mod tests {
         r
     }
     #[test]
-    fn hidden_native_calendar_tracks_focus_and_anchors_the_extra_week() -> Result<()> {
+    fn hidden_native_calendar_tracks_focus_and_keeps_its_places() -> Result<()> {
         let mut win = Window::isolated(Surface::Bar)?;
         let mut bar = Bar::build(&mut win, None, Writers::new())?;
         let p = |u| win.px(u);
@@ -277,7 +286,7 @@ mod tests {
         let hwnd = view.panel.hwnd;
         let r = rect(hwnd);
         assert_eq!(r.right - r.left, p(360));
-        assert_eq!(r.bottom - r.top, p(386));
+        assert_eq!(r.bottom - r.top, p(429));
         assert_eq!(r.right, p(2560) - p(12));
         assert_eq!(r.bottom, p(1392) - p(12));
         assert_eq!(view.panel.focused(), DAY + 20);
@@ -292,11 +301,26 @@ mod tests {
         assert_eq!(cell.right - r.left, p(339));
         view.click(&win, DAY, false)?;
         assert_eq!(view.state.selected, day(11, 30));
-        // The sixth week leaves the panel and its arrows where they are.
         assert_eq!(rect(hwnd), r);
-        let cell = |i| rect(unsafe { GetDlgItem(Some(hwnd), i32::from(DAY + i)) }.unwrap());
-        assert!((0..35).all(|i| cell(i).bottom <= cell(i + 7).top));
-        assert!(cell(41).bottom <= r.top + p(321));
+        // Months of six, four and five weeks have the same places.
+        let places = || {
+            let ids = (DAY..=FINAL_DAY).chain([PREV, NEXT]);
+            let place = |id| rect(unsafe { GetDlgItem(Some(hwnd), i32::from(id)) }.unwrap());
+            ids.map(place).collect::<Vec<_>>()
+        };
+        let before = places();
+        let state = std::mem::replace(&mut view.state, Calendar::new(day(12, 20), 0));
+        for (year, month) in [(2027, 1), (2027, 2), (2028, 11), (2026, 8)] {
+            // Today, another day beside it, and one of the next month.
+            view.state.choose(Date::new(year, month, 27));
+            view.render(&win, 0, true)?;
+            assert_eq!(
+                (rect(hwnd), places()),
+                (r, before.clone()),
+                "{year}-{month}"
+            );
+        }
+        view.state = state;
         view.key(&win, VK_NEXT, false)?;
         assert_eq!(view.state.selected, day(12, 30));
         view.key(&win, VK_HOME, false)?;

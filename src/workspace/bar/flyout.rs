@@ -185,6 +185,9 @@ pub struct Item {
     style: Style,
 }
 
+/// Behind today, and around the chosen day.
+const DISC: i32 = 32;
+
 /// Every panel that a test opens is measured.
 #[cfg(test)]
 fn check_grounds(items: &[Item], size: (i32, i32)) {
@@ -212,6 +215,14 @@ fn check_grounds(items: &[Item], size: (i32, i32)) {
             _ => continue,
         };
         let name = format!("{} «{}»", i.id, i.name);
+        if let Style::Day { .. } = i.style {
+            let [x, y, w, h] = area;
+            all.push(Ground {
+                name: format!("the disc of {name}"),
+                role: Role::Mark,
+                area: [x + (w - DISC) / 2, y + (h - DISC) / 2, DISC, DISC],
+            });
+        }
         all.push(Ground { name, role, area });
     }
     all.push(Ground {

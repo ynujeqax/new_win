@@ -84,6 +84,10 @@ impl Date {
     }
 }
 
+/// So many are always shown. A month needs four to six, the days of the next one
+/// fill the rest.
+pub const WEEKS: u16 = 6;
+
 pub struct Calendar {
     pub today: Date,
     pub selected: Date,
@@ -135,18 +139,10 @@ impl Calendar {
             ..self.selected
         })
     }
-    pub fn weeks(&self) -> u16 {
-        (days(self.selected.year, self.selected.month) + self.offset())
-            .div_ceil(7)
-            .max(5)
-    }
     pub fn slot(&self, date: Date) -> u16 {
         self.offset() + date.day - 1
     }
     pub fn cell(&self, index: u16) -> Option<Date> {
-        if index >= self.weeks() * 7 {
-            return None;
-        }
         Date {
             day: 1,
             ..self.selected
@@ -197,7 +193,6 @@ mod tests {
     fn december_2026_and_changed_first_weekday() {
         let day = d(2026, 12, 20);
         let mut view = Calendar::new(day, 0);
-        assert_eq!(view.weeks(), 5);
         assert_eq!(view.slot(day), 20);
         assert_eq!(view.cell(0), Some(d(2026, 11, 30)));
         assert_eq!(view.cell(34), Some(d(2027, 1, 3)));
@@ -212,11 +207,9 @@ mod tests {
         assert!(d(1601, 1, 1).by(-1).is_none());
         assert!(d(9999, 12, 31).by(1).is_none());
         let mut v = Calendar::new(d(2021, 2, 1), 0);
-        assert_eq!(v.weeks(), 5);
         v.update(d(2021, 2, 2));
         assert_eq!(v.selected, v.today);
         v.choose(Some(d(2026, 3, 31)));
-        assert_eq!(v.weeks(), 6);
         v.update(d(2026, 4, 1));
         assert_eq!(v.selected, d(2026, 3, 31));
         v.reset();
@@ -230,7 +223,7 @@ mod tests {
                 let last = d(year, month, days(year, month));
                 for start in 0..7 {
                     let model = Calendar::new(last, start);
-                    assert!((5..=6).contains(&model.weeks()));
+                    assert!(model.slot(last) < WEEKS * 7);
                     assert_eq!(model.cell(model.slot(last)), Some(last));
                     assert_eq!(model.cell(0).unwrap().weekday(), start);
                 }

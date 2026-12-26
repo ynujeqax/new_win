@@ -910,16 +910,16 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     let cx = (r.left + r.right) / 2;
                     let cy = (r.top + r.bottom) / 2;
                     let circle = RECT {
-                        left: cx - p(16),
-                        top: cy - p(16),
-                        right: cx + p(16),
-                        bottom: cy + p(16),
+                        left: cx - p(DISC / 2),
+                        top: cy - p(DISC / 2),
+                        right: cx + p(DISC / 2),
+                        bottom: cy + p(DISC / 2),
                     };
                     if current {
                         let fill = if t.contrast { t.selected } else { accent };
-                        block(dc, circle, p(32), fill);
+                        block(dc, circle, p(DISC), fill);
                     } else if chosen {
-                        crate::ink::ring(dc, circle, p(32), p(2), accent);
+                        crate::ink::ring(dc, circle, p(DISC), p(2), accent);
                     }
                     match (current, adjacent) {
                         (true, _) if t.contrast => (t.value, t.selected_text, DT_CENTER),

@@ -48,6 +48,8 @@ The first three have a switch in *Taskbar settings*. When the taskbar of new_win
 | What lights up under the mouse | Touched the chosen value beside it, or was much wider than the button | Keeps its distance everywhere and is as wide as the button |
 | Settings of Start, *Preview* | The buttons at the bottom jumped by a few pixels | They stay where they are |
 | Preview of a window above the taskbar | A thick frame in the accent color under the mouse | A thin grey line, the accent color is for the keyboard |
+| Calendar | In a month of six weeks the days were lower, and the ring of the chosen day went over its highlight | The days have the same places in every month |
+| An update by the installer | Gave up when another copy of the program ran on a hidden desktop of Windows, and left the taskbar closed | Such a copy is in nobody's way. If the installer has to give up, it names what is not finished and the taskbar returns |
 
 ### What happens to the things you copy
 

@@ -11,6 +11,8 @@ pub enum Role {
     Track,
     /// A panel or a menu, up to its edge.
     Page,
+    /// A disc or a ring that is drawn on a button.
+    Mark,
 }
 
 #[derive(Clone, Debug)]
@@ -49,7 +51,8 @@ fn crowded(a: &Ground, b: &Ground) -> bool {
         },
         (Role::Button(_), Role::Track) => x < 0 && y < 0 && inside(one, two) < size::WELL,
         (Role::Button(_), Role::Page) => inside(one, two) < size::APART,
-        (Role::Track | Role::Page, Role::Button(_)) => crowded(b, a),
+        (Role::Button(_), Role::Mark) => x < 0 && y < 0 && inside(two, one) < size::WELL,
+        (Role::Track | Role::Page | Role::Mark, Role::Button(_)) => crowded(b, a),
         _ => false,
     }
 }
@@ -98,6 +101,11 @@ fn a_ground_that_meets_another_is_found() {
     let page = |x| ground(Role::Page, [x, 0, 90, 90]);
     assert!(!near(first(), page(6)) && near(first(), page(7)));
     assert!(!near(first(), button([0, 0, 90, 90])) && near(first(), button([8, 0, 90, 90])));
+    // The ring of a chosen day, and the ground that was once lower than it.
+    let ring = |y, side| ground(Role::Mark, [15, y, side, side]);
+    assert!(!near(button([10, 10, 42, 39]), ring(13, 32)));
+    assert!(near(button([10, 10, 42, 31]), ring(10, 32)));
+    assert!(near(button([10, 10, 42, 36]), ring(12, 32)));
 }
 
 /// The four switches of the program stand on one layout.

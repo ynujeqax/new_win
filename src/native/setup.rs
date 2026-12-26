@@ -4,7 +4,10 @@
 //! for administrator rights, so nobody else may be able to replace its file.
 use super::{
     folders, processes, run,
-    shell::{self, folder as known},
+    shell::{
+        self, folder as known,
+        transfer::signal::{self, Detail, Signal},
+    },
     startup,
     tasks::{self, Surface},
     tray::stock,
@@ -16,7 +19,7 @@ use crate::{
 };
 use std::{
     collections::HashSet,
-    fs, io,
+    fmt, fs, io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Component, Path, PathBuf, Prefix},
     process::Command,
@@ -475,8 +478,10 @@ pub fn obey(args: &[std::ffi::OsString]) -> Option<WIN32_ERROR> {
     Some(done.map_or_else(|error| code(&error), |()| ERROR_SUCCESS))
 }
 
-/// The processes of new_win in this session, from any place. A test looks only
-/// at those from its own folder.
+/// The processes of new_win in this session that have to end before it can be
+/// renewed or removed. One from its folder holds the file that changes. One from
+/// another place only has to go when it has windows here: on another desktop of
+/// Windows it is in nobody's way, and nobody can ask it to close.
 fn running(folder: &Path) -> io::Result<Vec<u32>> {
     let session = |pid| {
         let mut session = 0;
@@ -484,18 +489,37 @@ fn running(folder: &Path) -> io::Result<Vec<u32>> {
         known.is_ok().then_some(session)
     };
     let own = session(std::process::id());
-    let names = processes::names()?.into_iter();
-    Ok(names
+    let whole = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    let folder = whole(folder);
+    let mut found: Vec<_> = processes::names()?
+        .into_iter()
         .filter(|(pid, name)| name.eq_ignore_ascii_case(PROGRAM) && session(*pid) == own)
         .map(|(pid, _)| pid)
-        .filter(|pid| !TEST || image(*pid).is_some_and(|image| image.starts_with(folder)))
-        .collect())
+        .collect();
+    let seen = PARTS.into_iter().flat_map(|part| windows(part, &found));
+    let seen: Vec<_> = seen.map(tasks::pid).collect();
+    found.retain(|pid| match image(*pid).as_deref().and_then(Path::parent) {
+        // A test never closes what the user runs.
+        Some(home) => same(&whole(home), &folder) || !TEST && seen.contains(pid),
+        // Windows does not tell, so it may be one from the folder.
+        None => true,
+    });
+    Ok(found)
 }
 
 fn image(pid: u32) -> Option<PathBuf> {
     processes::identity(pid)?.1
 }
 
+/// Those that may refuse come first.
+const PARTS: [Surface; 4] = [
+    Surface::Files,
+    Surface::Manager,
+    Surface::Start,
+    Surface::Bar,
+];
+
+/// Only the windows on the desktop of this process.
 fn windows(part: Surface, owners: &[u32]) -> Vec<HWND> {
     let mut found = Vec::new();
     let mut after = None;
@@ -510,8 +534,40 @@ fn windows(part: Surface, owners: &[u32]) -> Vec<HWND> {
     found
 }
 
+/// What has not closed in time.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Left {
+    /// Files finishes its transfers first. This is one of them.
+    Transfers(Signal, Option<Detail>),
+    /// A part of new_win, and whether it waits for an answer.
+    Window(Surface, bool),
+    /// A process without such a window here.
+    Process(u32),
+}
+
+impl Left {
+    fn window(part: Surface, window: HWND) -> Self {
+        match signal::read(window) {
+            Some(told) => Self::Transfers(told, signal::details(window).into_iter().next()),
+            None => Self::Window(part, !unsafe { IsWindowEnabled(window) }.as_bool()),
+        }
+    }
+
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl std::error::Error for Left {}
+
+impl fmt::Display for Left {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
 /// Files finishes what it copies before it goes.
-const PATIENCE: Duration = Duration::from_secs(15);
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 
 /// Closes new_win as its own buttons do, so that it gives back the taskbar of
 /// Windows and the folders before its file goes away. Answers with the program
@@ -520,11 +576,19 @@ pub fn close(folder: &Path) -> io::Result<Option<PathBuf>> {
     let bars = windows(Surface::Bar, &running(folder)?);
     let bar = bars.first().and_then(|&bar| image(tasks::pid(bar)));
     // The windows that may refuse come first, while the taskbar still runs.
-    leave_all(folder, &[Surface::Files, Surface::Manager], false)?;
-    leave_all(folder, &[Surface::Start, Surface::Bar], true)?;
+    leave_all(folder, &PARTS[..2], false)?;
     // Also what a taskbar that crashed has left. Without its file no folder
     // would open until the next sign-in.
-    folders::release()?;
+    let closed = leave_all(folder, &PARTS, true).and_then(|()| folders::release());
+    if let Err(error) = closed {
+        // Nothing comes of the rest, so a taskbar that has closed returns.
+        if let Some(program) = &bar
+            && windows(Surface::Bar, &running(folder)?).is_empty()
+        {
+            let _ = start(program);
+        }
+        return Err(error);
+    }
     if bar.is_some() && !TEST {
         stock::bring_back(&shell::data_dir()?);
     }
@@ -537,14 +601,17 @@ fn leave_all(folder: &Path, parts: &[Surface], all: bool) -> io::Result<()> {
     let mut asked = HashSet::new();
     loop {
         let owners = running(folder)?;
-        let left: Vec<_> = parts.iter().flat_map(|&p| windows(p, &owners)).collect();
-        if left.is_empty() && !(all && !owners.is_empty()) {
-            return Ok(());
-        }
+        let of = |&part: &Surface| windows(part, &owners).into_iter().map(move |w| (part, w));
+        let left: Vec<_> = parts.iter().flat_map(of).collect();
+        let first = match (left.first(), owners.first()) {
+            (Some(&(part, window)), _) => Left::window(part, window),
+            (None, Some(&pid)) if all => Left::Process(pid),
+            _ => return Ok(()),
+        };
         if Instant::now() > until {
-            return Err(failure(ERROR_BUSY));
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, first));
         }
-        for window in left {
+        for (_, window) in left {
             // One that asks something already is off until it has its answer.
             if unsafe { IsWindowEnabled(window) }.as_bool() && asked.insert(window.0 as usize) {
                 let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -722,7 +789,11 @@ pub fn unsettle(folder: &Path, all: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::{
+        os::windows::{fs::OpenOptionsExt, process::CommandExt},
+        process::Stdio,
+    };
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
     fn packed(remover: &[u8], program: &[u8], notices: &[u8]) -> Vec<u8> {
         let mut all = [remover, program, notices].concat();
@@ -873,6 +944,37 @@ mod tests {
                 .collect();
             assert_eq!(left, ["letter.txt", "test-profile"]);
             unsettle_files(&folder)
+        })
+    }
+
+    #[test]
+    fn only_what_holds_the_folder_is_waited_for_and_named() -> io::Result<()> {
+        within("running", |root| {
+            // It waits for its input and has no window that could be asked.
+            let waits = known(&FOLDERID_System)?.join("sort.exe");
+            let run = |name: &str| {
+                let folder = root.join(name);
+                fs::create_dir(&folder)?;
+                fs::copy(&waits, folder.join(PROGRAM))?;
+                let mut command = Command::new(folder.join(PROGRAM));
+                command
+                    .creation_flags(CREATE_NO_WINDOW.0)
+                    .stdin(Stdio::piped());
+                Ok::<_, io::Error>((folder, command.spawn()?))
+            };
+            let ((folder, mut own), (_, mut other)) = (run("Own")?, run("own copy")?);
+            let left = || leave_all(&root.join("OWN"), &PARTS, true);
+            assert_eq!(running(&folder)?, [own.id()]);
+            let error = left().unwrap_err();
+            assert_eq!(Left::of(&error), Some(&Left::Process(own.id())));
+            assert_eq!(code(&error), ERROR_BUSY);
+            drop(own.stdin.take());
+            own.wait()?;
+            // The copy from another place still runs and is in nobody's way.
+            left()?;
+            assert!(other.try_wait()?.is_none());
+            drop(other.stdin.take());
+            other.wait().map(|_| ())
         })
     }
 

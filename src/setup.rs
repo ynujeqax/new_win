@@ -14,7 +14,9 @@ mod theme;
 use new_win::{
     native::{
         dialog,
-        setup::{self, Load, Wishes},
+        setup::{self, Left, Load, Wishes},
+        shell::transfer::Task,
+        tasks::Surface,
     },
     start::menu::pixels,
 };
@@ -810,14 +812,17 @@ impl App<'_> {
 
     /// Why it did not work and what to do about it.
     fn reason(&self, error: &io::Error) -> String {
+        if let Some(left) = Left::of(error) {
+            return self.left(left);
+        }
         let known = match setup::code(error) {
             ERROR_CANCELLED => self.tr(
                 "Windows did not get your permission.\nNothing has changed.",
                 "Windows не отримала вашого дозволу.\nНічого не змінено.",
             ),
             ERROR_BUSY => self.tr(
-                "new_win is still running. Files may be copying something.\nClose its windows and try again.",
-                "new_win ще працює. Можливо, Files завершує копіювання.\nЗакрийте його вікна та спробуйте ще раз.",
+                "Windows says that a file of new_win is busy.\nTry again in a moment.",
+                "Windows каже, що файл new_win зайнятий.\nСпробуйте ще раз за мить.",
             ),
             ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_USER_MAPPED_FILE => self.tr(
                 "Windows did not let the files of new_win change.\nPerhaps another user runs it, or an antivirus holds it.",
@@ -842,6 +847,94 @@ impl App<'_> {
             self.tr("Windows says:", "Відповідь Windows:"),
             text.trim()
         )
+    }
+
+    /// What exactly is still there.
+    fn left(&self, left: &Left) -> String {
+        let uk = self.wishes.get().ukrainian;
+        let name = |part: &Surface| match part {
+            Surface::Files => "Files",
+            Surface::Manager => self.tr("Task Manager of new_win", "Диспетчер завдань new_win"),
+            Surface::Start => self.tr("Start of new_win", "Пуск new_win"),
+            Surface::Bar => self.tr("The taskbar of new_win", "Панель new_win"),
+        };
+        let (what, advice) = match left {
+            Left::Transfers(told, one) => {
+                let task = match one.as_ref().map(|one| (one.task, one.moving)) {
+                    Some((Task::Extract, _)) => self.tr("extracting", "розпакування"),
+                    Some((Task::Pack, _)) => self.tr("archiving", "архівація"),
+                    Some((Task::Check, _)) => self.tr("comparing", "порівняння"),
+                    Some((_, true)) => self.tr("moving", "переміщення"),
+                    _ => self.tr("copying", "копіювання"),
+                };
+                let to = match one {
+                    Some(one) if uk => format!(" до «{}»", one.to),
+                    Some(one) => format!(" to “{}”", one.to),
+                    None => String::new(),
+                };
+                let more = match told.active {
+                    0 | 1 => String::new(),
+                    n if uk => format!(" і ще {}", n - 1),
+                    n => format!(" and {} more", n - 1),
+                };
+                let state = match told {
+                    told if told.asking => self.tr("waits for your choice", "чекає на ваш вибір"),
+                    told if told.paused => self.tr("is paused", "на паузі"),
+                    _ => self.tr("is still working", "ще працює"),
+                };
+                let advice = match told {
+                    told if told.asking || told.paused => self.tr(
+                        "Finish or cancel it in Files, then try again.",
+                        "Завершіть або скасуйте це у Files і спробуйте ще раз.",
+                    ),
+                    _ => self.tr(
+                        "Try again when it is done, or cancel it in Files.",
+                        "Спробуйте ще раз, коли завершиться, або скасуйте це у Files.",
+                    ),
+                };
+                let share = told.share / 100;
+                (
+                    format!("Files {state}: {task}{to}{more}, {share}%."),
+                    advice,
+                )
+            }
+            Left::Window(part, true) => (
+                format!(
+                    "{} {}.",
+                    name(part),
+                    self.tr("waits for an answer", "чекає на відповідь")
+                ),
+                self.tr(
+                    "Answer the question in its window and try again.",
+                    "Дайте відповідь у його вікні та спробуйте ще раз.",
+                ),
+            ),
+            Left::Window(part, false) => (
+                format!(
+                    "{} {}.",
+                    name(part),
+                    self.tr("did not close", "не закривається")
+                ),
+                self.tr(
+                    "Close it yourself and try again.",
+                    "Закрийте самостійно та спробуйте ще раз.",
+                ),
+            ),
+            Left::Process(pid) => (
+                format!(
+                    "{} {pid}.",
+                    self.tr(
+                        "new_win.exe still runs, its PID is",
+                        "new_win.exe ще працює, його PID",
+                    )
+                ),
+                self.tr(
+                    "End this process in Task Manager and try again.",
+                    "Завершіть цей процес у Диспетчері завдань і спробуйте ще раз.",
+                ),
+            ),
+        };
+        format!("{what}\n{advice}")
     }
 
     fn returned(&self, back: bool) -> &'static str {
