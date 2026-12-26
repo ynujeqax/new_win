@@ -151,7 +151,7 @@ fn live_search_file_paging_and_refresh_never_open_a_substitute() -> Result<()> {
         created: Vec::new(),
     };
     for i in 0..9 {
-        let file = root.join(format!("orbit-file-{i}.xyz"));
+        let file = root.join(format!("orbit-file-{i}.nwx"));
         fs::File::create_new(&file)?;
         files.created.push(file);
     }
@@ -210,11 +210,11 @@ fn live_search_file_paging_and_refresh_never_open_a_substitute() -> Result<()> {
 #[test]
 fn cancelled_jobs_never_repopulate_results_or_retarget_actions() -> Result<()> {
     let (mut ui, root) = setup("stop")?;
-    let file = root.join("alpha.xyz");
+    let file = root.join("alpha.nwx");
     fs::write(&file, []).unwrap();
-    change(&mut ui, "alpha.xyz")?;
+    change(&mut ui, "alpha.nwx")?;
     change(&mut ui, "")?;
-    change(&mut ui, "alpha.xyz")?;
+    change(&mut ui, "alpha.nwx")?;
     scan(&mut ui);
     assert!(ui.menu.selected().is_none());
     assert!(matches!(ui.menu.names(), Names::Waiting));
@@ -411,10 +411,10 @@ fn same_name_distinguishes_parents_and_changed_items_need_a_new_choice() -> Resu
 #[test]
 fn implicit_file_action_never_selects_a_replacement_after_confirmation() -> Result<()> {
     let (mut ui, root) = setup("implicit")?;
-    let file = root.join("implicit.xyz");
-    let previous = root.join("old.xyz");
+    let file = root.join("implicit.nwx");
+    let previous = root.join("old.nwx");
     fs::write(&file, []).unwrap();
-    change(&mut ui, "implicit.xyz")?;
+    change(&mut ui, "implicit.nwx")?;
     scan(&mut ui);
     ui.redraw()?;
     ui.act(PATH_ALT);
