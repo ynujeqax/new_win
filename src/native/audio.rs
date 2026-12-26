@@ -4,7 +4,11 @@ use super::{processes, shell::take_string};
 use crate::taskbar::audio::*;
 use std::{
     cell::RefCell,
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::AcqRel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
     time::{Duration, Instant},
 };
 use windows::{
@@ -19,8 +23,8 @@ use windows::{
         },
     },
     core::{
-        GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, Result,
-        implement,
+        BOOL, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, Ref,
+        Result, implement,
     },
 };
 
@@ -49,7 +53,13 @@ mod raw {
     }
 }
 
-struct Runtime(std::marker::PhantomData<*mut ()>);
+pub(super) struct Runtime(std::marker::PhantomData<*mut ()>);
+impl Runtime {
+    pub(super) fn enter() -> Result<Self> {
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+        Ok(Self(std::marker::PhantomData))
+    }
+}
 impl Drop for Runtime {
     fn drop(&mut self) {
         unsafe { RoUninitialize() }
@@ -242,14 +252,24 @@ fn session_name(session: &IAudioSessionControl2, uk: bool) -> String {
     if uk { "Програма" } else { "App" }.into()
 }
 
+/// The alarm of Windows, once.
+pub fn ring() {
+    use windows::core::w;
+    let how = SND_ALIAS | SND_ASYNC;
+    let _ = unsafe { PlaySoundW(w!("Notification.Looping.Alarm"), None, how) };
+}
+
 /// `None` for a session whose program is gone. One that is paused stays.
 fn silent(state: AudioSessionState) -> Option<bool> {
     (state != AudioSessionStateExpired).then_some(state != AudioSessionStateActive)
 }
 
 fn sessions(device: &IMMDevice) -> Option<Vec<(String, IAudioSessionControl2, bool)>> {
+    managed(&unsafe { device.Activate(CLSCTX_ALL, None) }.ok()?)
+}
+
+fn managed(manager: &IAudioSessionManager2) -> Option<Vec<(String, IAudioSessionControl2, bool)>> {
     unsafe {
-        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None).ok()?;
         let list = manager.GetSessionEnumerator().ok()?;
         let count = list.GetCount().ok()?.clamp(0, 2048);
         let mut rows = Vec::new();
@@ -293,11 +313,18 @@ fn mixer(id: &str, device: &IMMDevice, uk: bool) -> Option<Vec<Control>> {
 }
 
 /// Windows calls this on its own threads, which must not wait.
-#[implement(IAudioEndpointVolumeCallback, IMMNotificationClient)]
+#[implement(
+    IAudioEndpointVolumeCallback,
+    IMMNotificationClient,
+    IAudioSessionNotification,
+    IAudioSessionEvents
+)]
 struct Bell {
     ring: Sender<()>,
     /// Whether the names and the list of the devices matter too.
     names: bool,
+    /// The devices or their sessions are not what they were.
+    moved: Arc<AtomicBool>,
 }
 
 impl Bell {
@@ -306,6 +333,40 @@ impl Bell {
             let _ = self.ring.send(());
         }
         Ok(())
+    }
+    fn ring_moved(&self) -> Result<()> {
+        self.moved.store(true, std::sync::atomic::Ordering::Release);
+        self.ring(true)
+    }
+}
+
+impl IAudioSessionNotification_Impl for Bell_Impl {
+    fn OnSessionCreated(&self, _: Ref<IAudioSessionControl>) -> Result<()> {
+        self.ring_moved()
+    }
+}
+
+impl IAudioSessionEvents_Impl for Bell_Impl {
+    fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnIconPathChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnSimpleVolumeChanged(&self, _: f32, _: BOOL, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnChannelVolumeChanged(&self, _: u32, _: *const f32, _: u32, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnGroupingParamChanged(&self, _: *const GUID, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnStateChanged(&self, _: AudioSessionState) -> Result<()> {
+        self.ring_moved()
+    }
+    fn OnSessionDisconnected(&self, _: AudioSessionDisconnectReason) -> Result<()> {
+        self.ring_moved()
     }
 }
 
@@ -317,7 +378,7 @@ impl IAudioEndpointVolumeCallback_Impl for Bell_Impl {
 
 impl IMMNotificationClient_Impl for Bell_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        self.ring(true)
+        self.ring_moved()
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
         self.ring(self.names)
@@ -330,6 +391,59 @@ impl IMMNotificationClient_Impl for Bell_Impl {
     }
     fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
         self.ring(self.names)
+    }
+}
+
+/// The microphones with their sessions. A program that listens has a session
+/// that is active. Nothing here listens itself.
+struct Ears {
+    created: IAudioSessionNotification,
+    states: IAudioSessionEvents,
+    managers: Vec<IAudioSessionManager2>,
+    sessions: Vec<IAudioSessionControl2>,
+}
+
+impl Ears {
+    /// With the names of the programs that listen now. Windows tells `bell`
+    /// about every change after that.
+    fn open(audio: &Audio, bell: impl Fn() -> Bell) -> (Self, Vec<String>) {
+        let mut ears = Self {
+            created: bell().into(),
+            states: bell().into(),
+            managers: Vec::new(),
+            sessions: Vec::new(),
+        };
+        let mut names = Vec::new();
+        for device in audio.active(Flow::Input).unwrap_or_default() {
+            unsafe {
+                let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                    continue;
+                };
+                let _ = manager.RegisterSessionNotification(&ears.created);
+                for (_, session, _) in managed(&manager).unwrap_or_default() {
+                    let _ = session.RegisterAudioSessionNotification(&ears.states);
+                    if session.GetState() == Ok(AudioSessionStateActive) {
+                        names.push(session_name(&session, false));
+                    }
+                    ears.sessions.push(session);
+                }
+                ears.managers.push(manager);
+            }
+        }
+        names.sort();
+        names.dedup();
+        (ears, names)
+    }
+}
+
+impl Drop for Ears {
+    fn drop(&mut self) {
+        for session in &self.sessions {
+            let _ = unsafe { session.UnregisterAudioSessionNotification(&self.states) };
+        }
+        for manager in &self.managers {
+            let _ = unsafe { manager.UnregisterSessionNotification(&self.created) };
+        }
     }
 }
 
@@ -353,10 +467,7 @@ fn listen(
 
 impl Audio {
     pub fn connect() -> Result<Self> {
-        unsafe {
-            RoInitialize(RO_INIT_MULTITHREADED)?;
-        }
-        let runtime = Runtime(std::marker::PhantomData);
+        let runtime = Runtime::enter()?;
         let enumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
         Ok(Self {
             enumerator,
@@ -369,7 +480,12 @@ impl Audio {
     /// Windows tells of a change, which costs far less.
     pub fn watching(mut self) -> Self {
         let (ring, bell) = channel();
-        let client: IMMNotificationClient = Bell { ring, names: true }.into();
+        let client: IMMNotificationClient = Bell {
+            ring,
+            names: true,
+            moved: Default::default(),
+        }
+        .into();
         let watched = unsafe {
             self.enumerator
                 .RegisterEndpointNotificationCallback(&client)
@@ -391,23 +507,20 @@ impl Audio {
         let id = text(unsafe { device.GetId() })?;
         Some((id, device))
     }
-    fn devices(&self, flow: Flow) -> Option<Vec<Device>> {
+    fn active(&self, flow: Flow) -> Option<Vec<IMMDevice>> {
         unsafe {
             let list = self
                 .enumerator
                 .EnumAudioEndpoints(endpoint(flow), DEVICE_STATE_ACTIVE)
                 .ok()?;
             let count = list.GetCount().ok()?.min(1024);
-            Some(
-                (0..count)
-                    .filter_map(|i| {
-                        let endpoint = list.Item(i).ok()?;
-                        let id = text(endpoint.GetId())?;
-                        Some(describe(id, &endpoint))
-                    })
-                    .collect(),
-            )
+            Some((0..count).filter_map(|i| list.Item(i).ok()).collect())
         }
+    }
+    fn devices(&self, flow: Flow) -> Option<Vec<Device>> {
+        let all = self.active(flow)?.into_iter();
+        let named = |device: IMMDevice| Some(describe(text(unsafe { device.GetId() })?, &device));
+        Some(all.filter_map(named).collect())
     }
     /// The devices with the level of now.
     fn route(&self, flow: Flow) -> (Route, Option<IMMDevice>) {
@@ -503,13 +616,20 @@ impl Audio {
     }
 
     /// Reports the volume of the output now and after each change, until
-    /// `report` refuses. `None` means that the computer has no output.
-    pub fn follow(report: impl Fn(Option<Level>) -> bool) {
+    /// `report` refuses. `None` means that the computer has no output. Tells
+    /// also which programs listen to a microphone, once this changes.
+    pub fn follow(report: impl Fn(Option<Level>) -> bool, listening: impl Fn(Vec<String>)) {
         let Ok(audio) = Self::connect() else { return };
         let (ring, bell) = channel();
-        let new = |ring| Bell { ring, names: false };
-        let devices: IMMNotificationClient = new(ring.clone()).into();
-        let volume: IAudioEndpointVolumeCallback = new(ring).into();
+        let moved = Arc::new(AtomicBool::new(true));
+        let new = || Bell {
+            ring: ring.clone(),
+            names: false,
+            moved: moved.clone(),
+        };
+        let devices: IMMNotificationClient = new().into();
+        let volume: IAudioEndpointVolumeCallback = new().into();
+        let (mut ears, mut listeners) = (None, Vec::new());
         let registered = unsafe {
             audio
                 .enumerator
@@ -540,6 +660,15 @@ impl Audio {
                     break;
                 }
             }
+            if moved.swap(false, AcqRel) {
+                let (next, names) = Ears::open(&audio, new);
+                // The earlier ones hear until the new ones do.
+                ears.replace(next);
+                if names != listeners {
+                    listeners.clone_from(&names);
+                    listening(names);
+                }
+            }
             told = match bell.recv_timeout(pause) {
                 Ok(()) => {
                     while bell.try_recv().is_ok() {}
@@ -549,6 +678,7 @@ impl Audio {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
         }
+        drop(ears);
         listen(heard, &volume, false);
         if registered.is_ok() {
             let _ = unsafe {
@@ -644,16 +774,34 @@ mod tests {
     #[test]
     fn the_volume_is_told_at_once_and_after_a_word_of_windows() {
         let (ring, bell) = channel();
-        let volume: IAudioEndpointVolumeCallback = Bell { ring, names: false }.into();
+        let moved = Arc::new(AtomicBool::new(false));
+        let new = || Bell {
+            ring: ring.clone(),
+            names: false,
+            moved: moved.clone(),
+        };
+        let volume: IAudioEndpointVolumeCallback = new().into();
         unsafe { volume.OnNotify(std::ptr::null_mut()) }.unwrap();
         assert_eq!(bell.try_recv(), Ok(()));
+        assert!(!moved.swap(false, AcqRel));
+        let session: IAudioSessionEvents = new().into();
+        unsafe { session.OnStateChanged(AudioSessionStateActive) }.unwrap();
+        assert_eq!(bell.try_recv(), Ok(()));
+        assert!(moved.swap(false, AcqRel));
         let told = std::cell::Cell::new(0);
-        Audio::follow(|level| {
+        let report = |level: Option<Level>| {
             told.set(told.get() + 1);
             assert!(level.is_none_or(|l| l.percent <= 100));
             false
-        });
+        };
+        Audio::follow(report, |_| ());
         assert!(told.get() <= 1);
+        // The messages of the real microphones start and end without a word.
+        if let Ok(audio) = Audio::connect() {
+            let (ears, _) = Ears::open(&audio, new);
+            let inputs = audio.devices(Flow::Input).unwrap_or_default().len();
+            assert!(ears.managers.len() <= inputs);
+        }
     }
     #[test]
     fn known_devices_are_read_anew_after_a_word_of_windows() {

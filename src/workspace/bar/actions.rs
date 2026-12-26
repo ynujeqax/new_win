@@ -213,6 +213,24 @@ impl Bar {
                 }
             }
             AUDIO => self.sound_panel(win, false),
+            MICROPHONE => {
+                self.sound_panel(win, false);
+                if let Some(Overlay::Sound(view)) = &mut self.overlay {
+                    view.click(win, sound::MICROPHONE, false)?;
+                }
+            }
+            CAMERA => self.start_job(win, || {
+                shell::open_uri("ms-settings:privacy-webcam").is_ok()
+            }),
+            TIMER if self.status.timer.as_ref().is_some_and(|t| !t.rang) => {
+                let mut menu = Menu::default();
+                menu.action(TIMER, win.tr("Stop timer", "Зупинити таймер"))
+                    .mark("\u{e711}");
+                if menu.show(win, id)? == TIMER {
+                    self.end_timer(win)
+                }
+            }
+            TIMER => self.end_timer(win),
             NETWORK => {
                 if self.quick_panel(win, 0, false).is_err() {
                     self.command_error(win)

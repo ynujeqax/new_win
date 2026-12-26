@@ -24,6 +24,8 @@ pub enum Card {
     Title,
     Symbol(&'static str),
     Picture,
+    /// What the program plays.
+    Words,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -504,6 +506,9 @@ fn card(
             }
             crate::ink::text(dc, r, mark, t.symbol, ink, align | DT_CENTER);
         }
+        Card::Words => {
+            crate::ink::text(dc, r, &b.label, t.small, t.muted, align | DT_LEFT);
+        }
         Card::Picture => {
             crate::ink::text(dc, r, &b.label, t.small, t.muted, align | DT_CENTER);
             let (width, color) = if hot || b.active {
@@ -773,9 +778,11 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
                 );
                 text(0, cy, w, px(17), &item.detail, theme.hint, quiet, DT_CENTER);
             }
-            Role::Cpu | Role::Gpu => {
+            Role::Cpu | Role::Gpu | Role::Timer => {
                 let (glyph, side, color) = match item.role {
                     Role::Cpu => ("\u{eea1}", 15, 0xbdb0ffff),
+                    Role::Timer if item.alert => ("\u{e916}", 16, 0xffca89ff),
+                    Role::Timer => ("\u{e916}", 16, 0xdfdfdfff),
                     _ => ("\u{e950}", 16, 0x6be1bdff),
                 };
                 mark(px(side), glyph, px(LOAD + 8), tone(color));
@@ -803,6 +810,7 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
             Role::Desktops => mark(px(16), "\u{e8a9}", cx, plain),
             Role::More => text(0, 0, w, h, &b.label, theme.bold, plain, DT_CENTER),
             Role::Tray => mark(px(14), &b.label, cx, plain),
+            Role::Microphone | Role::Camera => mark(px(17), &b.label, cx, tone(0xffca89ff)),
             _ => mark(px(17), &b.label, cx, plain),
         }
         if item.alert && item.role == Role::Network {
@@ -847,6 +855,9 @@ mod tests {
             time: 34,
             date: 52,
             load: 24,
+            timer: 40,
+            microphone: true,
+            camera: true,
             bell: true,
         };
         for (cpu, gpu, desktops, width) in [

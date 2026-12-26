@@ -1,4 +1,7 @@
-//! Clipboard access is synchronous, bounded, and only on an explicit user action.
+//! Clipboard access is synchronous, bounded, and only on an explicit user
+//! action. The list for Win + V is the one part that hears every change.
+pub mod list;
+
 use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
@@ -22,7 +25,7 @@ use windows::{
             SHParseDisplayName,
         },
     },
-    core::{Error, HSTRING, Result, w},
+    core::{Error, HSTRING, PCWSTR, Result, w},
 };
 
 const MOVE: u32 = 2;

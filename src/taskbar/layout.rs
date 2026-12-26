@@ -14,12 +14,28 @@ pub const INSET: i32 = GAP / 2;
 const ARROW: i32 = GAP - INSET;
 /// The buttons beside the clock. The arrow is narrower than its square, so
 /// that 18 is visible between all of them.
-const SIGNS: [(Role, i32); 4] = [
-    (Role::Tray, 24),
-    (Role::Language, 36),
-    (Role::Network, 30),
-    (Role::Audio, 30),
-];
+/// shortcut: the narrow bar, which has one button for them, shows neither a
+/// timer nor a microphone or camera in use. Give them a place there when
+/// somebody has such a display.
+fn signs(words: Words) -> impl Iterator<Item = (Role, i32)> {
+    let shown = |on| if on { 30 } else { 0 };
+    let timer = if words.timer > 0 {
+        3 * LOAD + 16 + words.timer
+    } else {
+        0
+    };
+    [
+        (Role::Tray, 24),
+        (Role::Timer, timer),
+        (Role::Microphone, shown(words.microphone)),
+        (Role::Camera, shown(words.camera)),
+        (Role::Language, 36),
+        (Role::Network, 30),
+        (Role::Audio, 30),
+    ]
+    .into_iter()
+    .filter(|&(_, width)| width > 0)
+}
 /// The bell, and what is free after it: 15 is visible up to the line.
 const BELL: (i32, i32) = (24, 2);
 /// The one button of a narrow bar for the network and the sound.
@@ -43,6 +59,11 @@ pub enum Role {
     /// An icon of a program that the user put on the bar.
     Icon(usize),
     Tray,
+    /// Only while a timer counts down or has not been answered.
+    Timer,
+    /// Only while a program listens, or sees.
+    Microphone,
+    Camera,
     Language,
     Network,
     Audio,
@@ -77,6 +98,10 @@ pub struct Words {
     pub date: i32,
     /// A load of two digits.
     pub load: i32,
+    /// What is left of a timer, 0 without one.
+    pub timer: i32,
+    pub microphone: bool,
+    pub camera: bool,
     pub bell: bool,
 }
 
@@ -120,14 +145,14 @@ impl Layout {
             Density::Full => words.time.max(words.date) + 20,
             _ => words.time + 20,
         };
-        let signs: i32 = SIGNS.iter().map(|(_, width)| width + GAP).sum();
+        let all_signs: i32 = signs(words).map(|(_, width)| width + GAP).sum();
         let right = |d| {
             w - edge
                 - END
                 - clock(d)
                 - match d {
                     Density::Combined => 12 + STATUS + GAP,
-                    _ => 12 + signs - GAP + RULE + bell,
+                    _ => 12 + all_signs - GAP + RULE + bell,
                 }
         };
         let load = 3 * LOAD + 16 + words.load;
@@ -273,7 +298,7 @@ impl Layout {
             result.add(Role::Clock, x + STATUS + GAP, clock);
         } else {
             let mut x = x;
-            for (role, width) in SIGNS {
+            for (role, width) in signs(words) {
                 result.add(role, x, width);
                 x += width + GAP;
             }
@@ -312,6 +337,9 @@ mod tests {
         time: 34,
         date: 52,
         load: 24,
+        timer: 0,
+        microphone: false,
+        camera: false,
         bell: true,
     };
 
@@ -350,6 +378,24 @@ mod tests {
         for role in [Icon(0), Tray, Language, Network, Audio, Clock] {
             let left = |layout: &Layout| layout.find(role).unwrap().left;
             assert_eq!(left(&quiet), left(&layout) + 30);
+        }
+        // Something in use stands beside the arrow and moves nothing after it.
+        let busy = Words {
+            timer: 24,
+            microphone: true,
+            camera: true,
+            ..WORDS
+        };
+        let busy = Layout::fit(2560, true, opt, &[1; 10], 2, false, busy);
+        for (role, left, width) in [
+            (Tray, 2154, 24),
+            (Timer, 2182, 64),
+            (Microphone, 2250, 30),
+            (Camera, 2284, 30),
+            (Language, 2318, 36),
+            (App(0), 1087, 44),
+        ] {
+            assert_eq!(busy.find(role), Some(Slot { role, left, width }));
         }
         // Longer words take their room from the left.
         let long = Words { date: 60, ..WORDS };

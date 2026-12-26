@@ -1,10 +1,30 @@
-//! Commands that need the file of a program: a start with administrator rights
-//! and its folder.
+//! Commands that need the file of a program: a start with administrator rights,
+//! its folder and its removal.
 use super::*;
+use new_win::native::{installed, run};
 use shell::Source;
 
 pub(super) const ELEVATED: u16 = 9;
 pub(super) const LOCATION: u16 = 10;
+pub(super) const REMOVAL: u16 = 11;
+
+/// How a program goes away.
+pub(super) enum Removal {
+    /// Its installer left a program for that.
+    Own(installed::Removal),
+    /// The page of an app from a package in the settings of Windows.
+    Page(String),
+}
+
+/// None for a part of Windows and for what no installer has put here.
+pub(super) fn removal(app: &App, source: Option<&Source>) -> Option<Removal> {
+    if let Some((family, _)) = app.id.split_once('!') {
+        // Microsoft signs the parts of Windows with this one.
+        let system = family.ends_with("_cw5n1h2txyewy");
+        return (!system).then(|| Removal::Page(family.to_owned()));
+    }
+    installed::removal(&source?.file).map(Removal::Own)
+}
 
 impl Ui {
     /// Items for the menu of a program, only those that can work for it.
@@ -99,6 +119,57 @@ impl Ui {
             let mark = if elevated { "\u{e83d}" } else { "\u{e838}" };
             Row::command(id, label, mark)
         })
+    }
+
+    pub(super) fn removal_rows(&self, removal: Option<&Removal>) -> Vec<Row> {
+        let uk = self.menu.settings.language == Language::Ukrainian;
+        let label = if uk {
+            "Видалити з ПК…"
+        } else {
+            "Uninstall…"
+        };
+        let row = Row::command(usize::from(REMOVAL), label, "\u{e74d}");
+        match removal {
+            Some(_) => vec![Row::line(), row],
+            None => Vec::new(),
+        }
+    }
+
+    /// Asks first, because some programs go without a question of their own.
+    pub(super) fn remove_program(&mut self, removal: Removal) {
+        let uk = self.menu.settings.language == Language::Ukrainian;
+        let tr = |en, local| if uk { local } else { en };
+        let own = match removal {
+            Removal::Own(own) => own,
+            Removal::Page(family) => {
+                let page = format!("ms-settings:appsfeatures-app?{family}");
+                // No test opens the settings.
+                return self.perform(move || cfg!(test) || shell::open_uri(&page).is_ok());
+            }
+        };
+        let title = match uk {
+            true => format!("Видалити «{}»?", own.name),
+            false => format!("Uninstall “{}”?", own.name),
+        };
+        let body = tr(
+            "Its own uninstaller opens now. It can also delete the settings and \
+             files that this program keeps.",
+            "Зараз відкриється її програма видалення. Вона може стерти й \
+             налаштування та файли, які ця програма зберігає.",
+        );
+        let action = tr("Uninstall", "Видалити");
+        if !self.window.confirm(uk, &title, body, action) {
+            return;
+        }
+        let owner = self.window.handle.0 as usize;
+        self.submit_launch(move || match own.start(owner) {
+            Err(error) if run::refused(&error) => Reply::Declined,
+            result => Reply::Launched {
+                accepted: result.is_ok(),
+                history_failed: false,
+            },
+        });
+        self.window.hold(self.launching);
     }
 
     /// True when the choice was one of these commands.

@@ -47,6 +47,7 @@ impl Bar {
             return;
         }
         native::take_search(win.bar_options().search);
+        native::take_switcher(win.bar_options().switcher);
         if !win.bar_options().keys {
             self.keys = None;
         } else if self.keys.is_none() {
@@ -54,7 +55,8 @@ impl Bar {
             self.keys = Hook::start(win.handle, move |command| {
                 // An open menu holds the bar. It closes first, and the keys of
                 // the Start menu only close it.
-                if !close_menu() || command != Command::System {
+                let volume = matches!(command, Command::Volume(_) | Command::Mute);
+                if volume || !close_menu() || command != Command::System {
                     send(Reply::Key(command));
                 }
             });
@@ -126,8 +128,19 @@ impl Bar {
     }
 
     pub(super) fn key_command(&mut self, win: &Window, command: Command) -> Result<()> {
-        allow_front();
         match command {
+            Command::Volume(steps) => {
+                self.turn_volume(win, 120 * steps);
+                return Ok(());
+            }
+            Command::Mute => {
+                self.press_mute(win);
+                return Ok(());
+            }
+            _ => allow_front(),
+        }
+        match command {
+            Command::Volume(_) | Command::Mute => {}
             Command::Start => {
                 self.remember_front(win);
                 self.hide_panel(win);
@@ -178,6 +191,16 @@ impl Bar {
                 let first = [TRAY, LANGUAGE, NETWORK, AUDIO, STATUS, REST, CLOCK];
                 let first = first.into_iter().find(shown).unwrap_or(CLOCK);
                 self.keyboard_to(win, first);
+            }
+            Command::Switch(forward) => self.switch(win, forward),
+            Command::Switching(key, shift) => self.windows_key(win, key, shift),
+            Command::Switched => self.choose_window(win),
+            Command::Copies => {
+                if matches!(self.overlay, Some(Overlay::Copies(_))) {
+                    self.hide_panel(win);
+                } else if self.together(win, |bar| bar.copies_panel(win)).is_err() {
+                    self.command_error(win);
+                }
             }
             Command::Quick => {
                 if matches!(self.overlay, Some(Overlay::Quick(_))) {

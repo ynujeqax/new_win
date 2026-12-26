@@ -286,6 +286,8 @@ fn own_image() -> Option<&'static PathBuf> {
 
 /// A hint only. Receivers reload the validated store, never settings from a message.
 pub const REVEAL_BAR: u32 = WM_APP + 43;
+/// A timer of so many seconds.
+pub const COUNT_DOWN: u32 = WM_APP + 60;
 pub const SETTINGS_CHANGED: u32 = WM_APP + 42;
 pub const LOCATIONS_CHANGED: u32 = WM_APP + 46;
 pub const PINS_CHANGED: u32 = WM_APP + 47;
@@ -386,6 +388,13 @@ pub fn bars_below(hwnd: HWND) {
     }
 }
 
+/// Asks the bar to count down so many seconds. False without a bar.
+pub fn start_timer(seconds: u32) -> bool {
+    own_window(Surface::Bar).is_some_and(|bar| {
+        unsafe { PostMessageW(Some(bar), COUNT_DOWN, WPARAM(seconds as usize), LPARAM(0)) }.is_ok()
+    })
+}
+
 /// Start calls a bar that has hidden itself, so that it is painted in time.
 pub fn call_bar() {
     if let Some(bar) = own_window(Surface::Bar).filter(|&bar| hiding(bar).is_some()) {
@@ -446,6 +455,22 @@ pub fn on_screen() -> Vec<HWND> {
         ready && !SHELL.contains(&class.as_str()) && !OWN_SHELL.contains(&class.as_str())
     });
     found.into_iter().map(|(window, _)| window).collect()
+}
+
+/// Whether a window stands in this place of the screen. Its shadow and the
+/// edge for resizing are no part of it.
+pub fn taken(place: RECT) -> bool {
+    on_screen().into_iter().any(|window| {
+        let mut area = RECT::default();
+        let size = size_of::<RECT>() as u32;
+        let kind = DWMWA_EXTENDED_FRAME_BOUNDS;
+        unsafe { DwmGetWindowAttribute(window, kind, (&raw mut area).cast(), size) }.is_ok()
+            && meets(area, place)
+    })
+}
+
+fn meets(a: RECT, b: RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
 pub fn show_own(surface: Surface) -> bool {
@@ -778,6 +803,11 @@ mod tests {
         assert_eq!(left(rect(2560, 1392, 5120, 1440), Some(48)), 1440);
         assert_eq!(left(rect(0, -48, 2560, 0), Some(48)), 1440);
         assert_eq!(left(rect(0, 2832, 2560, 2880), Some(48)), 1440);
+        // A window above the bar only touches its place.
+        let bar = rect(0, 1392, 2560, 1440);
+        assert!(!meets(rect(0, 0, 2560, 1392), bar));
+        assert!(!meets(rect(2560, 0, 5120, 1440), bar));
+        assert!(meets(rect(100, 900, 800, 1393), bar));
         // The area of Windows already ends above a bar that stays.
         let work = rect(0, 0, 2560, 1392);
         assert_eq!(above(work, rect(0, 1392, 2560, 1440), None), work);

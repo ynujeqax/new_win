@@ -569,7 +569,13 @@ impl Ui {
             }));
             let label = tr("Unpin from Start", "Відкріпити від меню «Пуск»");
             rows.push(Row::command(2, label, "\u{e77a}"));
+            let removal = source::removal(app, source.as_ref());
+            rows.extend(self.removal_rows(removal.as_ref()));
             let choice = self.tile_menu(id, rows)?;
+            if let Some(removal) = removal.filter(|_| choice as u16 == source::REMOVAL) {
+                self.remove_program(removal);
+                return Ok(());
+            }
             let state = &self.menu.settings;
             if let Some((add, _)) = taskbar.filter(|_| choice == 5) {
                 self.change_taskbar(app.clone(), add);

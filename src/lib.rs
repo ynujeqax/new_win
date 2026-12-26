@@ -3,7 +3,7 @@ pub mod files;
 #[cfg(windows)]
 pub mod load;
 pub mod start;
-mod storage;
+pub mod storage;
 pub mod taskbar;
 #[cfg(windows)]
 pub mod tracking;

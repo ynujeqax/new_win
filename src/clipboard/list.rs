@@ -1,0 +1,564 @@
+//! What was copied, for Win + V. It lives in the memory of the bar and ends
+//! with it. Only what the person pins is written, encrypted for this Windows
+//! user. What a program marks as secret never comes in.
+use super::*;
+use new_win::{
+    native::{local::image, shots},
+    storage::{PrivateStore, Saved, Shared},
+};
+use std::{io, sync::Arc, time::SystemTime};
+
+/// Without what is pinned.
+const MOST: usize = 40;
+/// The bytes of one text. Only a shorter one keeps its look, because a program
+/// has to write a page for a large table every time somebody asks for it.
+const TEXT: usize = 1 << 20;
+const LOOK: usize = 1 << 18;
+/// The bytes of one picture, which is a PNG file here, and of everything.
+const PICTURE: usize = 24 << 20;
+const ALL: usize = 48 << 20;
+const FILES: usize = 1000;
+/// The longer side of a small picture.
+const SMALL: u32 = 96;
+const PINS: usize = 50;
+
+#[derive(Clone, Debug)]
+pub enum Content {
+    /// The words, and how a page or a document wrote them.
+    Text(String, Vec<(Look, Arc<[u8]>)>),
+    Files(Vec<PathBuf>),
+    Picture(Picture),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Html,
+    Rtf,
+}
+
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub png: Arc<[u8]>,
+    pub size: (u32, u32),
+    /// For the list.
+    pub small: Option<Arc<image::Bitmap>>,
+}
+
+/// The look is no part of it: the same words are the same thing.
+impl PartialEq for Content {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(a, _), Self::Text(b, _)) => a == b,
+            (Self::Files(a), Self::Files(b)) => a == b,
+            (Self::Picture(a), Self::Picture(b)) => a.png == b.png,
+            _ => false,
+        }
+    }
+}
+
+impl Look {
+    const ALL: [Self; 2] = [Self::Html, Self::Rtf];
+
+    fn format(self) -> u32 {
+        let name = match self {
+            Self::Html => w!("HTML Format"),
+            Self::Rtf => w!("Rich Text Format"),
+        };
+        unsafe { RegisterClipboardFormatW(name) }
+    }
+}
+
+impl Content {
+    fn found(&self, words: &str) -> bool {
+        match self {
+            Self::Text(text, _) => text.to_lowercase().contains(words),
+            Self::Files(files) => files.iter().any(|file| {
+                let name = file.file_name().unwrap_or(file.as_os_str());
+                name.to_string_lossy().to_lowercase().contains(words)
+            }),
+            Self::Picture(_) => false,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Text(text, looks) => {
+                text.len() + looks.iter().map(|(_, look)| look.len()).sum::<usize>()
+            }
+            Self::Files(files) => files.iter().map(|file| file.as_os_str().len()).sum(),
+            Self::Picture(picture) => picture.png.len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Copied {
+    /// Stays the same while the thing moves in the list.
+    pub id: u32,
+    pub content: Content,
+    /// Seconds since 1970, or 0 for one of an earlier day that was pinned.
+    pub at: u64,
+    pub pinned: bool,
+}
+
+#[derive(Default)]
+pub struct List {
+    /// The newest first.
+    all: Vec<Copied>,
+    next: u32,
+}
+
+impl List {
+    pub fn with(pins: Pins) -> Self {
+        let mut list = Self::default();
+        for content in pins.0.into_iter().rev() {
+            list.insert(content, 0, true);
+        }
+        list
+    }
+
+    fn insert(&mut self, content: Content, at: u64, pinned: bool) -> u32 {
+        self.next += 1;
+        let id = self.next;
+        self.all.insert(
+            0,
+            Copied {
+                id,
+                content,
+                at,
+                pinned,
+            },
+        );
+        id
+    }
+
+    /// What is copied again only goes up.
+    pub fn add(&mut self, content: Content) -> u32 {
+        let known = self.all.iter().position(|one| one.content == content);
+        let pinned = known.is_some_and(|n| self.all.remove(n).pinned);
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let id = self.insert(content, now.map_or(0, |now| now.as_secs()), pinned);
+        self.shorten();
+        id
+    }
+
+    fn shorten(&mut self) {
+        let (mut count, mut bytes) = (0, 0);
+        self.all.retain(|one| {
+            let size = one.content.bytes();
+            let stays = one.pinned || count < MOST && bytes + size <= ALL;
+            if stays {
+                count += usize::from(!one.pinned);
+                bytes += size;
+            }
+            stays
+        });
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Copied> {
+        self.all.iter().find(|one| one.id == id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// Everything with these words, what is pinned first. Pictures have none.
+    pub fn find(&self, words: &str) -> Vec<&Copied> {
+        let words = words.trim().to_lowercase();
+        let all = self.all.iter();
+        let mut found: Vec<_> = all
+            .filter(|one| words.is_empty() || one.content.found(&words))
+            .collect();
+        found.sort_by_key(|one| !one.pinned);
+        found
+    }
+
+    pub fn has_loose(&self) -> bool {
+        self.all.iter().any(|one| !one.pinned)
+    }
+
+    /// False when there are too many already.
+    pub fn pin(&mut self, id: u32, on: bool) -> bool {
+        if on && self.all.iter().filter(|one| one.pinned).count() >= PINS {
+            return false;
+        }
+        if let Some(one) = self.all.iter_mut().find(|one| one.id == id) {
+            one.pinned = on;
+        }
+        self.shorten();
+        true
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        self.all.retain(|one| one.id != id);
+    }
+
+    /// What is pinned stays.
+    pub fn clear(&mut self) {
+        self.all.retain(|one| one.pinned);
+    }
+}
+
+/// The pinned texts and files, for the next start. A pinned picture lasts only
+/// as long as the bar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pins(Vec<Content>);
+
+impl Pins {
+    /// One change at a time, so that a list which could not be read before
+    /// loses nothing.
+    pub fn set(&mut self, content: &Content, on: bool) {
+        self.0.retain(|one| one != content);
+        let kept = match content {
+            Content::Text(text, _) => Content::Text(text.clone(), Vec::new()),
+            Content::Files(files) => Content::Files(files.clone()),
+            Content::Picture(_) => return,
+        };
+        if on {
+            self.0.insert(0, kept);
+            self.0.truncate(PINS);
+        }
+    }
+
+    /// Made-up things for the pictures of a test build, in the same words.
+    /// The path of a PNG file stands for the picture in it.
+    #[cfg(feature = "test-profile")]
+    pub fn invented(file: &Path) -> List {
+        let pins = std::fs::read(file).and_then(|bytes| decode(&bytes));
+        let mut list = List::default();
+        for content in pins.unwrap_or_default().0.into_iter().rev() {
+            list.add(match &content {
+                Content::Files(files) if files[0].extension().is_some_and(|e| e == "png") => {
+                    let png = std::fs::read(&files[0]).ok().and_then(picture);
+                    png.map_or(content, Content::Picture)
+                }
+                _ => content,
+            });
+        }
+        list
+    }
+}
+
+pub type Store = Shared<Pins>;
+
+impl Saved for Pins {
+    const FILE: PrivateStore<Self> = PrivateStore {
+        name: "copied.v1",
+        lock: "copied.lock",
+        limit: 16 * 1024 * 1024,
+        encode,
+        decode,
+    };
+}
+
+fn escape(text: &str) -> String {
+    let text = text.replace('\\', r"\\").replace('\t', r"\t");
+    text.replace('\r', r"\r").replace('\n', r"\n")
+}
+
+fn unescape(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next()? {
+                '\\' => '\\',
+                't' => '\t',
+                'r' => '\r',
+                'n' => '\n',
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(out)
+}
+
+/// A line for each: its kind and its parts. A path that is no Unicode is left
+/// out.
+fn encode(pins: &Pins) -> String {
+    let mut out = String::from("1\n");
+    for content in &pins.0 {
+        match content {
+            Content::Text(text, _) => out += &format!("T\t{}\n", escape(text)),
+            Content::Files(files) => {
+                let names: Option<Vec<_>> = files.iter().map(|f| f.to_str().map(escape)).collect();
+                if let Some(names) = names {
+                    out += &format!("F\t{}\n", names.join("\t"));
+                }
+            }
+            Content::Picture(_) => {}
+        }
+    }
+    out
+}
+
+fn decode(bytes: &[u8]) -> io::Result<Pins> {
+    let broken = || io::Error::from(io::ErrorKind::InvalidData);
+    let text = std::str::from_utf8(bytes).map_err(|_| broken())?;
+    let mut lines = text.lines();
+    if lines.next() != Some("1") {
+        return Err(broken());
+    }
+    let pins = lines.map(|line| {
+        let (kind, rest) = line.split_once('\t')?;
+        match kind {
+            "T" => Some(Content::Text(unescape(rest)?, Vec::new())),
+            "F" => {
+                let files = rest.split('\t').map(|name| {
+                    let path = PathBuf::from(unescape(name)?);
+                    path.is_absolute().then_some(path)
+                });
+                Some(Content::Files(files.collect::<Option<_>>()?))
+            }
+            _ => None,
+        }
+    });
+    let pins: Vec<_> = pins.collect::<Option<_>>().ok_or_else(broken)?;
+    if pins.len() > PINS {
+        return Err(broken());
+    }
+    Ok(Pins(pins))
+}
+
+/// Programs that hold passwords mark them for every program that watches the
+/// clipboard. Windows itself follows the first two marks, and older programs
+/// know only the third.
+fn secret(has: impl Fn(PCWSTR) -> bool, says: impl Fn(PCWSTR) -> Option<u32>) -> bool {
+    has(w!("ExcludeClipboardContentFromMonitorProcessing"))
+        || says(w!("CanIncludeInClipboardHistory")) == Some(0)
+        || has(w!("Clipboard Viewer Ignore"))
+}
+
+/// What the open clipboard has in this format, unless it is longer.
+unsafe fn short(format: u32, most: usize) -> Option<Vec<u8>> {
+    unsafe {
+        IsClipboardFormatAvailable(format).ok()?;
+        let block = HGLOBAL(GetClipboardData(format).ok()?.0);
+        if GlobalSize(block) > most {
+            return None;
+        }
+        bytes(format).ok()
+    }
+}
+
+/// `None` for what is secret, empty, too large or of no known kind. The second
+/// is true for a picture of the screen. Not for the thread of a window: a large
+/// picture takes a while. Without `all` only a picture is read.
+pub fn read(owner: HWND, all: bool) -> Result<Option<(Content, bool)>> {
+    let opened = Opened::new(owner)?;
+    let id = |name| unsafe { RegisterClipboardFormatW(name) };
+    let has = |name| unsafe { IsClipboardFormatAvailable(id(name)) }.is_ok();
+    let says = |name| {
+        let number = unsafe { short(id(name), 64) }?;
+        Some(u32::from_le_bytes(*number.first_chunk()?))
+    };
+    if secret(has, says) {
+        return Ok(None);
+    }
+    let words = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0.into()) }.is_ok();
+    if !all && (words || has_files()) {
+        return Ok(None);
+    }
+    if has_files() {
+        let files = unsafe { GetClipboardData(CF_HDROP.0.into()) };
+        let files = unsafe { dropped_files(HDROP(files?.0)) };
+        let fits = (1..=FILES).contains(&files.len());
+        return Ok(fits.then_some((Content::Files(files), false)));
+    }
+    let text = unsafe { short(CF_UNICODETEXT.0.into(), TEXT) }.map(|text| super::words(&text));
+    if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+        let look = |look: Look| {
+            let bytes = unsafe { short(look.format(), LOOK) }?;
+            Some((look, bytes.into()))
+        };
+        let looks = match text.len() < LOOK / 4 {
+            true => Look::ALL.into_iter().filter_map(look).collect(),
+            false => Vec::new(),
+        };
+        return Ok(Some((Content::Text(text, looks), false)));
+    }
+    let png = unsafe { short(png_format(), PICTURE) };
+    let dib = match png {
+        Some(_) => None,
+        None => unsafe { short(CF_DIB.0.into(), 8 * PICTURE) },
+    };
+    let screen = (png.is_some() || dib.is_some()) && shots::fresh();
+    // Other programs can have it while the picture is made smaller.
+    drop(opened);
+    let png = png.or_else(|| image::png(&dib?).ok());
+    let png = png.filter(|png| png.len() <= PICTURE);
+    let picture = png.and_then(picture).map(Content::Picture);
+    Ok(picture.map(|picture| (picture, screen)))
+}
+
+/// The size comes from the head of the file.
+pub fn picture(png: Vec<u8>) -> Option<Picture> {
+    let number = |at: usize| Some(u32::from_be_bytes(*png.get(at..)?.first_chunk()?));
+    let size = (number(16)?, number(20)?);
+    let whole = png.starts_with(b"\x89PNG\r\n\x1a\n") && size.0 > 0 && size.1 > 0;
+    whole.then(|| Picture {
+        small: image::of_png(&png, SMALL).ok().map(Arc::new),
+        png: png.into(),
+        size,
+    })
+}
+
+/// Puts it back, with its look unless only the words are wanted.
+pub fn write(owner: HWND, content: &Content, plain: bool) -> Result<()> {
+    match content {
+        Content::Files(files) => {
+            let files: Vec<_> = files.iter().map(PathBuf::as_path).collect();
+            copy_files(owner, &files, false)
+        }
+        Content::Text(text, looks) => {
+            let units = text.encode_utf16().chain([0]);
+            let units: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
+            let mut blocks = vec![(CF_UNICODETEXT.0.into(), Block::new(&units)?)];
+            for (look, bytes) in looks.iter().filter(|_| !plain) {
+                blocks.push((look.format(), Block::new(bytes)?));
+            }
+            put(owner, blocks)
+        }
+        Content::Picture(picture) => {
+            let dib = image::dib_of_png(&picture.png).map_err(|_| Error::empty())?;
+            put(
+                owner,
+                vec![
+                    (png_format(), Block::new(&picture.png)?),
+                    (CF_DIB.0.into(), Block::new(&dib)?),
+                ],
+            )
+        }
+    }
+}
+
+/// Windows tells this window about every change from now on, or no more.
+pub fn follow(window: HWND, on: bool) -> bool {
+    unsafe {
+        match on {
+            true => AddClipboardFormatListener(window),
+            false => RemoveClipboardFormatListener(window),
+        }
+    }
+    .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(text: &str) -> Content {
+        Content::Text(text.into(), Vec::new())
+    }
+    fn shown(list: &List, words: &str) -> Vec<String> {
+        let name = |one: &Copied| match &one.content {
+            Content::Text(text, _) => text.clone(),
+            Content::Files(files) => files[0].display().to_string(),
+            Content::Picture(picture) => format!("{:?}", picture.size),
+        };
+        list.find(words).into_iter().map(name).collect()
+    }
+
+    #[test]
+    fn the_same_thing_goes_up_and_what_is_pinned_stays_first() {
+        let mut list = List::default();
+        let one = list.add(text("Один"));
+        list.add(text("two"));
+        let three = list.add(Content::Files(vec![r"C:\Тека\Три.txt".into()]));
+        assert!(list.pin(one, true));
+        assert_eq!(shown(&list, ""), ["Один", r"C:\Тека\Три.txt", "two"]);
+        assert_eq!(shown(&list, " ТРИ "), [r"C:\Тека\Три.txt"]);
+        assert_eq!(shown(&list, "тека"), Vec::<String>::new(), "only the name");
+        list.add(text("two"));
+        assert_eq!(shown(&list, ""), ["Один", "two", r"C:\Тека\Три.txt"]);
+        // Copied again, it is still pinned.
+        let again = list.add(text("Один"));
+        assert!(list.get(again).unwrap().pinned && list.get(one).is_none());
+        list.remove(three);
+        list.clear();
+        assert_eq!(shown(&list, ""), ["Один"]);
+        list.pin(again, false);
+        list.clear();
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn old_things_leave_first_and_pictures_have_a_limit_of_their_own() {
+        let mut list = List::default();
+        let kept = list.add(text("kept"));
+        list.pin(kept, true);
+        for n in 0..MOST + 5 {
+            list.add(text(&n.to_string()));
+        }
+        let left = shown(&list, "");
+        assert_eq!(
+            (left.len(), &*left[0], &*left[MOST]),
+            (MOST + 1, "kept", "5")
+        );
+        let large = |n: u8| {
+            let png = vec![n; ALL / 2 - 200].into();
+            let (size, small) = ((n.into(), 1), None);
+            Content::Picture(Picture { png, size, small })
+        };
+        for n in 1..=3 {
+            list.add(large(n));
+        }
+        let left = shown(&list, "");
+        assert_eq!(left[1..4], ["(3, 1)", "(2, 1)", "44"]);
+    }
+
+    #[test]
+    fn a_pinned_text_comes_back_word_for_word() {
+        let mut pins = Pins::default();
+        let look = vec![(Look::Html, b"<b>".to_vec().into())];
+        let hard = "a\tb\\n\r\nв\\";
+        let files = vec![PathBuf::from(r"C:\Тека\t.txt"), PathBuf::from(r"D:\n")];
+        pins.set(&text("left"), true);
+        pins.set(&Content::Files(files), true);
+        pins.set(&Content::Text(hard.into(), look), true);
+        pins.set(&text(hard), true);
+        pins.set(&text("left"), false);
+        let again = decode(encode(&pins).as_bytes()).unwrap();
+        assert_eq!(again, pins);
+        assert_eq!(shown(&List::with(again), ""), [hard, r"C:\Тека\t.txt"]);
+        for broken in ["", "2\n", "1\nT", "1\nT\ta\\", "1\nF\trelative", "1\nX\ta"] {
+            assert!(decode(broken.as_bytes()).is_err(), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn a_marked_password_is_never_read() {
+        let named = |a: PCWSTR, b: &str| unsafe { a.to_string() }.unwrap() == b;
+        let has = |mark: &'static str| move |name| named(name, mark);
+        let none = |_| None;
+        assert!(!secret(has("HTML Format"), none));
+        assert!(secret(
+            has("ExcludeClipboardContentFromMonitorProcessing"),
+            none
+        ));
+        assert!(secret(has("Clipboard Viewer Ignore"), none));
+        let says = |n| move |name| named(name, "CanIncludeInClipboardHistory").then_some(n);
+        assert!(secret(has(""), says(0)));
+        assert!(!secret(has(""), says(1)));
+    }
+
+    #[test]
+    fn a_picture_knows_its_size_and_becomes_a_small_one() {
+        // Two pixels: red and half clear blue, from the bottom row up.
+        let mut dib: Vec<u8> = Vec::new();
+        for value in [40u32, 2, 1, 32 << 16 | 1, 0, 8, 0, 0, 0, 0] {
+            dib.extend(value.to_le_bytes());
+        }
+        dib.extend([0, 0, 255, 255, 255, 0, 0, 255]);
+        let picture = picture(image::png(&dib).unwrap()).unwrap();
+        assert_eq!(picture.size, (2, 1));
+        let small = picture.small.as_ref().unwrap();
+        assert_eq!((small.width, small.height), (2, 1));
+        let back = image::dib_of_png(&picture.png).unwrap();
+        assert_eq!(back[..16], dib[..16]);
+        assert_eq!(back[40..], dib[40..]);
+        assert!(super::picture(b"GIF89a".to_vec()).is_none());
+    }
+}

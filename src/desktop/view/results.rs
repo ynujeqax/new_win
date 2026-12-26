@@ -1,5 +1,9 @@
 use super::*;
-use new_win::start::{App, commands::Command, search::retyped};
+use crate::desktop::icon_id;
+use new_win::{
+    native::tasks::AppKey,
+    start::{App, commands::Command, search::retyped, timer},
+};
 
 pub(crate) struct Presentation {
     pub caption: Option<Control>,
@@ -75,6 +79,8 @@ fn others(menu: &Menu) -> (&'static str, &'static str) {
         ("System tools", "Системні засоби")
     } else if rest(|slot| matches!(slot, Slot::Name(_))) {
         ("Files and folders", "Файли й папки")
+    } else if rest(|slot| matches!(slot, Slot::Window(..))) {
+        ("Open windows", "Відкриті вікна")
     } else {
         ("More matches", "Інші збіги")
     }
@@ -128,6 +134,33 @@ fn item(
             };
             c.hint = true;
             return Some((c, Reason::Literal));
+        }
+        Slot::Window(task, reason) => {
+            c.text = task.label().into();
+            c.icon = icon_id(task).and_then(|id| icons.get(&id).cloned());
+            c.mark = match task.app {
+                AppKey::Manager => glyph(Command::Processes),
+                AppKey::Files => glyph(Command::Files),
+                _ => glyph(Command::Multitasking),
+            };
+            c.subtitle = tr("Open window", "Відкрите вікно").into();
+            // Only the title tells one window from another.
+            c.hint = true;
+            reason
+        }
+        Slot::Site(site) => {
+            c.text = site.typed().into();
+            c.mark = glyph(Command::Network);
+            c.subtitle = tr("Website", "Сайт").into();
+            c.hint = true;
+            Reason::Literal
+        }
+        Slot::Timer(seconds) => {
+            let time = timer::written(seconds, uk);
+            c.text = format!("{} {time}", tr("Timer for", "Таймер на"));
+            c.mark = "\u{e916}";
+            c.subtitle = tr("Counts down on the taskbar", "Відлік буде на панелі").into();
+            Reason::Literal
         }
         Slot::App { app, reason, .. } => {
             c.text = app.name.clone();
@@ -350,6 +383,9 @@ pub fn render(
         Some(Command::SignOut) => tr("Sign out…", "Вийти…"),
         Some(Command::ShutDown) => tr("Shut down…", "Завершити роботу…"),
         Some(Command::Restart) => tr("Restart…", "Перезавантажити…"),
+        _ if matches!(slot, Slot::Window(..)) => tr("Go to window", "Перейти до вікна"),
+        _ if matches!(slot, Slot::Site(_)) => tr("Open in browser", "Відкрити в браузері"),
+        _ if matches!(slot, Slot::Timer(_)) => tr("Start timer", "Запустити таймер"),
         _ => tr("Open", "Відкрити"),
     };
     let mut primary = Control::new(PRIMARY, (x, y, width, 34), action);

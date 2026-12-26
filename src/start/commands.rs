@@ -365,7 +365,11 @@ pub(super) enum Hit {
     Folder(Match),
     #[cfg(windows)]
     Name(Match),
+    #[cfg(windows)]
+    Window(Match),
     Command(Command, Reason, u8),
+    Site,
+    Timer,
 }
 
 impl Hit {
@@ -373,8 +377,9 @@ impl Hit {
         match self {
             Self::App(m) | Self::Folder(m) => (m.reason, m.score),
             #[cfg(windows)]
-            Self::Name(m) => (m.reason, m.score),
+            Self::Name(m) | Self::Window(m) => (m.reason, m.score),
             Self::Command(_, reason, score) => (reason, score),
+            Self::Site | Self::Timer => (Reason::Literal, 0),
         }
     }
     pub(super) fn priority(self) -> u8 {
@@ -385,6 +390,9 @@ impl Hit {
             Self::Folder(_) => 2,
             Self::Command(Command::Winver, ..) => 3,
             Self::Command(..) => 1,
+            #[cfg(windows)]
+            Self::Window(_) => 4,
+            Self::Site | Self::Timer => 5,
         }
     }
 }

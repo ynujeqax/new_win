@@ -1,14 +1,17 @@
 //! On-demand compositor thumbnails. No screen captures or image files.
 use super::*;
 use crate::workspace::{controls, window::emit};
-use new_win::start::menu::pixels;
+use new_win::{
+    native::media::{Command, Playing},
+    start::menu::pixels,
+};
 use windows::{
     Win32::{
         Graphics::{Dwm::*, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
         UI::Controls::DRAWITEMSTRUCT,
     },
-    core::{BOOL, Error, w},
+    core::{Error, w},
 };
 
 pub const SHOW: usize = 2;
@@ -18,6 +21,9 @@ pub const CLOSE: u16 = 220;
 pub const PREVIOUS: u16 = 230;
 pub const NEXT: u16 = 231;
 pub const BODY: u16 = 240;
+/// The three buttons of the player, then its words.
+pub const PLAYER: u16 = 250;
+const WORDS: u16 = PLAYER + 3;
 const LIMIT: usize = 5;
 
 fn fit(source: SIZE, bounds: RECT) -> Option<RECT> {
@@ -94,24 +100,39 @@ impl Live {
     }
 
     fn new(parent: HWND, target: Target, bounds: RECT) -> Option<Self> {
-        let source = target.window()?;
-        unsafe {
-            let mut affinity = 0;
-            if GetWindowDisplayAffinity(source, &mut affinity).is_ok() && affinity != 0 {
-                return None;
-            }
-            let thumbnail = Self(DwmRegisterThumbnail(parent, source).ok()?);
-            let source_size = DwmQueryThumbnailSourceSize(thumbnail.0).ok()?;
-            let props = DWM_THUMBNAIL_PROPERTIES {
-                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-                rcDestination: fit(source_size, bounds)?,
-                fVisible: BOOL(1),
-                fSourceClientAreaOnly: BOOL(0),
-                ..Default::default()
-            };
-            DwmUpdateThumbnailProperties(thumbnail.0, &props).ok()?;
-            Some(thumbnail)
+        let live = Self::shown(parent, target.window()?)?;
+        live.show(Some(bounds)).then_some(live)
+    }
+
+    /// The same for a window that lets others see it.
+    pub(super) fn shown(parent: HWND, source: HWND) -> Option<Self> {
+        let mut affinity = 0;
+        let asked = unsafe { GetWindowDisplayAffinity(source, &mut affinity) };
+        if asked.is_ok() && affinity != 0 {
+            return None;
         }
+        Self::of(parent, source)
+    }
+
+    /// The width and the height of the window.
+    pub(super) fn size(&self) -> Option<(i32, i32)> {
+        let size = unsafe { DwmQueryThumbnailSourceSize(self.0) }.ok()?;
+        (size.cx > 0 && size.cy > 0).then_some((size.cx, size.cy))
+    }
+
+    /// The whole window in the middle of this place, or nothing of it.
+    pub(super) fn show(&self, bounds: Option<RECT>) -> bool {
+        let place = bounds.and_then(|bounds| {
+            let (cx, cy) = self.size()?;
+            fit(SIZE { cx, cy }, bounds)
+        });
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination: place.unwrap_or_default(),
+            fVisible: place.is_some().into(),
+            ..Default::default()
+        };
+        unsafe { DwmUpdateThumbnailProperties(self.0, &props) }.is_ok() && place.is_some()
     }
 }
 impl Drop for Live {
@@ -163,8 +184,12 @@ pub struct Popup {
     pub offset: usize,
     pub tasks: Vec<Target>,
     pub selected: usize,
-    pub closing: bool,
+    /// Where the keyboard is: 0 is the window, 1 its cross, then the player.
+    pub stop: usize,
     pub keyboard: bool,
+    player: Option<Playing>,
+    /// The buttons of the player with their signs.
+    taps: Vec<(u16, &'static str)>,
     /// The card under the middle button while it is down.
     pressed: Option<(u16, Target)>,
     away: Option<Instant>,
@@ -215,6 +240,7 @@ impl Popup {
         icon: Option<Rc<controls::Icon>>,
         offset: usize,
         keyboard: bool,
+        player: Option<&Playing>,
     ) -> Result<Self> {
         let area = tasks::work_area(false)?;
         let p = |x| win.px(x);
@@ -224,7 +250,8 @@ impl Popup {
         let offset = offset.min(group.windows.len().saturating_sub(count));
         let slice = &group.windows[offset..offset + count];
         let width = p(14 + 266 * count as i32);
-        let height = p(211);
+        // One row for all windows: it is the program that plays, not a window.
+        let height = p(if player.is_some() { 246 } else { 211 });
         let anchor = rect(win.child(from)).ok_or_else(Error::from_thread)?;
         let left = ((anchor.left + anchor.right - width) / 2)
             .min(area.right - p(12) - width)
@@ -263,7 +290,9 @@ impl Popup {
                 from,
                 offset,
                 selected: 0,
-                closing: false,
+                stop: 0,
+                player: player.cloned(),
+                taps: Vec::new(),
                 pressed: None,
                 keyboard,
                 away: None,
@@ -372,6 +401,9 @@ impl Popup {
                 popup.buttons.push(child);
                 popup.live.push(live);
             }
+            if let Some(now) = player {
+                popup.play(win, now, instance, 14 + 266 * count as i32)?;
+            }
             if keyboard {
                 popup.highlight();
             }
@@ -381,6 +413,88 @@ impl Popup {
             });
             Ok(popup)
         }
+    }
+
+    /// Adds the row of the player to a preview that is so wide.
+    fn play(&mut self, win: &Window, now: &Playing, instance: HINSTANCE, width: i32) -> Result<()> {
+        let known = [&now.title, &now.artist];
+        let known = known.into_iter().filter(|words| !words.is_empty());
+        let words = known.cloned().collect::<Vec<_>>().join(" · ");
+        let row = |id: u16, x: i32, w: i32, name: &str, style: WINDOW_STYLE| unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("BUTTON"),
+                &HSTRING::from(name),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_OWNERDRAW as u32) | style,
+                win.px(x),
+                win.px(205),
+                win.px(w),
+                win.px(32),
+                Some(self.handle),
+                Some(HMENU(id as usize as *mut _)),
+                Some(instance),
+                None,
+            )
+        };
+        let middle = |c: &Command| matches!(c, Command::Play | Command::Pause);
+        // A button that goes must not bring another one under the pointer.
+        let alone = now.commands.iter().all(middle);
+        let place = |command: Command| match command {
+            Command::Previous => 0,
+            Command::Play | Command::Pause if alone => 2,
+            Command::Play | Command::Pause => 1,
+            Command::Next => 2,
+        };
+        let right = width - 11;
+        let left = |command| right - 96 + 32 * i32::from(place(command));
+        for &command in &now.commands {
+            let id = PLAYER + place(command);
+            let (mark, name) = sound::tap(win, command);
+            symbol(id, mark, false);
+            let name = match (middle(&command), &*words) {
+                (true, words) if !words.is_empty() => format!("{name} · {words}"),
+                _ => name.to_owned(),
+            };
+            let button = row(id, left(command), 32, &name, WINDOW_STYLE(0))?;
+            self.buttons.push(button);
+            self.taps.push((id, mark));
+        }
+        controls::button(
+            WORDS,
+            Button {
+                label: words.clone(),
+                bar: part(paint::Card::Words),
+                ..Default::default()
+            },
+        );
+        let end = now.commands.first().map_or(right, |&c| left(c) - 8);
+        let words = row(WORDS, 16, end - 16, &words, WS_DISABLED)?;
+        self.buttons.push(words);
+        Ok(())
+    }
+
+    /// The program of the player and what this button asks of it.
+    pub fn tapped(&self, id: u16) -> Option<(String, Command)> {
+        let n = self.taps.iter().position(|tap| tap.0 == id)?;
+        let now = self.player.as_ref()?;
+        Some((now.app.clone(), *now.commands.get(n)?))
+    }
+    pub fn plays(&self) -> Option<&Playing> {
+        self.player.as_ref()
+    }
+
+    /// The button that the keyboard would press.
+    pub fn chosen(&self) -> u16 {
+        match self.stop {
+            0 => CARD + self.selected as u16,
+            1 => CLOSE + self.selected as u16,
+            n => self.taps.get(n - 2).map_or(0, |tap| tap.0),
+        }
+    }
+    pub fn next_stop(&mut self) {
+        self.keyboard = true;
+        self.stop = (self.stop + 1) % (2 + self.taps.len());
+        self.highlight();
     }
 
     pub fn matches(&self, group: &Group) -> bool {
@@ -396,9 +510,12 @@ impl Popup {
     pub fn highlight(&self) {
         for (n, note) in self.notes.iter().enumerate() {
             let here = n == self.selected;
-            let closing = self.keyboard && self.closing;
-            symbol(CLOSE + n as u16, "\u{e711}", here && closing);
-            picture(n as u16, note, here && !closing);
+            let stop = if self.keyboard { self.stop } else { 0 };
+            symbol(CLOSE + n as u16, "\u{e711}", here && stop == 1);
+            picture(n as u16, note, here && stop == 0);
+        }
+        for (n, &(id, mark)) in self.taps.iter().enumerate() {
+            symbol(id, mark, self.keyboard && self.stop == n + 2);
         }
         for &child in &self.buttons {
             unsafe {
@@ -533,7 +650,7 @@ mod tests {
             app: AppKey::Files,
             windows: vec![task(first, "Test A"), task(other, "Test B")],
         };
-        let popup = Popup::new(&win, FILES, &group, None, 0, true)?;
+        let popup = Popup::new(&win, FILES, &group, None, 0, true, None)?;
         assert_eq!(popup.live.len(), 2);
         unsafe {
             let _ = RedrawWindow(

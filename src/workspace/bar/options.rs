@@ -7,11 +7,11 @@ use super::{
 use crate::workspace::controls;
 use new_win::{
     native::{displays, folders, startup},
-    taskbar::Grouping,
+    taskbar::{Grouping, Hide},
 };
 
 const CLOSE: u16 = flyout::FIRST_ID;
-const BACK: u16 = CLOSE + 1;
+pub(super) const BACK: u16 = CLOSE + 1;
 const HEIGHT: u16 = CLOSE + 2;
 const ICONS: u16 = CLOSE + 3;
 const GROUPING: u16 = CLOSE + 4;
@@ -27,6 +27,9 @@ const FOLDERS: u16 = CLOSE + 13;
 const WINDOWS: u16 = CLOSE + 14;
 const SEARCH: u16 = CLOSE + 15;
 const EXIT: u16 = CLOSE + 16;
+const COPIES: u16 = CLOSE + 17;
+const SHOTS: u16 = CLOSE + 18;
+const SWITCHER: u16 = CLOSE + 19;
 /// The values of a choice follow it, at most eight of each.
 const VALUES: u16 = CLOSE + 100;
 const WIDTH: i32 = 386;
@@ -106,6 +109,21 @@ fn grouping(win: &Window, value: Grouping) -> Names {
     }
 }
 
+fn hide(win: &Window, value: Hide) -> Names {
+    let same = |name| (name, name);
+    match value {
+        Hide::Never => same(win.tr("Never", "Ніколи")),
+        Hide::Covered => (
+            win.tr("In the way", "Заважає"),
+            win.tr(
+                "When a window needs its place",
+                "Коли її місце займає вікно",
+            ),
+        ),
+        Hide::Always => same(win.tr("Always", "Завжди")),
+    }
+}
+
 fn middle(win: &Window, value: Middle) -> Names {
     let same = |name| (name, name);
     match value {
@@ -133,6 +151,7 @@ fn title(win: &Window, id: u16) -> &'static str {
         ICONS => win.tr("App icons", "Значки програм"),
         GROUPING => win.tr("Group windows", "Групувати вікна"),
         MIDDLE => win.tr("Middle click", "Середня кнопка"),
+        HIDE => win.tr("Hide taskbar", "Ховати панель"),
         LOADS => win.tr("Resource widgets", "Показники ресурсів"),
         WINDOWS => win.tr("Window buttons", "Кнопки вікон"),
         _ => win.tr("Taskbar settings", "Параметри панелі завдань"),
@@ -182,6 +201,9 @@ fn values(win: &Window, id: u16, now: Options) -> Vec<Value> {
                 };
                 named(next, middle(win, value))
             })
+            .into(),
+        HIDE => [Hide::Never, Hide::Covered, Hide::Always]
+            .map(|value| named(Options { hide: value, ..now }, hide(win, value)))
             .into(),
         LOADS => [(false, false), (true, false), (false, true), (true, true)]
             .map(|(cpu, gpu)| {
@@ -273,12 +295,9 @@ impl View {
         windows.detail = rule.into();
         v.push(windows);
         v.push(Item::label([20, 290, 346, 1], Style::Rule, ""));
-        for (row, (id, on, name)) in [
-            (
-                HIDE,
-                o.auto_hide,
-                win.tr("Hide automatically", "Автоматично приховувати"),
-            ),
+        choice(win, HIDE, 303, o, v);
+        choice(win, LOADS, 303 + ROW, o, v);
+        for (row, (id, on, name)) in (2..).zip([
             (
                 DESKTOP_BUTTON,
                 o.desktops,
@@ -303,6 +322,24 @@ impl View {
                 win.tr("Win+S searches in new_win", "Win+S шукає в new_win"),
             ),
             (
+                COPIES,
+                o.copies,
+                win.tr("Win+V shows what was copied", "Win+V показує скопійоване"),
+            ),
+            (
+                SWITCHER,
+                o.switcher,
+                win.tr(
+                    "Alt+Tab shows large pictures",
+                    "Alt+Tab показує великі зображення",
+                ),
+            ),
+            (
+                SHOTS,
+                o.shots,
+                win.tr("Show a new screenshot", "Показувати новий знімок екрана"),
+            ),
+            (
                 FOLDERS,
                 o.folders && !self.taken,
                 win.tr("Folders open in new_win", "Папки відкриває new_win"),
@@ -312,17 +349,9 @@ impl View {
                 self.startup,
                 win.tr("Start when I sign in", "Запускати при вході в Windows"),
             ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // The second line has values instead of a switch.
-            if row == 1 {
-                choice(win, LOADS, 303 + ROW, o, v);
-            }
-            let row = row + usize::from(row > 0);
-            let y = 303 + ROW * row as i32;
-            if id == SEARCH && !o.keys {
+        ]) {
+            let y = 303 + ROW * row;
+            if matches!(id, SEARCH | COPIES | SWITCHER) && !o.keys {
                 let reason = win.tr("needs the Windows key", "потрібна клавіша Win");
                 let text = format!("{name} · {reason}");
                 v.push(Item::label([20, y, 346, 36], Style::Muted, text));
@@ -339,9 +368,13 @@ impl View {
             );
         }
         for (row, id, name) in [
-            (8, APPEARANCE, win.tr("Start settings", "Параметри «Пуску»")),
             (
-                9,
+                11,
+                APPEARANCE,
+                win.tr("Start settings", "Параметри «Пуску»"),
+            ),
+            (
+                12,
                 EXIT,
                 win.tr(
                     "Switch back to the Windows taskbar",
@@ -352,7 +385,7 @@ impl View {
             let rect = [12, 303 + row * ROW, 362, 36];
             v.push(Item::label(rect, Style::Choice, name).button(id, name));
         }
-        303 + 10 * ROW + 9
+        303 + 13 * ROW + 9
     }
 
     /// Where the buttons of windows are, and the displays that are connected.
@@ -496,11 +529,13 @@ impl View {
             APPEARANCE => return Ok(Action::Appearance),
             EXIT => return Ok(Action::Exit),
             STARTUP => return Ok(Action::Startup(!self.startup)),
-            HIDE => next.auto_hide = !next.auto_hide,
             DESKTOP_BUTTON => next.desktops = !next.desktops,
             RIGHT_EDGE => next.edge = !next.edge,
             KEYS => next.keys = !next.keys,
             SEARCH => next.search = !next.search,
+            COPIES => next.copies = !next.copies,
+            SHOTS => next.shots = !next.shots,
+            SWITCHER => next.switcher = !next.switcher,
             FOLDERS if self.taken => return Ok(Action::Taken),
             FOLDERS => next.folders = !next.folders,
             _ => return Ok(Action::Stay),
@@ -625,7 +660,7 @@ mod tests {
             win.resize_hidden(1440, 48)?;
             let _bar = Bar::build(&mut win, None, Writers::new())?;
             win.test_language(language);
-            for id in [HEIGHT, ICONS, GROUPING, MIDDLE, LOADS] {
+            for id in [HEIGHT, ICONS, GROUPING, MIDDLE, HIDE, LOADS] {
                 let mut row = Vec::new();
                 choice(&win, id, 0, Options::default(), &mut row);
                 let (name, track) = (&row[0], &row[1]);
@@ -768,9 +803,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            view.click(&win, HIDE, false)?,
+            view.choose(&win, HIDE, 1),
             Action::Save(Options {
-                auto_hide: true,
+                hide: Hide::Covered,
                 ..now
             })
         );

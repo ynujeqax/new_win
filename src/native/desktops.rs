@@ -380,7 +380,7 @@ pub fn read() -> Result<Reading> {
 
 /// A place in the registry, such as the one where Explorer writes down its
 /// desktops, and the event that Windows sets when something there changes.
-pub(super) struct Watch(HKEY, Owned<HANDLE>);
+pub struct Watch(HKEY, Owned<HANDLE>);
 
 // Neither belongs to a thread.
 unsafe impl Send for Watch {}
@@ -405,7 +405,7 @@ impl Watch {
     }
 
     /// Whether something has changed since the last call.
-    pub(super) fn changed(&self) -> bool {
+    pub fn changed(&self) -> bool {
         let changed = unsafe { WaitForSingleObject(*self.1, 0) } == WAIT_OBJECT_0;
         // Without another notice, such as after the key was deleted, every call
         // says yes. To look needlessly is better than to miss a change.

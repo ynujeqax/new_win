@@ -531,9 +531,13 @@ impl View {
         self.reveal(win, pictures, index, true)?;
         let (_, left) = self.shown(win);
         let x = left + STEP * (index - self.first) as i32;
-        let edit = self
-            .panel
-            .edit(win, NAME, [x + 8, 143, PICTURE.0 - 16, 20], &text)?;
+        let edit = self.panel.edit(
+            win,
+            NAME,
+            [x + 8, 143, PICTURE.0 - 16, 20],
+            &text,
+            ES_CENTER,
+        )?;
         self.rename = Some((id, edit));
         self.render(win, pictures, self.id(index), true)?;
         self.panel.focus_edit(edit);

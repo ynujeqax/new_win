@@ -113,6 +113,10 @@ pub enum Event {
     Starting(Vec<HWND>),
     Displays,
     Reveal,
+    /// Start asks for a timer of so many seconds.
+    CountDown(u32),
+    /// There is something else in the clipboard.
+    Copied,
     Navigation,
     Preferences,
     /// The desktop behind the window has another picture.
@@ -721,6 +725,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 lay_out(hwnd);
             }
             WM_MOUSEWHEEL if !manager => emit(Event::Scroll(hwnd, (w.0 >> 16) as i16)),
+            WM_CLIPBOARDUPDATE if bar => emit(Event::Copied),
             WM_TIMECHANGE if bar => {
                 new_win::native::clock::invalidate();
                 emit(Event::Preferences);
@@ -870,6 +875,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             tasks::LOCATIONS_CHANGED if !bar && !manager => emit(Event::LocationsChanged),
             tasks::PINS_CHANGED if bar => emit(Event::PinsChanged),
             tasks::REVEAL_BAR if bar => emit(Event::Reveal),
+            tasks::COUNT_DOWN if bar => emit(Event::CountDown(w.0 as u32)),
             tasks::WITH_START if bar && w.0 == 0 => emit(Event::WithStart),
             // Here and not in the loop, or it would miss the frame of Start.
             tasks::WITH_START if bar => {
@@ -1223,7 +1229,7 @@ impl Window {
         self.stop_timer(EDGE_AGAIN);
         // Explorer can still be busy with its own start, or say yes and do
         // nothing.
-        if !self.bar_options().auto_hide {
+        if !self.bar_options().hides() {
             self.timer(EDGE_AGAIN, 4000);
         }
     }
@@ -1254,7 +1260,7 @@ impl Window {
 
     /// An automatically hidden bar covers windows only while it is in use.
     fn claim_edge(&self, height: i32) -> Option<RECT> {
-        if self.bar_options().auto_hide {
+        if self.bar_options().hides() {
             // For a moment the work area still ends above the strip that is
             // given back here, and the bar would jump up.
             let before = self.edge.get();
@@ -2737,7 +2743,10 @@ impl Window {
         if !matches!(msg.message, WM_XBUTTONUP | WM_NCXBUTTONUP) {
             return false;
         }
-        let ours = msg.hwnd == self.handle || unsafe { IsChild(self.handle, msg.hwnd) }.as_bool();
+        // The panels of the bar are windows of their own.
+        let ours = self.surface == Surface::Bar
+            || msg.hwnd == self.handle
+            || unsafe { IsChild(self.handle, msg.hwnd) }.as_bool();
         // On the title bar the same bits tell which part of it that is.
         let others = (MK_LBUTTON | MK_RBUTTON).0 as usize;
         let drags = msg.message == WM_XBUTTONUP && msg.wParam.0 & others != 0;
@@ -2980,7 +2989,7 @@ impl Window {
                 if self.pressed_again(screen, &msg) {
                     msg.message = WM_LBUTTONDOWN;
                 }
-                if self.surface != Surface::Bar && self.side_button(&msg) {
+                if self.side_button(&msg) {
                     continue;
                 }
                 self.focus_marks(&msg);

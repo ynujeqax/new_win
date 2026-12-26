@@ -425,6 +425,32 @@ pub fn png(dib: &[u8]) -> io::Result<Vec<u8>> {
     }
 }
 
+/// A PNG file from memory, not larger than this.
+pub fn of_png(png: &[u8], edge: u32) -> io::Result<Bitmap> {
+    decode(png, "png", edge)
+}
+
+/// The same picture for programs that know no PNG and no transparency: a
+/// header and the rows from the bottom, on white.
+pub fn dib_of_png(png: &[u8]) -> io::Result<Vec<u8>> {
+    let image = of_png(png, MAX_SIDE)?;
+    let size = image.pixels.len();
+    let mut out = Vec::new();
+    out.try_reserve_exact(40 + size)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    let (width, height) = (image.width, image.height);
+    for value in [40, width, height, 32 << 16 | 1, 0, size as u32, 0, 0, 0, 0] {
+        out.extend(value.to_le_bytes());
+    }
+    for row in image.pixels.chunks_exact(width as usize * 4).rev() {
+        for &[b, g, r, a] in row.as_chunks::<4>().0 {
+            let white = |c: u8| c.saturating_add(255 - a);
+            out.extend([white(b), white(g), white(r), 255]);
+        }
+    }
+    Ok(out)
+}
+
 /// Whether the name is one of a picture that `wallpaper` can read.
 pub fn named(path: &Path) -> bool {
     let ext = path.extension().and_then(|v| v.to_str()).unwrap_or("");

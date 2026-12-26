@@ -8,8 +8,9 @@ use super::{
 };
 use crate::theme::size::FRAMES;
 use crate::workspace::window::{Menu, held};
+pub(super) use lists::BACK;
 pub(super) use lists::signal;
-use lists::{BACK, Page, Pages};
+use lists::{Page, Pages};
 use new_win::{
     native::{
         audio::Audio,
@@ -653,9 +654,13 @@ impl Bar {
                 if let Some(sound) = &sound {
                     super::sound::remember(sound);
                 }
-                known.volume = Some(sound.and_then(|s| s.output.master));
+                let master = sound.as_ref().and_then(|s| s.output.master.clone());
+                known.volume = Some(master);
                 known.turned.busy = false;
                 self.send_turned(win);
+                if let Some(sound) = sound {
+                    self.show_volume(win, &sound);
+                }
                 true
             }
             Answer::VolumeSet(sound) => {

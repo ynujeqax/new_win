@@ -7,7 +7,7 @@ use new_win::native::quick::{
     wifi::{self, Band, Details, Found, List},
 };
 
-pub(super) const BACK: u16 = 340;
+pub(in crate::workspace::bar) const BACK: u16 = 340;
 const SWITCH: u16 = 341;
 const PROPERTIES: u16 = 342;
 const LEAVE: u16 = 343;

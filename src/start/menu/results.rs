@@ -1,6 +1,8 @@
 //! The selected identity and the visible block are separate. Scrolling alone
 //! never changes what the action column will open.
 use super::{App, Command, Hit, Layout, Menu, Slot, View};
+#[cfg(windows)]
+use crate::native::tasks::Target;
 
 #[derive(Debug, Default)]
 pub(super) struct Selection {
@@ -15,7 +17,11 @@ enum Key {
     App(App),
     #[cfg(windows)]
     Name(crate::start::names::Candidate),
+    #[cfg(windows)]
+    Window(Target),
     Command(Command),
+    Site,
+    Timer,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,6 +99,10 @@ impl Menu {
             Hit::Command(cmd, ..) => Key::Command(cmd),
             #[cfg(windows)]
             Hit::Name(m) => Key::Name(self.name_at(m.index)?.clone()),
+            #[cfg(windows)]
+            Hit::Window(m) => Key::Window(self.windows.get(m.index)?.target),
+            Hit::Site => Key::Site,
+            Hit::Timer => Key::Timer,
         })
     }
     pub(super) fn restore_selection(&mut self) {
@@ -105,6 +115,11 @@ impl Menu {
             (Hit::Command(cmd, ..), Key::Command(old)) => cmd == old,
             #[cfg(windows)]
             (Hit::Name(m), Key::Name(old)) => self.name_at(m.index) == Some(old),
+            #[cfg(windows)]
+            (Hit::Window(m), Key::Window(old)) => {
+                self.windows.get(m.index).is_some_and(|w| w.target == *old)
+            }
+            (Hit::Site, Key::Site) | (Hit::Timer, Key::Timer) => true,
             #[cfg(windows)]
             (Hit::Folder(_), Key::Name(old)) => {
                 App::for_folder(old.item().path()).is_some_and(|app| self.shows_folder(m, &app))

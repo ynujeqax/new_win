@@ -1,7 +1,8 @@
 //! The keys that open the Windows shell open new_win while its bar runs. A
 //! keyboard hook lives in the process of the bar. It changes nothing in
 //! Windows, so the keys are ordinary again once the bar ends, crashes or hangs.
-//! No key is stored or passed on, only the command it stands for.
+//! No key is stored or passed on, only the command it stands for and the moment
+//! when somebody asked for a picture of the screen.
 //! shortcut: Windows shows no keys to the hook while a program of an
 //! administrator is in front. There the keys keep their usual meaning.
 use std::{
@@ -40,6 +41,15 @@ pub enum Command {
     Programs,
     Status,
     Quick,
+    /// The list of what was copied.
+    Copies,
+    /// Steps up or down.
+    Volume(i16),
+    Mute,
+    /// Alt + Tab, forward or back, and every other key until Alt is let go.
+    Switch(bool),
+    Switching(VIRTUAL_KEY, bool),
+    Switched,
     /// The menu of the Start button.
     System,
 }
@@ -72,6 +82,8 @@ struct Keys {
     used: bool,
     /// Keys whose press was taken. Their repeats and release are taken too.
     taken: Vec<VIRTUAL_KEY>,
+    /// Alt is down since Alt + Tab.
+    switching: bool,
 }
 
 /// The settings can leave Win + S to Windows.
@@ -79,6 +91,38 @@ static SEARCH: AtomicBool = AtomicBool::new(true);
 
 pub fn take_search(on: bool) {
     SEARCH.store(on, Ordering::Relaxed);
+}
+
+/// Win + V belongs to Windows as long as new_win keeps no list.
+static COPIES: AtomicBool = AtomicBool::new(false);
+
+pub fn take_copies(on: bool) {
+    COPIES.store(on, Ordering::Relaxed);
+}
+
+/// The settings can leave Alt + Tab to Windows.
+static SWITCHER: AtomicBool = AtomicBool::new(false);
+
+pub fn take_switcher(on: bool) {
+    SWITCHER.store(on, Ordering::Relaxed);
+}
+
+fn modifier(key: VIRTUAL_KEY) -> bool {
+    const KEYS: [VIRTUAL_KEY; 12] = [
+        VK_SHIFT,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+        VK_LWIN,
+        VK_RWIN,
+        VK_CAPITAL,
+    ];
+    KEYS.contains(&key)
 }
 
 fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
@@ -106,6 +150,7 @@ fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
         (true, false, false, false) => match key {
             VK_E => Some(Command::Files),
             VK_S if SEARCH.load(Ordering::Relaxed) => Some(Command::Search),
+            VK_V if COPIES.load(Ordering::Relaxed) => Some(Command::Copies),
             VK_T => Some(Command::Programs),
             VK_B => Some(Command::Status),
             VK_A => Some(Command::Quick),
@@ -118,6 +163,12 @@ fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
 
 impl Keys {
     fn key(&mut self, key: VIRTUAL_KEY, down: bool, held: Held) -> Answer {
+        if let Some(answer) = self.switch(key, down, held) {
+            return answer;
+        }
+        if matches!(key, VK_VOLUME_UP | VK_VOLUME_DOWN | VK_VOLUME_MUTE) {
+            return self.volume(key, down);
+        }
         if matches!(key, VK_LWIN | VK_RWIN) {
             if !down {
                 let alone = std::mem::take(&mut self.alone);
@@ -168,6 +219,67 @@ impl Keys {
     }
 }
 
+impl Keys {
+    /// Windows shows its own large sign when it gets these keys.
+    fn volume(&mut self, key: VIRTUAL_KEY, down: bool) -> Answer {
+        let known = self.taken.iter().position(|k| *k == key);
+        if !down {
+            return Answer {
+                take: known.map(|n| self.taken.swap_remove(n)).is_some(),
+                ..Default::default()
+            };
+        }
+        self.alone = false;
+        if known.is_none() {
+            self.taken.push(key);
+        }
+        Answer {
+            take: true,
+            run: match key {
+                VK_VOLUME_UP => Some(Command::Volume(1)),
+                VK_VOLUME_DOWN => Some(Command::Volume(-1)),
+                _ => known.is_none().then_some(Command::Mute),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// The part of Alt + Tab. A repeat of a held key counts here.
+    fn switch(&mut self, key: VIRTUAL_KEY, down: bool, held: Held) -> Option<Answer> {
+        if matches!(key, VK_MENU | VK_LMENU | VK_RMENU) {
+            let ends = !down && std::mem::take(&mut self.switching);
+            return ends.then_some(Answer {
+                run: Some(Command::Switched),
+                ..Default::default()
+            });
+        }
+        // Its release was missed, for example on the lock screen.
+        self.switching &= held.alt;
+        let begins = key == VK_TAB && !held.win && !held.ctrl && held.alt;
+        let wanted = begins && SWITCHER.load(Ordering::Relaxed);
+        if !down || !(self.switching || wanted) || modifier(key) {
+            return None;
+        }
+        let fresh = !self.taken.contains(&key);
+        if fresh {
+            self.taken.push(key);
+        }
+        self.alone = false;
+        self.switching = true;
+        Some(Answer {
+            take: true,
+            // Alt alone opens the menu of a window, and with Shift it changes
+            // the keyboard layout.
+            mask: fresh,
+            front: false,
+            run: Some(match key {
+                VK_TAB => Command::Switch(!held.shift),
+                key => Command::Switching(key, held.shift),
+            }),
+        })
+    }
+}
+
 type Send = Box<dyn Fn(Command) + std::marker::Send>;
 
 struct Running {
@@ -188,20 +300,49 @@ fn held(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
 }
 
-/// A key without a meaning between the press and the release of the Windows key.
-fn mask() {
-    let key = |flags| INPUT {
+/// A key press or release that the hook leaves alone.
+fn own(key: VIRTUAL_KEY, down: bool) -> INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0xe8),
-                dwFlags: flags,
+                wVk: key,
+                dwFlags: match down {
+                    true => KEYBD_EVENT_FLAGS(0),
+                    false => KEYEVENTF_KEYUP,
+                },
                 dwExtraInfo: OWN,
                 ..Default::default()
             },
         },
-    };
-    let keys = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    }
+}
+
+/// A key without a meaning between the press and the release of the Windows key.
+fn mask() {
+    let none = VIRTUAL_KEY(0xe8);
+    let keys = [own(none, true), own(none, false)];
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+}
+
+/// Ctrl + V for the window in front. The keys that somebody still holds after
+/// a shortcut would make another one of it.
+pub fn paste() {
+    let others = [VK_LWIN, VK_RWIN, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU];
+    let others: Vec<_> = others.into_iter().filter(|&key| held(key)).collect();
+    let mut keys = Vec::new();
+    if !others.is_empty() {
+        let none = VIRTUAL_KEY(0xe8);
+        keys.extend([own(none, true), own(none, false)]);
+        keys.extend(others.into_iter().map(|key| own(key, false)));
+    }
+    let (ctrl, v) = (VK_LCONTROL, VK_V);
+    keys.extend([
+        own(ctrl, true),
+        own(v, true),
+        own(v, false),
+        own(ctrl, false),
+    ]);
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
 }
 
@@ -223,12 +364,14 @@ fn event(message: u32, event: &KBDLLHOOKSTRUCT) -> bool {
         shift: held(VK_SHIFT),
         alt: held(VK_MENU),
     };
+    let key = VIRTUAL_KEY(event.vkCode as u16);
+    if down && (key == VK_SNAPSHOT || key == VK_S && modifiers.win && modifiers.shift) {
+        super::shots::pressed();
+    }
     // The masking key comes back here, so nothing may be borrowed then.
     let answer = RUNNING.with_borrow_mut(|running| {
         let running = running.as_mut()?;
-        let answer = running
-            .keys
-            .key(VIRTUAL_KEY(event.vkCode as u16), down, modifiers);
+        let answer = running.keys.key(key, down, modifiers);
         if answer == Answer::default() {
             return None;
         }
@@ -452,6 +595,66 @@ mod tests {
     }
 
     #[test]
+    fn alt_and_tab_take_every_key_until_alt_is_let_go() {
+        let alt = Held { alt: true, ..NONE };
+        let back = Held { shift: true, ..alt };
+        let mut keys = Keys::default();
+        assert_eq!(keys.key(VK_TAB, true, alt), Answer::default(), "it is off");
+        take_switcher(true);
+        let taken = |mask, run| Answer {
+            mask,
+            ..take(Some(run))
+        };
+        assert_eq!(keys.key(VK_LMENU, true, NONE), Answer::default());
+        assert_eq!(
+            keys.key(VK_TAB, true, alt),
+            taken(true, Command::Switch(true))
+        );
+        assert_eq!(
+            keys.key(VK_TAB, true, alt),
+            taken(false, Command::Switch(true))
+        );
+        assert_eq!(keys.key(VK_TAB, false, alt), take(None));
+        assert_eq!(keys.key(VK_LSHIFT, true, alt), Answer::default());
+        assert_eq!(
+            keys.key(VK_TAB, true, back),
+            taken(true, Command::Switch(false))
+        );
+        let letter = Command::Switching(VK_F4, false);
+        assert_eq!(keys.key(VK_F4, true, alt), taken(true, letter));
+        let end = keys.key(VK_LMENU, false, alt);
+        assert_eq!((end.take, end.run), (false, Some(Command::Switched)));
+        // Both came up after Alt.
+        assert_eq!(keys.key(VK_F4, false, NONE), take(None));
+        assert_eq!(keys.key(VK_TAB, false, NONE), take(None));
+        // Without Tab, Alt and its keys belong to the program.
+        assert_eq!(keys.key(VK_F4, true, alt), Answer::default());
+        assert_eq!(keys.key(VK_LMENU, false, alt), Answer::default());
+        // The release was missed.
+        keys.key(VK_TAB, true, alt);
+        assert_eq!(keys.key(VK_A, true, NONE), Answer::default());
+        for held in [WIN, Held { ctrl: true, ..alt }] {
+            assert_eq!(Keys::default().key(VK_TAB, true, held), Answer::default());
+        }
+        take_switcher(false);
+    }
+
+    #[test]
+    fn a_held_key_turns_the_volume_on_and_mutes_only_once() {
+        let mut keys = Keys::default();
+        for _ in 0..2 {
+            let up = keys.key(VK_VOLUME_UP, true, NONE);
+            assert_eq!(up, take(Some(Command::Volume(1))));
+        }
+        assert_eq!(keys.key(VK_VOLUME_UP, false, NONE), take(None));
+        let mute = |keys: &mut Keys| keys.key(VK_VOLUME_MUTE, true, WIN).run;
+        assert_eq!(mute(&mut keys), Some(Command::Mute));
+        assert_eq!(mute(&mut keys), None);
+        // Somebody pressed it before new_win came.
+        assert_eq!(keys.key(VK_VOLUME_DOWN, false, NONE), Answer::default());
+    }
+
+    #[test]
     fn a_started_program_may_come_to_the_front_after_a_short_press() {
         for key in [VK_E, VK_3] {
             // Either key can go up first.
@@ -500,5 +703,9 @@ mod tests {
         take_search(false);
         assert_eq!(command(VK_S, WIN), None);
         take_search(true);
+        take_copies(true);
+        assert_eq!(command(VK_V, WIN), Some(Command::Copies));
+        assert_eq!(command(VK_V, ctrl), None);
+        take_copies(false);
     }
 }

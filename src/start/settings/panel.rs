@@ -1,5 +1,5 @@
 use super::*;
-use crate::taskbar::{Grouping, Middle, Options};
+use crate::taskbar::{Grouping, Hide, Middle, Options};
 
 pub(super) fn encode(bar: Options) -> String {
     let group = match bar.grouping {
@@ -12,9 +12,23 @@ pub(super) fn encode(bar: Options) -> String {
         Middle::NewWindow => "new",
         Middle::Close => "close",
     };
+    let hide = match bar.hide {
+        Hide::Never => 0,
+        Hide::Always => 1,
+        Hide::Covered => 2,
+    };
     // Written only when changed, so that an earlier version still reads the file.
-    let now = [bar.cpu, bar.gpu, bar.keys, bar.folders, bar.search];
-    let usual = [false, false, Options::KEYS, true, true];
+    let now = [
+        bar.cpu,
+        bar.gpu,
+        bar.keys,
+        bar.folders,
+        bar.search,
+        bar.copies,
+        bar.shots,
+        bar.switcher,
+    ];
+    let usual = [false, false, Options::KEYS, true, true, true, true, true];
     let changed = (0..now.len()).rfind(|&n| now[n] != usual[n]);
     // The first two always stand together.
     let count = changed.map_or(0, |n| n.max(1) + 1);
@@ -23,12 +37,11 @@ pub(super) fn encode(bar: Options) -> String {
         .map(|&on| format!("\t{}", u8::from(on)))
         .collect();
     format!(
-        "B\t{}\t{}\t{group}\t{middle}\t{}\t{}\t{}{more}\n",
+        "B\t{}\t{}\t{group}\t{middle}\t{}\t{}\t{hide}{more}\n",
         bar.height,
         bar.icon,
         u8::from(bar.desktops),
-        u8::from(bar.edge),
-        u8::from(bar.auto_hide)
+        u8::from(bar.edge)
     )
 }
 
@@ -54,7 +67,12 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
     };
     let desktops = flag(parts.next())?;
     let edge = flag(parts.next())?;
-    let auto_hide = flag(parts.next())?;
+    let hide = match parts.next() {
+        Some("0") => Hide::Never,
+        Some("1") => Hide::Always,
+        Some("2") => Hide::Covered,
+        _ => return Err(invalid.into()),
+    };
     let (cpu, gpu) = match parts.next() {
         None => (false, false),
         cpu => (flag(cpu)?, flag(parts.next())?),
@@ -71,6 +89,18 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
         None => true,
         search => flag(search)?,
     };
+    let copies = match parts.next() {
+        None => true,
+        copies => flag(copies)?,
+    };
+    let shots = match parts.next() {
+        None => true,
+        shots => flag(shots)?,
+    };
+    let switcher = match parts.next() {
+        None => true,
+        switcher => flag(switcher)?,
+    };
     if parts.next().is_some() {
         return Err(invalid.into());
     }
@@ -81,12 +111,15 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
         middle,
         desktops,
         edge,
-        auto_hide,
+        hide,
         cpu,
         gpu,
         keys,
         folders,
         search,
+        copies,
+        shots,
+        switcher,
     })
 }
 
@@ -120,12 +153,16 @@ mod tests {
             "B\t48\t24\tunknown\tnone\t1\t1\t0",
             "B\t48\t24\tnever\trun\t1\t1\t0",
             "B\t48\t24\talways\tnone\t2\t1\t0",
+            "B\t48\t24\talways\tnone\t1\t1\t3",
             "B\t48\t24\talways\tnone\t1\t1\t0\textra",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t2",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t2",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t2",
-            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t2",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t2",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t2",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t0",
         ] {
             assert_eq!(
                 super::super::decode(format!("{base}{row}\n").as_bytes())
@@ -138,12 +175,14 @@ mod tests {
         let changed = format!("0\t0\t0\t{}\n", u8::from(!now));
         let explorer = format!("0\t0\t0\t{}\t0\n", u8::from(now));
         let windows = format!("0\t0\t0\t{}\t1\t0\n", u8::from(now));
-        for (cpu, gpu, keys, folders, search, end) in [
-            (false, false, now, true, true, "0\n"),
-            (true, false, now, true, true, "0\t1\t0\n"),
-            (false, false, !now, true, true, changed.as_str()),
-            (false, false, now, false, true, explorer.as_str()),
-            (false, false, now, true, false, windows.as_str()),
+        let list = format!("0\t0\t0\t{}\t1\t1\t0\n", u8::from(now));
+        for (cpu, gpu, keys, folders, search, copies, end) in [
+            (false, false, now, true, true, true, "0\n"),
+            (true, false, now, true, true, true, "0\t1\t0\n"),
+            (false, false, !now, true, true, true, changed.as_str()),
+            (false, false, now, false, true, true, explorer.as_str()),
+            (false, false, now, true, false, true, windows.as_str()),
+            (false, false, now, true, true, false, list.as_str()),
         ] {
             let opt = Options {
                 cpu,
@@ -151,11 +190,32 @@ mod tests {
                 keys,
                 folders,
                 search,
+                copies,
                 ..Default::default()
             };
             let text = encode(opt);
             assert!(text.ends_with(&format!("\t1\t1\t{end}")));
             assert_eq!(decode(text.trim_end()).unwrap(), opt);
+        }
+        let shots = Options {
+            shots: false,
+            ..Default::default()
+        };
+        assert!(encode(shots).ends_with("\t1\t1\t1\t0\n"));
+        assert_eq!(decode(encode(shots).trim_end()).unwrap(), shots);
+        let switcher = Options {
+            switcher: false,
+            ..Default::default()
+        };
+        assert!(encode(switcher).ends_with("\t1\t1\t1\t1\t0\n"));
+        assert_eq!(decode(encode(switcher).trim_end()).unwrap(), switcher);
+        for (hide, end) in [(Hide::Always, "\t1\n"), (Hide::Covered, "\t2\n")] {
+            let opt = Options {
+                hide,
+                ..Default::default()
+            };
+            assert!(encode(opt).ends_with(end));
+            assert_eq!(decode(encode(opt).trim_end()).unwrap(), opt);
         }
         for height in Options::HEIGHTS {
             for icon in Options::ICONS {
@@ -166,7 +226,7 @@ mod tests {
                             icon,
                             grouping,
                             middle,
-                            auto_hide: true,
+                            hide: Hide::Always,
                             edge: false,
                             ..Default::default()
                         };

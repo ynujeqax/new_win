@@ -4,6 +4,7 @@ mod actions;
 mod arrival;
 mod below;
 mod calendar;
+mod copies;
 mod desktops;
 mod flyout;
 mod hint;
@@ -12,6 +13,9 @@ mod jump;
 mod keys;
 mod language;
 mod loads;
+#[cfg(test)]
+mod look;
+mod loud;
 mod monitors;
 mod options;
 pub(super) mod paint;
@@ -19,8 +23,10 @@ mod pins;
 mod preview;
 mod quick;
 mod settings;
+mod shot;
 mod sound;
 mod status;
+mod switcher;
 mod transfers;
 mod tray;
 mod visibility;
@@ -47,7 +53,11 @@ use windows::{
 };
 
 use new_win::{
-    native::{shell, tasks::buttons::Buttons},
+    native::{
+        media::{self, Playing},
+        shell,
+        tasks::buttons::Buttons,
+    },
     start::settings::Store,
     taskbar::{
         Middle, Options,
@@ -77,6 +87,9 @@ const STATUS: u16 = 117;
 const REST: u16 = 118;
 const CPU: u16 = 160;
 const GPU: u16 = 161;
+const TIMER: u16 = 162;
+const MICROPHONE: u16 = 163;
+const CAMERA: u16 = 164;
 /// Program icons beside the arrow.
 const ICONS: u16 = 120;
 const POLL: usize = 1;
@@ -121,6 +134,7 @@ fn run(mut win: Window, stop: Option<Receiver<()>>, writers: Writers) -> Result<
     }
     bar.follow_keys(&win);
     bar.follow_folders(&win);
+    bar.follow_copies(&win);
     below::listen(&win);
     win.timer(POLL, 400);
     visibility::Visibility::sync_timer(&win);
@@ -171,6 +185,11 @@ enum Reply {
     PinsSaved(Option<pins::Order>),
     Networks(Vec<new_win::native::quick::Network>),
     Volume(Option<new_win::taskbar::audio::Level>),
+    /// The program, whether it did what it was asked to, and what it plays.
+    Player(AppKey, bool, Option<Playing>),
+    /// The programs that listen to a microphone, and that use a camera.
+    Listeners(Vec<String>),
+    Viewers(Vec<String>),
     /// Folders pinned in Files, for its panel.
     Places(Vec<new_win::start::paths::Item>),
     About(AppKey, shell::About),
@@ -180,6 +199,13 @@ enum Reply {
     /// Whether a program was started with the dropped files.
     Opened(bool),
     Loads(loads::Answer),
+    /// What was pinned in the list of copied things before.
+    Kept(crate::clipboard::list::Pins),
+    /// What was copied, and the same when it shows the screen.
+    Copied(Option<crate::clipboard::list::Content>, Option<shot::Taken>),
+    ShotSaved(bool),
+    /// Whether something from the list is in the clipboard now.
+    Placed(bool),
 }
 
 enum Overlay {
@@ -192,6 +218,10 @@ enum Overlay {
     Language(Box<language::View>),
     Jump(Box<jump::View>),
     Transfers(transfers::View),
+    Copies(Box<copies::View>),
+    Shot(Box<shot::View>),
+    Windows(Box<switcher::View>),
+    Volume(loud::View),
 }
 struct Bar {
     inventory: Buttons,
@@ -218,9 +248,14 @@ struct Bar {
     origin: HWND,
     /// Windows that ask for attention and were not in front since.
     calls: Vec<HWND>,
+    /// The windows that were in front, the last one first.
+    recent: Vec<HWND>,
+    turn: Option<switcher::Turn>,
     middle: Option<(u16, Option<Target>)>,
     context_press: Option<(u16, Vec<Target>)>,
     popup: Option<preview::Popup>,
+    /// The last program that was asked and plays something.
+    player: Option<(AppKey, Playing)>,
     hint: Option<hint::Hint>,
     overlay: Option<Overlay>,
     /// The desktops panel waits for its first answer.
@@ -228,9 +263,12 @@ struct Bar {
     pictures: desktops::Pictures,
     /// The last answers for quick settings, so that they open filled in.
     known: quick::Known,
+    /// Hears when a program takes a camera. No test asks for it.
+    camera: Option<new_win::native::desktops::Watch>,
     loads: loads::Loads,
     keys: Option<new_win::native::keys::Hook>,
     folders: Option<new_win::native::folders::Claim>,
+    copies: copies::Copies,
     /// Files windows that copy or move something, also closed ones.
     transfers: transfers::Found,
     programs: tray::Icons,
@@ -284,6 +322,9 @@ impl Bar {
         }
         for id in [
             TRAY,
+            TIMER,
+            MICROPHONE,
+            CAMERA,
             LANGUAGE,
             NETWORK,
             AUDIO,
@@ -299,10 +340,12 @@ impl Bar {
         if !cfg!(test) {
             let send = jobs.sender();
             let follow = move || {
-                new_win::native::audio::Audio::follow(|level| {
+                let volume = |level| {
                     send(Reply::Volume(level));
                     true
-                });
+                };
+                let listening = |programs| send(Reply::Listeners(programs));
+                new_win::native::audio::Audio::follow(volume, listening);
             };
             // Without this thread the speaker only shows no level.
             let _ = std::thread::Builder::new()
@@ -328,17 +371,22 @@ impl Bar {
             front: HWND::default(),
             origin: HWND::default(),
             calls: Vec::new(),
+            recent: Vec::new(),
+            turn: None,
             middle: None,
             context_press: None,
             popup: None,
+            player: None,
             hint: None,
             overlay: None,
             opening: false,
             pictures: HashMap::new(),
             known: Default::default(),
+            camera: (!cfg!(test)).then(new_win::native::camera::watch).flatten(),
             loads: Default::default(),
             keys: None,
             folders: None,
+            copies: Default::default(),
             transfers: Default::default(),
             programs: Default::default(),
             pins: Default::default(),
@@ -389,6 +437,7 @@ impl Bar {
         }
         self.name_desktop();
         self.name_network();
+        self.name_viewers();
         self.poll_loads(win);
         self.poll_transfers(win);
         if !win.primary()
@@ -417,6 +466,9 @@ impl Bar {
                 Reply::Below(scene) => self.looked(win, scene),
                 Reply::Inventory(result) => {
                     self.loading = false;
+                    if let Ok(tasks) = &result {
+                        self.windows_left(win, tasks);
+                    }
                     if let Ok(tasks) = result
                         && self.inventory.update(tasks)
                     {
@@ -488,6 +540,10 @@ impl Bar {
                     }
                 }
                 Reply::Loads(answer) => self.loads_ready(win, answer),
+                Reply::Kept(pins) => self.kept(win, pins),
+                Reply::Copied(content, taken) => self.copied(win, content, taken),
+                Reply::ShotSaved(done) => self.shot_saved(win, done),
+                Reply::Placed(done) => self.placed(win, done),
                 Reply::Place(false) => self.place_missing(win),
                 Reply::Command(true) | Reply::IconSaved(true) => {}
                 Reply::IconSaved(false) => win.error(win.tr(
@@ -502,6 +558,14 @@ impl Bar {
                 Reply::DesktopName(name) => self.desktop_named(win, name),
                 Reply::Networks(list) => self.network_named(win, list),
                 Reply::Volume(level) => self.sound_heard(win, level),
+                Reply::Player(app, done, now) => {
+                    self.player_ready(win, app, now);
+                    if !done {
+                        self.command_error(win)
+                    }
+                }
+                Reply::Listeners(programs) => self.listeners_changed(win, programs),
+                Reply::Viewers(programs) => self.viewers_changed(win, programs),
                 Reply::Quick(answer) => {
                     let bell = self.known.notifies();
                     if self.quick_ready(win, answer).is_err() {
@@ -674,6 +738,10 @@ impl Bar {
             Overlay::Language(v) => Some(&v.panel),
             Overlay::Jump(v) => Some(&v.panel),
             Overlay::Transfers(v) => Some(&v.panel),
+            Overlay::Copies(v) => Some(&v.panel),
+            Overlay::Shot(v) => Some(&v.panel),
+            Overlay::Windows(v) => Some(&v.panel),
+            Overlay::Volume(v) => Some(&v.panel),
         }
     }
     fn panel_mut(&mut self) -> Option<&mut flyout::Panel> {
@@ -687,6 +755,10 @@ impl Bar {
             Overlay::Language(v) => Some(&mut v.panel),
             Overlay::Jump(v) => Some(&mut v.panel),
             Overlay::Transfers(v) => Some(&mut v.panel),
+            Overlay::Copies(v) => Some(&mut v.panel),
+            Overlay::Shot(v) => Some(&mut v.panel),
+            Overlay::Windows(v) => Some(&mut v.panel),
+            Overlay::Volume(v) => Some(&mut v.panel),
         }
     }
     /// The button that closes the open panel again.
@@ -699,8 +771,18 @@ impl Bar {
             Overlay::Icons(_) => Some(TRAY),
             Overlay::Language(_) => Some(LANGUAGE),
             Overlay::Transfers(v) => Some(v.panel.from),
-            Overlay::Settings(_) | Overlay::Jump(_) => None,
+            Overlay::Settings(_)
+            | Overlay::Jump(_)
+            | Overlay::Copies(_)
+            | Overlay::Shot(_)
+            | Overlay::Windows(_)
+            | Overlay::Volume(_) => None,
         }
+    }
+    /// A panel that somebody has opened, not the card of a screenshot.
+    fn busy(&self) -> bool {
+        let passing = |v: &Overlay| matches!(v, Overlay::Shot(_) | Overlay::Volume(_));
+        self.overlay.as_ref().is_some_and(|v| !passing(v))
     }
     fn hide_panel(&mut self, win: &Window) {
         let Some(from) = self.panel().map(|p| p.from) else {
@@ -794,11 +876,49 @@ impl Bar {
         if let Some(group) = self.group(id) {
             let first = group.windows.first();
             let icon = first.and_then(|t| self.icons.get(&t.target)?.clone());
-            self.popup = preview::Popup::new(win, id, group, icon, offset, keyboard).ok();
+            let player = self.player.as_ref().filter(|(app, _)| *app == group.app);
+            let player = player.map(|(_, now)| now);
+            self.popup = preview::Popup::new(win, id, group, icon, offset, keyboard, player).ok();
             drop(before);
             if self.popup.is_some() {
                 win.timer(preview::LEAVE, 60);
             }
+        }
+    }
+
+    /// Asks the program of this button what it plays, and before that to do
+    /// something. The answer is mostly there when the preview opens.
+    /// shortcut: a preview that stays open does not hear when the program
+    /// stops by itself. Ask again from time to time when this confuses somebody.
+    fn ask_player(&self, id: u16, command: Option<(String, media::Command)>) {
+        if let Some(app) = self.group(id).map(|group| group.app.clone())
+            && matches!(app, AppKey::App(_) | AppKey::Image(_))
+            && !cfg!(test)
+        {
+            self.jobs.submit(move || {
+                let (done, now) = media::of(&app, command);
+                Reply::Player(app, done, now)
+            });
+        }
+    }
+
+    fn player_ready(&mut self, win: &Window, app: AppKey, now: Option<Playing>) {
+        let group = self.popup.as_ref().and_then(|p| self.group(p.from));
+        let shown = group.is_some_and(|group| group.app == app);
+        self.player = now.map(|now| (app, now));
+        let next = self.player.as_ref().map(|(_, now)| now);
+        let Some(popup) = self.popup.as_ref().filter(|p| shown && p.plays() != next) else {
+            return;
+        };
+        let (selected, stop) = (popup.selected, popup.stop);
+        self.renew(win);
+        if let Some(popup) = &mut self.popup {
+            popup.selected = selected.min(popup.tasks.len() - 1);
+            popup.stop = stop;
+            if popup.chosen() == 0 {
+                popup.stop = 0;
+            }
+            popup.highlight();
         }
     }
 
@@ -807,6 +927,10 @@ impl Bar {
         let Some(popup) = &mut self.popup else {
             return;
         };
+        if let Some(command) = popup.tapped(id) {
+            let from = popup.from;
+            return self.ask_player(from, Some(command));
+        }
         let (from, offset, len) = (popup.from, popup.offset, popup.tasks.len());
         let keyboard = popup.keyboard;
         if id == PREVIOUS || id == NEXT {
@@ -920,6 +1044,14 @@ impl Bar {
                 self.jump_click(win, id);
             } else if let Some(Overlay::Transfers(_)) = &self.overlay {
                 self.transfers_click(win, id);
+            } else if let Some(Overlay::Copies(_)) = &self.overlay {
+                if self.copies_click(win, id).is_err() {
+                    self.hide_panel(win)
+                }
+            } else if let Some(Overlay::Shot(_)) = &self.overlay {
+                self.shot_click(win, id);
+            } else if let Some(Overlay::Windows(_)) = &self.overlay {
+                self.windows_click(win, id);
             } else if let Some(Overlay::Sound(v)) = &mut self.overlay {
                 let action = v.click(win, id, false);
                 self.sound_action(win, action);
@@ -953,7 +1085,10 @@ impl Bar {
             return Ok(());
         }
         let same = closing == Some(id) || self.toggle() == Some(id);
-        self.hide_panel(win);
+        // Somebody can bring up the window that gets the screenshot.
+        if self.busy() || self.group(id).is_none() {
+            self.hide_panel(win);
+        }
         self.opening &= id == DESKTOPS;
         if same {
             if keys::start().is_some() {
@@ -999,6 +1134,27 @@ impl Screen for Bar {
                 self.visibility(win, true);
                 self.tick(win, true);
             }
+            // The side button of the mouse. It closes no panel.
+            Event::Travel(true, _) => {
+                let id = match &self.overlay {
+                    Some(Overlay::Sound(_)) => sound::BACK,
+                    Some(Overlay::Quick(_)) => quick::BACK,
+                    Some(Overlay::Settings(_)) => options::BACK,
+                    _ => 0,
+                };
+                if self.panel().is_some_and(|panel| panel.contains(id)) {
+                    self.click(win, id)?;
+                }
+            }
+            Event::Copied => win.timer(copies::READ, 120),
+            Event::Timer(copies::READ) => self.read_copied(win),
+            Event::Timer(copies::PASTE) => self.paste(win),
+            Event::Timer(shot::LEAVE) => self.shot_leaves(win),
+            Event::Timer(switcher::SHOW) => self.open_windows(win),
+            Event::Timer(loud::LEAVE) => self.volume_leaves(win),
+            Event::Change(copies::SEARCH) => self.copies_typed(win),
+            Event::CountDown(seconds) => self.count_down(win, seconds),
+            Event::Timer(status::COUNT) => self.renew_timer(win),
             Event::Timer(POLL) => {
                 if !super::window::held(VK_LBUTTON) {
                     self.held = None;
@@ -1007,6 +1163,7 @@ impl Screen for Bar {
                     self.middle = None;
                 }
                 self.watch_move(win);
+                self.watch_windows(win);
                 self.renew_hint(win);
                 if let Some(panel) = self.panel_mut() {
                     panel.renew_hint(win);
@@ -1038,6 +1195,7 @@ impl Screen for Bar {
             }
             // A burst of notifications ends in a single inventory.
             Event::WindowsChanged => {
+                self.note_front();
                 self.stale = true;
                 self.mark_panel(win, START);
                 win.timer(CHANGED, 80);
@@ -1112,6 +1270,12 @@ impl Screen for Bar {
                     Some(Overlay::Language(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Jump(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Transfers(v)) => v.panel.scroll(win, delta),
+                    Some(Overlay::Shot(_) | Overlay::Windows(_) | Overlay::Volume(_)) => {}
+                    Some(Overlay::Copies(_)) => {
+                        if self.copies_scroll(win, delta).is_err() {
+                            self.hide_panel(win)
+                        }
+                    }
                     Some(Overlay::Desktops(_)) => {
                         if self.desktops_scroll(win, delta).is_err() {
                             self.hide_panel(win)
@@ -1137,6 +1301,7 @@ impl Screen for Bar {
                 visibility::Visibility::sync_timer(win);
                 self.follow_keys(win);
                 self.follow_folders(win);
+                self.follow_copies(win);
                 self.status.refresh(win);
             }
             Event::PinsChanged => self.reload_pins(win),
@@ -1161,7 +1326,11 @@ impl Screen for Bar {
                 self.icon_menu(win, id, point)
             }
             Event::Context(id, point) if id >= flyout::FIRST_ID => {
-                if self.desktops_context(win, id, point).is_err() {
+                let done = match &self.overlay {
+                    Some(Overlay::Copies(_)) => self.copies_context(win, id, point),
+                    _ => self.desktops_context(win, id, point),
+                };
+                if done.is_err() {
                     self.hide_panel(win)
                 }
             }
@@ -1196,6 +1365,14 @@ impl Screen for Bar {
             Some(Overlay::Language(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Jump(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Transfers(v)) => v.panel.pointer(id, msg),
+            Some(Overlay::Shot(_)) => self.shot_pointer(win, id, msg),
+            Some(Overlay::Windows(v)) => v.panel.pointer(id, msg),
+            Some(Overlay::Volume(_)) => {}
+            Some(Overlay::Copies(_)) => {
+                if self.copies_pointer(win, id, msg).is_err() {
+                    self.hide_panel(win)
+                }
+            }
             // Together with the icons on the bar, see above.
             Some(Overlay::Icons(_)) => {}
             Some(Overlay::Desktops(_)) => {
@@ -1260,9 +1437,10 @@ impl Screen for Bar {
                 self.hovered = id;
                 let named = self.hint.take().is_some();
                 win.stop_timer(preview::SHOW);
-                if self.panel().is_some() || self.held.is_some() || self.middle.is_some() {
+                if self.busy() || self.held.is_some() || self.middle.is_some() {
                 } else if self.group(id).is_some() {
                     if self.popup.as_ref().is_none_or(|p| p.from != id) {
+                        self.ask_player(id, None);
                         win.timer(preview::SHOW, if self.popup.is_some() { 100 } else { 320 });
                     }
                 } else if id != 0 && id < preview::CARD {
@@ -1306,6 +1484,18 @@ impl Screen for Bar {
             self.transfers_key(win, key, mods.shift);
             return true;
         }
+        if let Some(Overlay::Copies(_)) = &self.overlay {
+            return self.copies_key(win, key, mods).unwrap_or_else(|_| {
+                self.hide_panel(win);
+                true
+            });
+        }
+        if let Some(Overlay::Shot(_)) = &self.overlay
+            && id >= flyout::FIRST_ID
+        {
+            self.shot_key(win, key, mods.shift);
+            return true;
+        }
         if let Some(Overlay::Quick(_)) = &self.overlay {
             if self.quick_key(win, key, mods.shift).is_err() {
                 self.hide_panel(win);
@@ -1339,19 +1529,10 @@ impl Screen for Bar {
                     win.focus(from);
                 }
                 VK_RETURN | VK_SPACE => {
-                    let base = if popup.closing {
-                        preview::CLOSE
-                    } else {
-                        preview::CARD
-                    };
-                    let id = base + popup.selected as u16;
+                    let id = popup.chosen();
                     self.preview_action(win, id);
                 }
-                VK_TAB => {
-                    popup.keyboard = true;
-                    popup.closing = !popup.closing;
-                    popup.highlight();
-                }
+                VK_TAB => popup.next_stop(),
                 VK_RIGHT | VK_LEFT => {
                     let direction = if key == VK_RIGHT { 1 } else { -1 };
                     let current = popup.selected + popup.offset;
@@ -1370,7 +1551,7 @@ impl Screen for Bar {
                     if let Some(p) = &mut self.popup {
                         p.keyboard = true;
                         p.selected = next - p.offset;
-                        p.closing = false;
+                        p.stop = 0;
                         p.highlight();
                     }
                 }
@@ -1381,7 +1562,10 @@ impl Screen for Bar {
         match key {
             VK_F5 => self.tick(win, true),
             VK_ESCAPE => bring(self.origin),
-            VK_UP if self.group(id).is_some() => self.show(win, id, 0, true),
+            VK_UP if self.group(id).is_some() => {
+                self.ask_player(id, None);
+                self.show(win, id, 0, true)
+            }
             _ => return false,
         }
         true
@@ -1663,6 +1847,41 @@ mod tests {
                 tasks.len()
             };
             settle(&mut bar, &mut tasks);
+            bar.show(&win, FIRST, 0, false);
+
+            // What the program plays has a row, and the keyboard reaches it.
+            use media::Command::*;
+            let song = Playing {
+                app: "player".into(),
+                title: "Song".into(),
+                commands: vec![Pause, Next],
+                ..Default::default()
+            };
+            bar.player_ready(&win, AppKey::Manager, Some(song.clone()));
+            assert_eq!(bar.popup.as_ref().unwrap().plays(), None);
+            bar.player_ready(&win, AppKey::Files, Some(song.clone()));
+            let popup = bar.popup.as_mut().unwrap();
+            assert_eq!(popup.plays(), Some(&song));
+            let (pause, next) = (preview::PLAYER + 1, preview::PLAYER + 2);
+            assert_eq!(popup.tapped(next), Some(("player".into(), Next)));
+            assert_eq!(popup.tapped(preview::PLAYER), None);
+            let mut stop = || {
+                popup.next_stop();
+                popup.chosen()
+            };
+            let stops = [stop(), stop(), stop(), stop(), stop(), stop()];
+            let around = [preview::CLOSE, pause, next, preview::CARD];
+            assert_eq!((&stops[..4], stops[5]), (&around[..], pause));
+            // The keyboard stays on the button while its sign changes, and has
+            // a place when the row goes.
+            let paused = Playing {
+                commands: vec![Play, Next],
+                ..song
+            };
+            bar.player_ready(&win, AppKey::Files, Some(paused));
+            assert_eq!(bar.popup.as_ref().unwrap().chosen(), pause);
+            bar.player_ready(&win, AppKey::Files, None);
+            assert_eq!(bar.popup.as_ref().unwrap().chosen(), preview::CARD);
             bar.show(&win, FIRST, 0, false);
             assert!(bar.popup.is_some());
 

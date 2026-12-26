@@ -70,6 +70,15 @@ fn programs(store: Option<&Store>) -> Option<(Box<Index>, usize)> {
     Some((Box::new(index), found.skipped))
 }
 
+/// Where the icon of an open window comes from. Our own windows have marks.
+fn icon_id(task: &tasks::Task) -> Option<String> {
+    match &task.app {
+        tasks::AppKey::Image(path) => Some(path.to_str()?.into()),
+        tasks::AppKey::App(id) => Some(id.clone()),
+        _ => None,
+    }
+}
+
 /// Opens Start, or only prepares it for the taskbar when `ahead`. Returns true
 /// if this process had it on the screen.
 pub fn open(settings: bool, ahead: bool) -> Result<bool> {
@@ -136,6 +145,8 @@ enum Reply {
     Power(bool),
     Icons(u32, Vec<(String, Icon)>),
     Sources(Vec<(String, Option<shell::Source>)>),
+    /// What is open now, for the search.
+    Windows(Vec<tasks::Task>),
     Saved(changes::WriteResult, Notice),
     Taskbar(Notice),
     /// A pinned folder cannot be opened now.
@@ -158,6 +169,9 @@ enum PressedTarget {
     App(App),
     Group(u64),
     Command(Command),
+    Window(tasks::Target),
+    Site(String),
+    Timer(u32),
 }
 
 struct Ui {
@@ -342,6 +356,7 @@ impl Ui {
         if !self.arriving {
             self.window.uncover();
         }
+        self.worker(|| Reply::Windows(tasks::snapshot().unwrap_or_default()));
     }
 
     /// Puts the window on the screen once everything in it is there.
@@ -488,6 +503,25 @@ impl Ui {
         }
     }
 
+    /// To the window or the site of this result, or starts its timer.
+    fn go(&mut self, id: u16) {
+        // No test opens the browser, takes the keyboard from somebody or rings.
+        match self.slot_for(id) {
+            Some(Slot::Window(task, _)) => {
+                let target = task.target;
+                self.perform(move || cfg!(test) || target.activate(false));
+            }
+            Some(Slot::Site(site)) => {
+                let site = site.clone();
+                self.perform(move || cfg!(test) || shell::open_uri(site.url()).is_ok());
+            }
+            Some(Slot::Timer(seconds)) => {
+                self.perform(move || cfg!(test) || tasks::start_timer(seconds));
+            }
+            _ => {}
+        }
+    }
+
     /// Sends the text to the engine of the last time, or asks for one.
     fn search_web(&mut self, choose: bool) {
         use new_win::start::web::{Engine, WebSearch};
@@ -570,6 +604,14 @@ impl Ui {
             return;
         }
         let mut ids = Vec::new();
+        for i in 0..menu.visible() {
+            if let Some(Slot::Window(task, _)) = menu.slot(i)
+                && let Some(id) = icon_id(task)
+                && self.tried.insert(id.clone())
+            {
+                ids.push(id);
+            }
+        }
         let mut queue = |app: &App| {
             // A command has its glyph.
             let wanted = menu.catalog().available(app) && app.command().is_none();
@@ -608,6 +650,7 @@ impl Ui {
             Reply::Associated(revision, outcome) => self.associated(revision, outcome),
             Reply::Names(index) => self.receive_names(index),
             Reply::Sources(found) => self.sources.extend(found),
+            Reply::Windows(open) => self.update_targets(|ui| ui.menu.replace_windows(open)),
             Reply::Path(reply) => self.receive_path(reply),
             Reply::Picked(picked) => self.picked(picked),
             Reply::Import(result) => self.imported(result),
@@ -846,6 +889,22 @@ impl Ui {
         }
     }
 
+    /// The side button of the mouse. Unlike Escape it neither closes Start nor
+    /// clears the search.
+    fn step_back(&mut self) {
+        if self.power.open() {
+            self.power_back();
+        } else if self.log.open {
+            self.history_action(DISMISS);
+        } else if self.editor.is_some() {
+            self.editor_action(ALL);
+        } else if self.group.is_some() {
+            self.group_back();
+        } else if self.menu.details() || self.menu.escape() == Escape::Back {
+            self.back();
+        }
+    }
+
     fn slot_for(&self, id: u16) -> Option<Slot<'_>> {
         let index = match id {
             // It is about the best match, whichever row is selected.
@@ -879,6 +938,9 @@ impl Ui {
             Slot::Group(g) => PressedTarget::Group(g.id),
             Slot::Command(cmd, _) => PressedTarget::Command(cmd),
             Slot::Name(candidate) => PressedTarget::Name(self.paths.revision(), candidate.clone()),
+            Slot::Window(task, _) => PressedTarget::Window(task.target),
+            Slot::Site(site) => PressedTarget::Site(site.url().into()),
+            Slot::Timer(seconds) => PressedTarget::Timer(seconds),
         })
     }
 
@@ -964,9 +1026,10 @@ impl Ui {
         if self.answer_tool(id) || self.path_action(id) || self.result_action(id) {
             return;
         }
-        if let Some(Slot::Command(cmd, _)) = self.slot_for(id) {
-            self.run(cmd);
-            return;
+        match self.slot_for(id) {
+            Some(Slot::Command(cmd, _)) => return self.run(cmd),
+            Some(Slot::Window(..) | Slot::Site(_) | Slot::Timer(_)) => return self.go(id),
+            _ => {}
         }
         if self.group_for(id).is_some() {
             self.open_group(id);
@@ -1047,7 +1110,10 @@ impl Ui {
         if !(FIRST..SORT).contains(&id) {
             return Ok(());
         }
-        if matches!(self.slot_for(id), Some(Slot::Name(_))) {
+        if matches!(
+            self.slot_for(id),
+            Some(Slot::Name(_) | Slot::Window(..) | Slot::Site(_) | Slot::Timer(_))
+        ) {
             self.choose_result(usize::from(id - FIRST), true);
             return Ok(());
         }
@@ -1152,7 +1218,13 @@ impl Ui {
             let label = tr("Pin to Start", "Закріпити в меню «Пуск»");
             Row::command(2, label, "\u{e718}")
         });
+        let removal = source::removal(&app, source.as_ref());
+        rows.extend(self.removal_rows(removal.as_ref()));
         let choice = self.tile_menu(id, rows)?;
+        if let Some(removal) = removal.filter(|_| choice as u16 == source::REMOVAL) {
+            self.remove_program(removal);
+            return Ok(());
+        }
         if self.source_command(choice as u16, &app, source) {
             return Ok(());
         }
@@ -1467,9 +1539,14 @@ impl Ui {
                 } else if self.menu.page() == 0
                     && self.menu.selected_slot() == Some(0)
                     && !self.menu.ambiguous()
-                    && matches!(self.menu.selected(), Some(Slot::Name(_)))
+                    && matches!(
+                        self.menu.selected(),
+                        Some(Slot::Name(_) | Slot::Window(..) | Slot::Site(_) | Slot::Timer(_))
+                    )
                 {
-                    self.path_action(PRIMARY);
+                    if !self.path_action(PRIMARY) {
+                        self.go(PRIMARY);
+                    }
                 } else if let Some(cmd) = self.menu.default_command() {
                     self.run(cmd);
                 } else if self.menu.view() == View::Results
@@ -1533,6 +1610,16 @@ impl Ui {
             // Keyboard navigation must be able to reach the final set of controls.
             self.finish_resize();
             self.redraw()?;
+        }
+        if matches!(msg.message, WM_XBUTTONUP | WM_NCXBUTTONUP) {
+            let held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) < 0 };
+            let back = msg.wParam.0 >> 16 & 0xffff == usize::from(XBUTTON1);
+            if back && !held(VK_LBUTTON) && !held(VK_RBUTTON) && !self.composing {
+                self.step_back();
+                self.redraw()?;
+            }
+            // Windows would make a key for the browser of it.
+            return Ok(());
         }
         let id = self.window.id(msg.hwnd);
         self.leave_layer(id, msg)?;

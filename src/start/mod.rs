@@ -16,6 +16,7 @@ pub mod reorder;
 pub mod scope;
 pub mod search;
 pub mod settings;
+pub mod timer;
 pub mod web;
 
 use commands::Command;

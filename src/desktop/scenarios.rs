@@ -166,6 +166,9 @@ fn names(ui: &Ui) -> Vec<String> {
             Slot::Group(group) => group.name.clone(),
             Slot::Command(cmd, _) => cmd.name(Language::English).into(),
             Slot::Name(_) => "file".into(),
+            Slot::Window(task, _) => task.label().into(),
+            Slot::Site(site) => site.url().into(),
+            Slot::Timer(seconds) => format!("{seconds} s"),
         })
         .collect()
 }
@@ -996,6 +999,129 @@ fn the_web_asks_for_an_engine_once_and_then_names_it() -> Result<()> {
         assert!(ui.closing);
         assert_eq!(saved(), Some(Engine::DuckDuckGo));
         assert_eq!(profile.saved().len(), 5);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_typed_address_opens_and_never_takes_the_place_of_a_program() -> Result<()> {
+    unseen(|| {
+        let profile = Profile::new("site", apps(&["Draw.io", "Alpha"]), Vec::new());
+        let mut ui = profile.open()?;
+        typed(&mut ui, "github.co")?;
+        assert_eq!(names(&ui), ["https://github.co"]);
+        typed(&mut ui, "m")?;
+        assert_eq!(names(&ui), ["https://github.com"]);
+        assert!(ui.window.text(PRIMARY).starts_with("Open in browser · "));
+        press(&mut ui, VK_RETURN)?;
+        assert!(ui.launching);
+        settle(&mut ui)?;
+        assert!(ui.closing);
+        drop(ui);
+
+        let mut ui = profile.open()?;
+        typed(&mut ui, "draw.io")?;
+        assert_eq!(names(&ui), ["Draw.io", "https://draw.io"]);
+        assert_eq!(ui.menu.default_target().unwrap().name, "Draw.io");
+        // The second row opens the site.
+        press(&mut ui, VK_DOWN)?;
+        press(&mut ui, VK_DOWN)?;
+        assert!(matches!(ui.menu.selected(), Some(Slot::Site(_))));
+        press(&mut ui, VK_RETURN)?;
+        settle(&mut ui)?;
+        assert!(ui.closing);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_side_button_of_the_mouse_leaves_one_level_but_never_start_itself() -> Result<()> {
+    unseen(|| {
+        let group = Pin::Group(Group {
+            id: 1,
+            name: "Work".into(),
+            members: apps(&["Alpha", "Beta"]),
+        });
+        let known = apps(&["Files", "Alpha", "Beta"]);
+        let profile = Profile::new("side", known, vec![Pin::App(app("Files")), group]);
+        let mut ui = profile.open()?;
+        let side = |ui: &mut Ui, button: u16| {
+            let _keys = Keys::plain()?;
+            send(ui, WM_XBUTTONUP, usize::from(button) << 16, 0)
+        };
+        ui.window.focus(FIRST + 1);
+        press(&mut ui, VK_RETURN)?;
+        side(&mut ui, XBUTTON2)?;
+        assert!(ui.group.is_some());
+        side(&mut ui, XBUTTON1)?;
+        assert!(ui.group.is_none());
+        click(&mut ui, ALL)?;
+        assert!(ui.menu.view() == View::Catalog);
+        side(&mut ui, XBUTTON1)?;
+        assert!(ui.menu.view() == View::Home);
+        typed(&mut ui, "alpha")?;
+        side(&mut ui, XBUTTON1)?;
+        assert_eq!(names(&ui), ["Alpha"]);
+        press(&mut ui, VK_ESCAPE)?;
+        side(&mut ui, XBUTTON1)?;
+        assert!(!ui.closing && ui.menu.view() == View::Home);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_timer_starts_from_its_words_and_yields_to_a_program() -> Result<()> {
+    unseen(|| {
+        let profile = Profile::new("timer", apps(&["Timer", "Alpha"]), Vec::new());
+        let mut ui = profile.open()?;
+        typed(&mut ui, "timer")?;
+        // The settings of Windows know this word too.
+        assert_eq!(names(&ui)[..2], ["Timer", "300 s"]);
+        assert_eq!(ui.menu.default_target().unwrap().name, "Timer");
+        typed(&mut ui, " 1:30")?;
+        assert_eq!(names(&ui), ["90 s"]);
+        assert!(ui.window.text(PRIMARY).starts_with("Start timer · "));
+        press(&mut ui, VK_RETURN)?;
+        settle(&mut ui)?;
+        assert!(ui.closing);
+        Ok(())
+    })
+}
+
+#[test]
+fn an_open_window_is_found_by_its_title_after_the_programs() -> Result<()> {
+    unseen(|| {
+        let profile = Profile::new("windows", apps(&["Telegram", "Alpha"]), Vec::new());
+        let mut ui = profile.open()?;
+        let target = tasks::Target::capture(ui.window.handle).unwrap();
+        let task = |title: &str| tasks::Task {
+            target,
+            app: tasks::AppKey::Window(target),
+            title: title.into(),
+            active: false,
+        };
+        ui.receive(Reply::Windows(vec![
+            task("Budget 2027 - Sheets"),
+            task("Telegram"),
+        ]));
+        typed(&mut ui, "tele")?;
+        assert_eq!(names(&ui), ["Telegram", "Telegram"]);
+        // Enter still starts the program.
+        assert_eq!(ui.menu.default_target().unwrap().name, "Telegram");
+        ui.window.clear();
+        typed(&mut ui, "2027")?;
+        assert_eq!(names(&ui), ["Budget 2027 - Sheets"]);
+        assert!(ui.window.text(PRIMARY).starts_with("Go to window · "));
+        // A guess leads to no window.
+        ui.window.clear();
+        typed(&mut ui, "bugdet")?;
+        assert!(names(&ui).is_empty());
+        ui.window.clear();
+        typed(&mut ui, "budget")?;
+        press(&mut ui, VK_RETURN)?;
+        assert!(ui.launching);
+        settle(&mut ui)?;
+        assert!(ui.closing);
         Ok(())
     })
 }

@@ -419,6 +419,78 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             block(dc, r, p(12), t.field);
             crate::ink::ring(dc, r, p(12), p(2), t.accent);
         }
+        Style::Window(mark, current) => {
+            let (round, chosen) = (p(18), current && t.contrast);
+            if chosen {
+                block(dc, r, round, t.selected);
+            } else if current {
+                crate::ink::framed(dc, r, round, lit(0xbaabff2e), t.accent);
+            } else if let Some(veil) = state.veil() {
+                block(dc, r, round, veil);
+            }
+            let ink = if chosen { t.selected_text } else { t.text };
+            let icon = |side: i32, left: i32, top: i32| RECT {
+                left,
+                top,
+                right: left + side,
+                bottom: top + side,
+            };
+            let draw = |place: RECT| match &node.art {
+                Some(art) => art.0.centred(dc, place),
+                None => {
+                    let side = place.right - place.left;
+                    if mark == super::super::paint::Mark::App {
+                        return sign(dc, place, "\u{ecaa}", t, side, ink);
+                    }
+                    super::super::paint::brand(dc, mark, t, ink, (place.left, place.top), side);
+                }
+            };
+            draw(icon(p(16), r.left + p(12), r.top + p(9)));
+            // Below the live picture, for a window that has none.
+            let side = p(32);
+            let middle = (r.top + p(34) + r.bottom - p(8) - side) / 2;
+            draw(icon(side, (r.left + r.right - side) / 2, middle));
+            let head = RECT {
+                left: r.left + p(35),
+                right: r.right - p(12),
+                bottom: r.top + p(34),
+                ..r
+            };
+            let faint = if t.contrast { ink } else { t.faint };
+            label(dc, head, &node.value, t.small, faint, DT_RIGHT);
+            let end = if node.value.is_empty() { 0 } else { p(18) };
+            let head = RECT {
+                right: head.right - end,
+                ..head
+            };
+            label(dc, head, &node.label, t.small, ink, DT_LEFT);
+        }
+        Style::Shot => {
+            if let Some(art) = &node.art {
+                crate::ink::picture(dc, r, p(20), &art.0, true);
+            }
+            if let Some(veil) = state.veil() {
+                block(dc, r, p(20), veil);
+            }
+            crate::ink::ring(dc, r, p(20), p(1), t.edge(0xffffff29));
+            if state.focus {
+                crate::ink::ring(dc, inset(r, p(2)), p(16), p(2), t.accent);
+            }
+        }
+        Style::Search(typing) => {
+            block(dc, r, p(16), t.field);
+            let (width, line) = match typing {
+                true => (p(2), t.accent),
+                false => (p(1), t.edge(0xffffff1c)),
+            };
+            crate::ink::ring(dc, r, p(16), width, line);
+            let place = RECT {
+                left: r.left + p(10),
+                right: r.left + p(28),
+                ..r
+            };
+            sign(dc, place, &node.label, t, p(16), tone(0xffffffa0));
+        }
         Style::Progress(now) => {
             let line = (r.left, r.top, r.right - r.left, r.bottom - r.top);
             super::super::paint::progress(dc, line, now, t, t.text, 0xffffff1e);
@@ -439,6 +511,18 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 } else {
                     block(dc, bar, p(4), rgba(0xffffff17));
                 }
+            }
+        }
+        Style::Bar(value) => {
+            let round = r.bottom - r.top;
+            block(dc, r, round, t.fill(0xffffff1f));
+            let right = r.left + ((r.right - r.left) * i32::from(value) + 50) / 100;
+            if t.contrast {
+                crate::ink::ring(dc, r, round, 1, t.text);
+            }
+            if value > 0 {
+                let right = right.max(r.left + round);
+                block(dc, RECT { right, ..r }, round, t.accent);
             }
         }
         Style::Slider(value) => {
@@ -492,7 +576,9 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
     }
     let current = matches!(
         node.style,
-        Style::Row { current: true, .. } | Style::Layout { current: true, .. }
+        Style::Row { current: true, .. }
+            | Style::Layout { current: true, .. }
+            | Style::Copied(_, true)
     );
     let selected = t.contrast && (current || state.hot || state.down);
     let base = if selected { t.selected } else { t.bg };
@@ -518,8 +604,12 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Land
         | Style::Push
         | Style::Field
+        | Style::Shot
+        | Style::Window(..)
+        | Style::Search(_)
         | Style::Progress(_)
         | Style::Meter(_)
+        | Style::Bar(_)
         | Style::Slider(_) => return figure(dc, r, node, t, dpi, &state),
         _ => {
             ground(dc, r, node, t, dpi, &state, current);
@@ -659,6 +749,34 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                         r = line(42, 38, 6, 20);
                     }
                     (t.strong, ink, DT_LEFT)
+                }
+                Style::Copied(mark, _) => {
+                    let place = RECT {
+                        left: r.left + p(8),
+                        top: r.top + p(8),
+                        right: r.left + p(44),
+                        bottom: r.top + p(44),
+                    };
+                    match &node.art {
+                        Some(art) => {
+                            crate::ink::picture(dc, place, p(12), &art.0, true);
+                            crate::ink::ring(dc, place, p(12), p(1), t.edge(0xffffff29));
+                        }
+                        None => sign(dc, place, mark, t, p(18), soft),
+                    }
+                    let end = if node.value.is_empty() { 14 } else { 40 };
+                    if !node.value.is_empty() {
+                        let place = RECT {
+                            left: r.right - p(34),
+                            right: r.right - p(12),
+                            ..r
+                        };
+                        sign(dc, place, &node.value, t, p(15), faint);
+                    }
+                    let detail = line(56, end, 27, 18);
+                    label(dc, detail, &node.detail, t.hint, faint, DT_LEFT);
+                    r = line(56, end, 8, 20);
+                    (t.body, ink, DT_LEFT)
                 }
                 Style::Device(mark) => {
                     let icon = RECT {
@@ -842,7 +960,7 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
         _ => r,
     };
     let round = p(match node.style {
-        Style::Row { .. } | Style::Device(_) => 20,
+        Style::Row { .. } | Style::Device(_) | Style::Copied(..) => 20,
         Style::Layout { .. } => 18,
         Style::Plain(_) => 16,
         _ => 14,
@@ -855,6 +973,7 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
                 crate::ink::framed(dc, shape, round, lit(0xbaabff23), lit(0xd1beff13));
             }
             Style::Layout { .. } if current => block(dc, shape, round, lit(0xb8aaff26)),
+            Style::Copied(..) if current => block(dc, shape, round, rgba(0xffffff12)),
             // The same as of `Push`.
             Style::Plain(_) => {
                 crate::ink::framed(dc, shape, round, t.fill(0xffffff18), t.edge(0xffffff17));

@@ -190,7 +190,7 @@ pub fn open_listed(target: &super::local::Listed) -> std::io::Result<()> {
     target.handoff(open_file)?.map_err(Into::into)
 }
 
-fn open_file(path: &std::path::Path) -> Result<()> {
+pub fn open_file(path: &std::path::Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     if !path.is_absolute() || !path.is_file() || path.as_os_str().encode_wide().any(|ch| ch == 0) {
         return Err(Error::from_hresult(ERROR_FILE_NOT_FOUND.to_hresult()));
@@ -805,7 +805,8 @@ fn has_icon(program: &std::path::Path) -> bool {
     unsafe { ExtractIconExW(&name, -1, None, None, 0) > 0 }
 }
 
-/// Request only icons from AppsFolder, never thumbnails. Run on a worker STA.
+/// Request only icons, from AppsFolder or of a file with a whole path, never
+/// thumbnails. Run on a worker STA.
 pub fn icons(ids: &[String], size: i32) -> Result<Vec<(String, Icon)>> {
     let _sta = Apartment::enter()?;
     let side = size.clamp(16, 128);
@@ -818,6 +819,7 @@ pub fn icons(ids: &[String], size: i32) -> Result<Vec<(String, Icon)>> {
         // Twice as fast as a walk through all programs.
         let path = match app.folder() {
             Some(folder) => windows::core::HSTRING::from(folder),
+            None if Path::new(id).is_absolute() => windows::core::HSTRING::from(id),
             None => windows::core::HSTRING::from(format!(r"shell:AppsFolder\{id}")),
         };
         let item = unsafe { SHCreateItemFromParsingName(&path, None) };

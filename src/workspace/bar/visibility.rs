@@ -1,6 +1,9 @@
 use super::*;
 use crate::surface::halo;
-use new_win::native::{displays, tray::strip};
+use new_win::{
+    native::{displays, tray::strip},
+    taskbar::Hide,
+};
 use windows::{
     Win32::{
         Graphics::{
@@ -23,6 +26,8 @@ pub(super) struct Visibility {
     since: Option<Instant>,
     fullscreen: bool,
     start_open: bool,
+    /// The bar hides only from windows, and there is none in its place.
+    free: bool,
     /// Painted, but not on the screen yet.
     prepared: Option<Instant>,
     requested: Option<Instant>,
@@ -145,9 +150,9 @@ impl Visibility {
 
     pub(super) fn sync_timer(win: &Window) {
         let options = win.bar_options();
-        let height = options.auto_hide.then(|| win.px(options.height.into()));
+        let height = options.hides().then(|| win.px(options.height.into()));
         tasks::hides(win.handle, height);
-        if options.auto_hide {
+        if options.hides() {
             win.timer(REVEAL, 60)
         } else {
             win.stop_timer(REVEAL)
@@ -157,7 +162,8 @@ impl Visibility {
 
 impl Bar {
     pub(super) fn visibility(&mut self, win: &Window, check_fullscreen: bool) {
-        let auto = win.bar_options().auto_hide;
+        let hide = win.bar_options().hide;
+        let auto = hide != Hide::Never;
         let late = |at: &mut Instant| at.elapsed() > PREPARED;
         if self.visibility.prepared.take_if(late).is_some() && halo::covered(win.handle) {
             halo::cover(win.handle, false);
@@ -170,6 +176,10 @@ impl Bar {
                 && tasks::own_window(Surface::Start).is_some_and(|h| {
                     unsafe { IsWindowVisible(h) }.as_bool() && !halo::covered(h)
                 });
+            let mut place = RECT::default();
+            self.visibility.free = hide == Hide::Covered
+                && unsafe { GetWindowRect(win.handle, &mut place) }.is_ok()
+                && !tasks::taken(place);
         }
         let mut stay = false;
         let mut edge = false;
@@ -191,7 +201,8 @@ impl Bar {
                     || self.panel().is_some()
                     // After a menu that the mouse has opened it stays in front.
                     || GetForegroundWindow() == win.handle && !crate::workspace::window::by_mouse()
-                    || self.visibility.start_open;
+                    || self.visibility.start_open
+                    || self.visibility.free;
             }
         }
         let place = |after, order| unsafe {
@@ -267,7 +278,7 @@ impl Bar {
         self.visibility.since = None;
         self.visibility.prepared = Some(Instant::now());
         self.paint_covered(win);
-        self.cover_edge(win, win.bar_options().auto_hide);
+        self.cover_edge(win, win.bar_options().hides());
         true
     }
 

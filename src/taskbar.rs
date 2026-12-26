@@ -20,6 +20,16 @@ pub enum Middle {
     Close,
 }
 
+/// When the bar goes away by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hide {
+    #[default]
+    Never,
+    /// Only while a window needs its place.
+    Covered,
+    Always,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     pub height: u8,
@@ -28,7 +38,7 @@ pub struct Options {
     pub middle: Middle,
     pub desktops: bool,
     pub edge: bool,
-    pub auto_hide: bool,
+    pub hide: Hide,
     /// Load of the processor and of the graphics card, off until chosen.
     pub cpu: bool,
     pub gpu: bool,
@@ -38,6 +48,12 @@ pub struct Options {
     pub folders: bool,
     /// Win + S opens the search of Start. It needs `keys`.
     pub search: bool,
+    /// Win + V opens the list of what was copied. It needs `keys`.
+    pub copies: bool,
+    /// A new picture of the screen appears above the bar for a moment.
+    pub shots: bool,
+    /// Alt + Tab shows the windows of new_win.
+    pub switcher: bool,
 }
 
 impl Default for Options {
@@ -49,12 +65,15 @@ impl Default for Options {
             middle: Middle::None,
             desktops: true,
             edge: true,
-            auto_hide: false,
+            hide: Hide::Never,
             cpu: false,
             gpu: false,
             keys: Self::KEYS,
             folders: true,
             search: true,
+            copies: true,
+            shots: true,
+            switcher: true,
         }
     }
 }
@@ -64,6 +83,11 @@ impl Options {
     pub const KEYS: bool = !cfg!(feature = "test-profile");
     pub const HEIGHTS: [u8; 4] = [40, 48, 56, 64];
     pub const ICONS: [u8; 4] = [20, 24, 28, 32];
+
+    /// Without a place of its own the bar lies above the windows.
+    pub fn hides(self) -> bool {
+        self.hide != Hide::Never
+    }
 
     pub fn valid(self) -> bool {
         Self::HEIGHTS.contains(&self.height)

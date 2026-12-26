@@ -1,6 +1,10 @@
 //! What plays now, as its program tells Windows, and the buttons it answers
 //! to. The words are private: they are shown and never written anywhere.
-use super::shell::{Apartment, take_string};
+use super::{
+    audio::Runtime,
+    shell::{Apartment, take_string},
+    tasks::AppKey,
+};
 use std::{
     path::Path,
     sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
@@ -8,6 +12,7 @@ use std::{
 };
 use windows::{
     Media::Control::{
+        GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionMediaProperties as Properties,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
@@ -18,6 +23,8 @@ use windows::{
 
 /// The volume waits on the same thread, and a program may never answer.
 const PATIENCE: Duration = Duration::from_millis(100);
+/// What a program needs to obey, before it is asked what it does now.
+const OBEYS: Duration = Duration::from_millis(300);
 const LONGEST: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +184,9 @@ impl Media {
             (self.manager, self.late) = wait(late, Duration::ZERO);
         }
         let session = self.manager.as_ref()?.GetCurrentSession().ok()?;
+        self.playing(&session)
+    }
+    fn playing(&mut self, session: &Session) -> Option<Playing> {
         let app = session.SourceAppUserModelId().ok()?.to_string_lossy();
         let now = session.GetPlaybackInfo().ok()?;
         let status = now.PlaybackStatus().ok()?;
@@ -215,17 +225,19 @@ impl Media {
         })
     }
 
-    /// Only the program that was shown gets it. False if it refused.
-    #[cfg(not(any(test, feature = "test-profile")))]
-    pub fn press(&self, app: &str, command: Command) -> bool {
-        let named = |id: Result<HSTRING>| id.is_ok_and(|id| id.to_string_lossy() == app);
-        let Some(manager) = &self.manager else {
-            return false;
-        };
+    fn session(&self, wanted: impl Fn(&str) -> bool) -> Option<Session> {
+        let named = |id: Result<HSTRING>| id.is_ok_and(|id| wanted(&id.to_string_lossy()));
+        let manager = self.manager.as_ref()?;
         // A program can have several, and the row shows the current one.
         let others = manager.GetSessions().into_iter().flatten();
         let mut sessions = manager.GetCurrentSession().into_iter().chain(others);
-        let Some(session) = sessions.find(|s| named(s.SourceAppUserModelId())) else {
+        sessions.find(|s| named(s.SourceAppUserModelId()))
+    }
+
+    /// Only the program that was shown gets it. False if it refused.
+    #[cfg(not(any(test, feature = "test-profile")))]
+    pub fn press(&self, app: &str, command: Command) -> bool {
+        let Some(session) = self.session(|id| id == app) else {
             return false;
         };
         let answer = ask(|tx| {
@@ -247,6 +259,53 @@ impl Media {
     pub fn press(&self, _: &str, _: Command) -> bool {
         false
     }
+}
+
+/// What this program plays, also while another one is the current one for
+/// Windows. It gets the command first, and false means that it refused.
+pub fn of(app: &AppKey, command: Option<(String, Command)>) -> (bool, Option<Playing>) {
+    let Ok(_runtime) = Runtime::enter() else {
+        return (command.is_none(), None);
+    };
+    let mut media = Media::connect();
+    let done = command.is_none_or(|(player, command)| {
+        let done = media.press(&player, command);
+        std::thread::sleep(OBEYS);
+        done
+    });
+    let playing = made_up().or_else(|| {
+        let session = media.session(|id| belongs(id, app))?;
+        media.playing(&session)
+    });
+    (done, playing)
+}
+
+/// Whether the player with this ID is this program. The ID is mostly the name
+/// of its file or of its package. Another one is not guessed.
+fn belongs(id: &str, app: &AppKey) -> bool {
+    let path = match app {
+        AppKey::App(own) => return own.eq_ignore_ascii_case(id),
+        AppKey::Image(path) => path,
+        _ => return false,
+    };
+    let names = [path.file_name(), path.file_stem()];
+    if names
+        .into_iter()
+        .flatten()
+        .any(|n| n.eq_ignore_ascii_case(id))
+    {
+        return true;
+    }
+    // `Name_publisher!App` lives in the folder `Name_1.0.0.0_x64__publisher`.
+    let package = id
+        .split_once('!')
+        .and_then(|(name, _)| name.rsplit_once('_'));
+    package.is_some_and(|(name, publisher)| {
+        path.iter().filter_map(|part| part.to_str()).any(|part| {
+            let version = part.strip_prefix(name);
+            version.is_some_and(|v| v.starts_with('_') && v.ends_with(&format!("_{publisher}")))
+        })
+    })
 }
 
 /// A file with a title, an artist and a program on its lines, for pictures of
@@ -301,6 +360,29 @@ mod tests {
         // Windows has refused, and nothing is awaited any more.
         media.late = None;
         assert_eq!(media.read(), Some(None));
+    }
+
+    #[test]
+    fn a_player_belongs_only_to_its_own_program() {
+        let file = |path: &str| AppKey::Image(path.into());
+        let chrome = file(r"C:\Program Files\Google\Chrome\Application\chrome.exe");
+        let store = r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.2.3.0_x64__zpdnek\";
+        let spotify = file(&format!("{store}Spotify.exe"));
+        let player = AppKey::App("Microsoft.ZuneMusic_8wek!Microsoft.ZuneMusic".into());
+        for (id, app) in [
+            ("Chrome", &chrome),
+            ("chrome.exe", &chrome),
+            ("SpotifyAB.SpotifyMusic_zpdnek!Spotify", &spotify),
+            ("Microsoft.ZuneMusic_8wek!Microsoft.ZuneMusic", &player),
+        ] {
+            assert!(belongs(id, app), "{id}");
+            for other in [&chrome, &spotify, &player, &AppKey::Files] {
+                assert_eq!(belongs(id, other), other == app, "{id}");
+            }
+        }
+        for id in ["", "!", "_!", "MSEdge", "SpotifyAB.Spotify_zpdnek!Spotify"] {
+            assert!(!belongs(id, &chrome) && !belongs(id, &spotify), "{id}");
+        }
     }
 
     #[test]

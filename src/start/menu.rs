@@ -9,7 +9,11 @@ use super::{
     groups::{Group, Pin},
     search::{Index, Match, Reason, alias_match},
     settings::Settings,
+    timer,
+    web::Site,
 };
+#[cfg(windows)]
+use crate::native::tasks::Task;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum View {
@@ -35,7 +39,14 @@ pub enum Slot<'a> {
     Group(&'a Group),
     #[cfg(windows)]
     Name(&'a super::names::Candidate),
+    /// A window that is open now.
+    #[cfg(windows)]
+    Window(&'a Task, Reason),
     Command(Command, Reason),
+    /// The query itself is an address.
+    Site(&'a Site),
+    /// The query asks for a countdown of so many seconds.
+    Timer(u32),
 }
 impl<'a> Slot<'a> {
     pub fn app(self) -> Option<&'a App> {
@@ -138,6 +149,10 @@ pub struct Menu {
     path: Option<Result<super::paths::Query, super::paths::Issue>>,
     #[cfg(windows)]
     names: Names,
+    #[cfg(windows)]
+    windows: Vec<Task>,
+    site: Option<Site>,
+    timer: Option<u32>,
     catalog: bool,
     descending: bool,
     query: String,
@@ -159,6 +174,10 @@ impl Menu {
             path: None,
             #[cfg(windows)]
             names: Names::Disabled,
+            #[cfg(windows)]
+            windows: Vec::new(),
+            site: None,
+            timer: None,
             catalog: false,
             descending: false,
             query: String::new(),
@@ -242,6 +261,8 @@ impl Menu {
         {
             self.path = super::paths::Query::parse(&query).transpose();
         }
+        self.site = Site::parse(&query);
+        self.timer = timer::parse(&query);
         self.query = query;
         self.selection = Default::default();
         self.search_page = 0;
@@ -276,6 +297,28 @@ impl Menu {
         }
     }
 
+    /// The windows that are open now. Nothing of them is ever saved.
+    #[cfg(windows)]
+    pub fn replace_windows(&mut self, windows: Vec<Task>) {
+        self.windows = windows;
+        if self.view() == View::Results {
+            self.search();
+        }
+    }
+
+    /// The titles that have the text. A guess never leads to a window.
+    #[cfg(windows)]
+    fn window_matches(&self) -> impl Iterator<Item = Hit> {
+        self.windows.iter().enumerate().filter_map(|(index, task)| {
+            let (reason, score) = alias_match(&self.query, std::iter::once(task.label()))?;
+            (reason != Reason::Typo).then_some(Hit::Window(Match {
+                index,
+                reason,
+                score,
+            }))
+        })
+    }
+
     #[cfg(windows)]
     fn name_at(&self, index: usize) -> Option<&super::names::Candidate> {
         match &self.names {
@@ -293,7 +336,8 @@ impl Menu {
             self.clamp_pages();
             return;
         }
-        self.calculation = calculation::evaluate(&self.query, self.settings.language);
+        self.calculation = calculation::evaluate(&self.query, self.settings.language)
+            .filter(|answer| answer.is_ok() || self.site.is_none());
         self.matches = if self.calculation.is_some() || self.view() == View::Home {
             Vec::new()
         } else if self.view() == View::Catalog {
@@ -313,6 +357,15 @@ impl Menu {
             }
             let folders = self.folder_matches();
             self.matches.extend(folders);
+            #[cfg(windows)]
+            {
+                let windows: Vec<_> = self.window_matches().collect();
+                self.matches.extend(windows);
+            }
+            self.matches
+                .extend(self.site.is_some().then_some(Hit::Site));
+            self.matches
+                .extend(self.timer.is_some().then_some(Hit::Timer));
             self.matches.sort_by_key(|hit| (hit.rank(), hit.priority()));
         }
         self.restore_selection();
@@ -527,11 +580,17 @@ impl Menu {
             Hit::Command(command, reason, _) => Slot::Command(command, reason),
             #[cfg(windows)]
             Hit::Name(m) => Slot::Name(self.name_at(m.index)?),
+            #[cfg(windows)]
+            Hit::Window(m) => Slot::Window(self.windows.get(m.index)?, m.reason),
+            Hit::Site => Slot::Site(self.site.as_ref()?),
+            Hit::Timer => Slot::Timer(self.timer?),
         })
     }
 
     /// Whether others are as good as the first match. A program goes before the
-    /// pages and tools that only have the same letters somewhere.
+    /// pages and tools that only have the same letters somewhere. An open
+    /// window, an address and a timer never stand in the way of what was found
+    /// before them.
     pub fn ambiguous(&self) -> bool {
         let Some((first, others)) = self.matches.split_first() else {
             return false;
@@ -541,7 +600,13 @@ impl Menu {
         others
             .iter()
             .take_while(|hit| hit.rank() == first.rank())
-            .any(|hit| !program || !matches!(hit, Hit::Command(..)))
+            .any(|hit| match hit {
+                Hit::Command(..) => !program,
+                Hit::Site | Hit::Timer => false,
+                #[cfg(windows)]
+                Hit::Window(_) => matches!(first, Hit::Window(_)),
+                _ => true,
+            })
     }
 
     /// The same for a tool or a page of settings. A command of Windows and a

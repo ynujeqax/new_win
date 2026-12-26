@@ -2,7 +2,7 @@
 //! During a press, keep the original controls alive until the gesture ends.
 //! The sound follows a slider at once, as the one in quick settings does.
 mod view;
-pub(super) use view::speaker;
+pub(super) use view::{speaker, tap};
 mod worker;
 use super::{
     flyout::{Item, Panel, Style},
@@ -23,8 +23,8 @@ use std::{collections::HashMap, path::PathBuf};
 use worker::{Choice, Job, Reading, Tap, Worker};
 
 const OPTIONS: u16 = 400;
-const BACK: u16 = 401;
-const MICROPHONE: u16 = 402;
+pub(super) const BACK: u16 = 401;
+pub(super) const MICROPHONE: u16 = 402;
 pub(super) const MIXER: u16 = 403;
 const PRIVACY: u16 = 404;
 const RESET: u16 = 405;
@@ -906,8 +906,13 @@ mod tests {
         mic.key(&win, VK_END, false)?;
         assert_eq!(mic.queue[0].change, Change::Volume(100));
         assert_eq!(mic.data.output.master.as_ref().unwrap().level.percent, 64);
-        bar.click(&win, BACK)?;
-        assert!(view(&mut bar).page == Page::Output);
+        bar.event(&win, Event::Travel(false, None))?;
+        assert!(view(&mut bar).page == Page::Input);
+        // The side button of the mouse goes back too, but closes nothing.
+        for _ in 0..2 {
+            bar.event(&win, Event::Travel(true, None))?;
+            assert!(view(&mut bar).page == Page::Output);
+        }
         bar.click(&win, CLOCK)?;
         assert!(matches!(bar.overlay, Some(Overlay::Calendar(_))));
         bar.click(&win, AUDIO)?;

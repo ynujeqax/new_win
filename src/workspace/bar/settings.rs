@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::workspace::window::Menu;
-use new_win::taskbar::Grouping;
+use new_win::taskbar::{Grouping, Hide};
 
 impl Bar {
     fn submit_save(&self, write: impl FnOnce() -> std::io::Result<()> + Send + 'static) -> bool {
@@ -53,7 +53,7 @@ impl Bar {
         menu.option(
             4,
             tr("Hide automatically", "Автоматично приховувати"),
-            opts.auto_hide,
+            opts.hides(),
             !self.saving,
         )
         .mark("\u{f008}")
@@ -77,7 +77,10 @@ impl Bar {
                 self.save_options(win, opts);
             }
             4 => {
-                opts.auto_hide = !opts.auto_hide;
+                opts.hide = match opts.hide {
+                    Hide::Never => Hide::Always,
+                    _ => Hide::Never,
+                };
                 self.save_options(win, opts);
             }
             5 => self.settings_panel(win)?,

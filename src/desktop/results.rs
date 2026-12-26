@@ -80,7 +80,9 @@ impl Ui {
         };
         if id == ALTERNATIVE {
             let retyped = match target {
-                Slot::App { reason, .. } | Slot::Command(_, reason) if reason == Reason::Layout => {
+                Slot::App { reason, .. } | Slot::Command(_, reason) | Slot::Window(_, reason)
+                    if reason == Reason::Layout =>
+                {
                     retyped(self.menu.query())
                 }
                 _ => None,
@@ -89,7 +91,8 @@ impl Ui {
                 _ if retyped.is_some() => retyped.as_ref().map_or("", |(text, _)| text),
                 Slot::App { app, .. } => &app.name,
                 Slot::Command(c, _) => c.name(self.menu.settings.language),
-                Slot::Name(_) | Slot::Group(_) => return true,
+                Slot::Window(task, _) => task.label(),
+                Slot::Name(_) | Slot::Group(_) | Slot::Site(_) | Slot::Timer(_) => return true,
             };
             let suggestion = suggestion.to_owned();
             self.replace_query(&suggestion);
@@ -128,6 +131,11 @@ impl Ui {
                     && let Some(app) = App::for_command(command)
                 {
                     self.pin(&app);
+                }
+            }
+            Slot::Window(..) | Slot::Site(_) | Slot::Timer(_) => {
+                if id == PRIMARY {
+                    self.go(id);
                 }
             }
             Slot::Name(_) | Slot::Group(_) => {}

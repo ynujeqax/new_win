@@ -13,6 +13,19 @@ fn rule(v: &mut Vec<Item>, y: i32, width: i32) {
 /// What the row of the music adds to the first page.
 const MEDIA_ROW: i32 = 56;
 
+/// The sign and the name of a button for the player.
+pub(in crate::workspace::bar) fn tap(
+    win: &Window,
+    command: Command,
+) -> (&'static str, &'static str) {
+    match command {
+        Command::Previous => ("\u{e892}", win.tr("Previous", "Попередній")),
+        Command::Play => ("\u{e768}", win.tr("Play", "Відтворити")),
+        Command::Pause => ("\u{e769}", win.tr("Pause", "Пауза")),
+        Command::Next => ("\u{e893}", win.tr("Next", "Наступний")),
+    }
+}
+
 /// What plays now, and the buttons that its program answers to.
 fn now_playing(win: &Window, v: &mut Vec<Item>, now: &Playing) {
     let known = [&now.title, &now.artist, &now.program];
@@ -37,12 +50,7 @@ fn now_playing(win: &Window, v: &mut Vec<Item>, now: &Playing) {
     // The words are only drawn, so one of the buttons also says them.
     let telling = now.commands.iter().position(middle).unwrap_or(0);
     for (i, &command) in now.commands.iter().enumerate() {
-        let (mark, name) = match command {
-            Command::Previous => ("\u{e892}", win.tr("Previous", "Попередній")),
-            Command::Play => ("\u{e768}", win.tr("Play", "Відтворити")),
-            Command::Pause => ("\u{e769}", win.tr("Pause", "Пауза")),
-            Command::Next => ("\u{e893}", win.tr("Next", "Наступний")),
-        };
+        let (mark, name) = tap(win, command);
         let name = match (i == telling, &*detail) {
             (false, _) => name.to_owned(),
             (_, "") => format!("{name} · {title}"),

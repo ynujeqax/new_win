@@ -20,6 +20,13 @@ use windows::{
 };
 
 pub const FIRST_ID: u16 = 300;
+/// A panel of no button, in the corner above the end of the bar. The number 0
+/// puts it over the middle.
+pub const CORNER: u16 = 299;
+/// A panel in the middle of the screen, also while the bar is hidden.
+pub const MIDDLE: u16 = 298;
+/// A small one low in the middle, also while the bar is hidden.
+pub const LOW: u16 = 297;
 /// The bar looks every 400 ms, so a name comes after about half a second.
 const REST: Duration = Duration::from_millis(200);
 
@@ -100,6 +107,8 @@ pub enum Style {
     Plain(&'static str),
     Slider(u8),
     Meter(u8),
+    /// A level that only shows itself.
+    Bar(u8),
     /// How much of the transfers is done.
     Progress(super::transfers::Progress),
     /// The same in words, on the right.
@@ -121,6 +130,16 @@ pub enum Style {
     Insert,
     /// The frame behind a text field.
     Field,
+    /// The same with a sign at its beginning, and whether the keyboard is in it.
+    Search(bool),
+    /// The picture of a screenshot, which fills its place.
+    Shot,
+    /// The card of a window: its icon, its title and a number above the place
+    /// of its picture. The second is true for the chosen one.
+    Window(super::paint::Mark, bool),
+    /// A copied thing: its sign or its picture, its name, its kind below and a
+    /// sign at the end. The second is true for the one that Enter takes.
+    Copied(&'static str, bool),
     /// A switch with an icon, a name and a state. A split tile is two buttons.
     Tile {
         mark: &'static str,
@@ -251,6 +270,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_COMMAND if l.0 != 0 && (w.0 >> 16) as u32 == BN_CLICKED => {
                 emit(Event::Button(w.0 as u16))
             }
+            WM_COMMAND if l.0 != 0 && (w.0 >> 16) as u32 == EN_CHANGE => {
+                emit(Event::Change(w.0 as u16))
+            }
             // The second press of a double click.
             WM_COMMAND
                 if l.0 != 0
@@ -268,8 +290,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 fn location(win: &Window, from: u16, w: i32, h: i32) -> Result<RECT> {
     let mut bar = RECT::default();
     unsafe { GetWindowRect(win.handle, &mut bar)? }
+    if from == MIDDLE {
+        let area = win.bounds.get();
+        let width = win.px(w).min(area.right - area.left);
+        let height = win.px(h).min(area.bottom - area.top);
+        let left = (area.left + area.right - width) / 2;
+        let top = (area.top + area.bottom - height) / 2;
+        return Ok(RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        });
+    }
     let mut r = RECT::default();
-    if unsafe { GetWindowRect(win.child(from), &mut r) }.is_err() || r.right <= r.left {
+    if from == LOW {
+        // A hidden bar lies below the screen.
+        bar.top = bar.top.min(win.bounds.get().bottom - win.px(48));
+    }
+    // Some panels belong to no button.
+    if matches!(from, 0 | CORNER | LOW)
+        || unsafe { GetWindowRect(win.child(from), &mut r) }.is_err()
+        || r.right <= r.left
+    {
         r = bar;
     }
     let pad = win.px(12);
@@ -279,7 +322,7 @@ fn location(win: &Window, from: u16, w: i32, h: i32) -> Result<RECT> {
         .min(bottom - 1);
     let width = win.px(w).min((bar.right - bar.left - 2 * pad).max(1));
     // Quick settings stand in the corner, not over their button.
-    let left = if from == NETWORK {
+    let left = if matches!(from, NETWORK | CORNER) {
         bar.right - pad - width
     } else {
         (r.left + r.right - width) / 2
@@ -328,8 +371,12 @@ impl Panel {
             if RegisterClassW(&spec) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
                 return Err(Error::from_thread());
             }
+            let above = match from {
+                MIDDLE | LOW => WS_EX_TOPMOST,
+                _ => WINDOW_EX_STYLE::default(),
+            };
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW,
+                WS_EX_TOOLWINDOW | above,
                 class,
                 &HSTRING::from(name),
                 WS_POPUP | WS_CLIPCHILDREN,
@@ -431,6 +478,7 @@ impl Panel {
             return Ok(());
         }
         let shown = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+        let free = matches!(self.from, MIDDLE | LOW);
         surface::whole::hold(|| unsafe {
             if resize && !shown {
                 SetWindowPos(
@@ -510,14 +558,16 @@ impl Panel {
                         let _ = RedrawWindow(Some(self.hwnd), None, None, now);
                     }
                 }
-            } else if !cfg!(test) && IsWindowVisible(win.handle).as_bool() {
+            } else if !cfg!(test) && (free || IsWindowVisible(win.handle).as_bool()) {
                 if FRAME.with_borrow(|frame| frame.own.is_some()) {
                     // The panel can grow later.
                     let top = win.bounds.get().top.min(loc.top);
                     surface::glass::arrive(self.hwnd, RECT { top, ..loc });
                 }
-                // Out of the bar.
-                surface::halo::rise(self.hwnd, 16);
+                if !free {
+                    // Out of the bar.
+                    surface::halo::rise(self.hwnd, 16);
+                }
                 surface::halo::reveal(self.hwnd, || {
                     if self.passive {
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -631,11 +681,19 @@ impl Panel {
             y: r.bottom,
         })
     }
-    /// A text field above the items. The owner removes it with take_edit.
-    pub fn edit(&self, win: &Window, id: u16, rect: [i32; 4], text: &str) -> Result<HWND> {
+    /// A text field above the items, which starts at `ES_LEFT` or `ES_CENTER`.
+    /// The owner can remove it with take_edit.
+    pub fn edit(
+        &self,
+        win: &Window,
+        id: u16,
+        rect: [i32; 4],
+        text: &str,
+        align: i32,
+    ) -> Result<HWND> {
         let [x, y, w, h] = rect.map(|v| win.px(v));
         let style =
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE((ES_CENTER | ES_AUTOHSCROLL) as u32);
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE((align | ES_AUTOHSCROLL) as u32);
         unsafe {
             let edit = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
