@@ -11,6 +11,7 @@ pub(super) const PIN: u16 = BACK + 3;
 pub(super) const REMOVE: u16 = BACK + 4;
 /// The ways to write a color. A click pastes one.
 pub(super) const WAY: u16 = BACK + 5;
+pub(super) const DRAW: u16 = BACK + 8;
 
 /// Where the thing itself begins, and what the buttons below it take.
 const FROM: i32 = 54;
@@ -313,10 +314,15 @@ impl Whole {
             false => ("\u{e718}", win.tr("Pin", "Закріпити")),
         };
         let remove = win.tr("Remove from the list · Del", "Вилучити зі списку · Del");
+        let draw = win.tr("Draw on it", "Малювати на ньому");
+        let draw = (DRAW, marks::SIGN, draw);
+        let draws = matches!(copied.content, Content::Picture(_)).then_some(draw);
         let ends = [(PIN, mark, pin), (REMOVE, "\u{e74d}", remove)];
-        for (n, (id, mark, name)) in (0..).zip(ends) {
-            let x = WIDTH - 44 - size::MARKS * (1 - n);
-            v.push(Item::label([x, y, 32, 32], Style::Tool(16), mark).button(id, name));
+        let ends: Vec<_> = draws.into_iter().chain(ends).collect();
+        for (n, (id, mark, name)) in (1..).zip(&ends) {
+            let (id, name) = (*id, *name);
+            let x = WIDTH - 44 - size::MARKS * (ends.len() as i32 - n);
+            v.push(Item::label([x, y, 32, 32], Style::Tool(16), *mark).button(id, name));
         }
         let focus = match v.iter().any(|item| item.id == focus) {
             true => focus,
@@ -326,7 +332,8 @@ impl Whole {
     }
 
     pub fn order(panel: &Panel) -> Vec<u16> {
-        let mut order = vec![BACK, WAY, WAY + 1, WAY + 2, PASTE, OTHER, PIN, REMOVE];
+        let ways = [BACK, WAY, WAY + 1, WAY + 2];
+        let mut order = [&ways[..], &[PASTE, OTHER, DRAW, PIN, REMOVE]].concat();
         order.retain(|&id| panel.contains(id));
         order
     }

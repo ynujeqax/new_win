@@ -354,11 +354,11 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             let edge = t.edge(shade::STATUS_LINE);
             crate::ink::framed(dc, r, p(corner::BUTTON), t.fill(shade::VIEW), edge);
         }
-        Style::Cell { .. } | Style::Paint { .. } => {
+        Style::Cell { .. } | Style::Paint { .. } | Style::Stroke(_) => {
             let (on, dead) = match node.style {
                 Style::Cell { on, dead, .. } => (on, dead),
                 Style::Paint { on, .. } => (on, false),
-                _ => return,
+                _ => (false, false),
             };
             let round = p(corner::CELL);
             // Under the pointer it must not look like the chosen one.
@@ -384,18 +384,22 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 let (gap, ring) = if chosen { (p(2), ink) } else { (0, t.accent) };
                 crate::ink::ring(dc, inset(r, gap), round - 2 * gap, p(2), ring);
             }
-            if let Style::Paint { color, side, .. } = node.style {
-                let side = p(side);
-                let (left, top) = ((r.left + r.right - side) / 2, (r.top + r.bottom - side) / 2);
-                let dot = RECT {
+            let middle = |w: i32, h: i32| {
+                let (left, top) = ((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2);
+                RECT {
                     left,
                     top,
-                    right: left + side,
-                    bottom: top + side,
-                };
-                // Black and white have an edge too.
+                    right: left + w,
+                    bottom: top + h,
+                }
+            };
+            if let Style::Paint { color, .. } = node.style {
+                // Black has an edge too.
                 let edge = if t.contrast { ink } else { rgba(0xffffff3d) };
-                return crate::ink::framed(dc, dot, side, rgb(color), edge);
+                return crate::ink::framed(dc, middle(p(18), p(18)), p(18), rgb(color), edge);
+            }
+            if let Style::Stroke(thick) = node.style {
+                return block(dc, middle(p(18), p(thick)), p(thick), ink);
             }
             if node
                 .label
@@ -658,6 +662,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Shot
         | Style::Sheet
         | Style::Paint { .. }
+        | Style::Stroke(_)
         | Style::Window(..)
         | Style::Search(_)
         | Style::Digits(_)

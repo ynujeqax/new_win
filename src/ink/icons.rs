@@ -50,7 +50,8 @@ icons! {
     '\u{f146}' => "M11 5h10M11 12h10M11 19h10M4 4h1v5M4 9h2M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02",
     '\u{e71a}' => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM9 9h6v6H9z",
     '\u{e7a7}' => "M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11",
-    // Redo2, Highlighter, Square and a number in a circle.
+    // A large ArrowUpRight, Redo2, Highlighter, Square and a number in a circle.
+    '\u{f00d}' => "M9 4h11v11M4 20L20 4",
     '\u{e7a6}' => "M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13",
     '\u{e7e6}' => "M9 11l-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4",
     '\u{e739}' => "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",

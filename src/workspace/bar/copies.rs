@@ -839,6 +839,7 @@ impl Bar {
                 Content::Picture(_) => self.copied_above(win, one),
                 _ => self.paste_copied(win, one, true),
             },
+            whole::DRAW => self.copied_drawn(win, one),
             whole::PIN => self.pin_copied(win, one, !pinned),
             whole::REMOVE => {
                 view.close_whole(win, list, view.panel.keyboard())?;
@@ -858,6 +859,13 @@ impl Bar {
         let content = self.copies.list.get(id).map(|one| &one.content);
         if let Some(Content::Picture(picture)) = content {
             self.keep_above(win, picture.clone(), shot::name(win));
+        }
+    }
+
+    fn copied_drawn(&mut self, win: &Window, id: u32) {
+        let content = self.copies.list.get(id).map(|one| &one.content);
+        if let Some(Content::Picture(picture)) = content {
+            self.draw_on(win, picture.clone(), shot::name(win), None);
         }
     }
 
@@ -1087,6 +1095,8 @@ impl Bar {
         if let Content::Picture(_) = copied.content {
             let above = win.tr("Keep above all windows", "Тримати поверх усіх вікон");
             menu.action(7, above).mark(above::SIGN);
+            let draw = win.tr("Draw on it", "Малювати на ньому");
+            menu.action(8, draw).mark(marks::SIGN);
         }
         menu.separator();
         match copied.pinned {
@@ -1116,6 +1126,7 @@ impl Bar {
             (3, Some(link)) => self.open_link(win, link),
             (6, _) => self.look_at(win, copied.id, false)?,
             (7, _) => self.copied_above(win, copied.id),
+            (8, _) => self.copied_drawn(win, copied.id),
             (4, _) => self.pin_copied(win, copied.id, !copied.pinned),
             (5, _) => self.remove_copied(win, id)?,
             _ => {}

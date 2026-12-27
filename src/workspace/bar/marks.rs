@@ -38,7 +38,7 @@ const STAY: u16 = FIRST + 37;
 const LEAVE: u16 = FIRST + 38;
 
 const TOOLS: [(Kind, &str, &str, &str); 7] = [
-    (Kind::Arrow, "\u{e8ad}", "Arrow", "Стрілка"),
+    (Kind::Arrow, "\u{f00d}", "Arrow", "Стрілка"),
     (Kind::Frame, "\u{e739}", "Frame", "Рамка"),
     (Kind::Pen, SIGN, "Pencil", "Олівець"),
     (Kind::Marker, "\u{e7e6}", "Marker", "Маркер"),
@@ -59,11 +59,11 @@ const COLORS: [(u32, &str, &str); 6] = [
     (0xffffff, "White", "Білий"),
     (0x1a1a1a, "Black", "Чорний"),
 ];
-/// How thick a line is, and the side of the dot that stands for it.
+/// How thick a line is, and the line that stands for it on its button.
 const SIZES: [(f32, i32, &str, &str); 3] = [
-    (3.0, 6, "Thin lines", "Тонкі лінії"),
-    (5.0, 10, "Medium lines", "Середні лінії"),
-    (8.0, 14, "Thick lines", "Товсті лінії"),
+    (3.0, 2, "Thin lines", "Тонкі лінії"),
+    (5.0, 4, "Medium lines", "Середні лінії"),
+    (8.0, 8, "Thick lines", "Товсті лінії"),
 ];
 /// Around the picture and the buttons, and between the two.
 const EDGE: i32 = 12;
@@ -331,7 +331,7 @@ impl View {
     fn tools(win: &Window) -> (i32, [i32; 2]) {
         let wide = |en, uk| controls::command_width(win.tr(en, uk), true);
         let words = [wide("Save", "Зберегти"), wide("Copy", "Копіювати")];
-        let marks = (TOOLS.len() + 1 + COLORS.len() + 2) as i32 * size::MARKS + 3 * GROUPS;
+        let marks = (TOOLS.len() + 1 + COLORS.len() + 2) as i32 * size::MARKS + 4 * GROUPS;
         let ends = 2 * size::MARKS + words[0] + words[1] + 3 * size::FRAMES;
         (marks + ends, words)
     }
@@ -381,19 +381,15 @@ impl View {
         for (n, (color, en, uk)) in COLORS.iter().enumerate() {
             let style = Style::Paint {
                 color: *color,
-                side: 18,
                 on: *color == ink && !covers,
             };
             let place = [x, top, CELL, CELL];
             v.push(Item::label(place, style, "").button(COLOR + n as u16, win.tr(en, uk)));
             x += size::MARKS;
         }
-        let (_, side, en, uk) = SIZES[self.look.size];
-        let style = Style::Paint {
-            color: 0xe4e4e4,
-            side,
-            on: false,
-        };
+        x += GROUPS;
+        let (_, thick, en, uk) = SIZES[self.look.size];
+        let style = Style::Stroke(thick);
         v.push(Item::label([x, top, CELL, CELL], style, "").button(SIZE, win.tr(en, uk)));
         x += size::MARKS + GROUPS;
         let (none, back) = (
@@ -471,11 +467,13 @@ impl View {
         };
         let (left, top, right, bottom) = mark.reach(last);
         let scale = win.px(self.shown.0) as f32 / sheet.full.size().0 as f32;
+        // Nothing beyond this can be on the screen, and more would overflow.
+        let near = |v: f32, by: f32| ((v * scale).round() + by).clamp(-9.0, 32e3) as i32;
         let part = RECT {
-            left: (left * scale).floor() as i32 - 1,
-            top: (top * scale).floor() as i32 - 1,
-            right: ((right * scale).ceil() as i32).saturating_add(1),
-            bottom: ((bottom * scale).ceil() as i32).saturating_add(1),
+            left: near(left, -2.0),
+            top: near(top, -2.0),
+            right: near(right, 2.0),
+            bottom: near(bottom, 2.0),
         };
         let _ = unsafe { InvalidateRect(Some(child), Some(&part), false) };
     }

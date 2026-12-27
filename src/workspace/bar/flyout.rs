@@ -145,12 +145,13 @@ pub enum Style {
     Shot,
     /// The picture that somebody draws on.
     Sheet,
-    /// A colour or a thickness to draw with, as a dot with its side.
+    /// A colour to draw with.
     Paint {
         color: u32,
-        side: i32,
         on: bool,
     },
+    /// The line that somebody draws with is so thick.
+    Stroke(i32),
     /// The card of a window: its icon, its title and a number above the place
     /// of its picture. The second is true for the chosen one.
     Window(super::paint::Mark, bool),
