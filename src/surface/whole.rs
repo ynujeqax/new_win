@@ -349,10 +349,18 @@ unsafe fn outline(child: HWND, r: RECT) -> HRGN {
     }
 }
 
-/// A layered field keeps its own picture apart from the window.
+/// A layered field keeps its own picture apart from the window, and an empty
+/// one leaves its example text out of a picture.
 unsafe extern "system" fn repaint(child: HWND, _: LPARAM) -> windows::core::BOOL {
     unsafe {
-        if GetWindowLongW(child, GWL_EXSTYLE) & WS_EX_LAYERED.0 as i32 != 0 {
+        let layered = GetWindowLongW(child, GWL_EXSTYLE) & WS_EX_LAYERED.0 as i32 != 0;
+        let empty = || {
+            let mut class = [0; 8];
+            let len = GetClassNameW(child, &mut class) as usize;
+            let edit = String::from_utf16_lossy(&class[..len]).eq_ignore_ascii_case("edit");
+            edit && GetWindowTextLengthW(child) == 0
+        };
+        if layered || empty() {
             let _ = RedrawWindow(Some(child), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
         }
     }

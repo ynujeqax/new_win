@@ -417,6 +417,9 @@ impl Bar {
             }
         }
         self.reword(win, &[Role::Timer]);
+        // A panel that gets another height would hold up what has moved.
+        let now = RDW_UPDATENOW | RDW_ALLCHILDREN;
+        let _ = unsafe { RedrawWindow(Some(win.handle), None, None, now) };
         self.show_timers(win);
         self.timers_ring(win);
     }
