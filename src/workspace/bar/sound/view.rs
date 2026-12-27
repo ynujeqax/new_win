@@ -401,8 +401,8 @@ impl View {
         }
         rule(v, 164, WIDTH);
         v.push(Item::label(
-            [20, 180, 242, 20],
-            Style::Text,
+            [20, 181, 242, 18],
+            Style::Hint(false),
             win.tr("Apps", "Програми"),
         ));
         let Some(rows) = &self.data.sessions else {
