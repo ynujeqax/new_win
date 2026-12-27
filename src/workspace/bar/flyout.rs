@@ -535,6 +535,13 @@ impl Panel {
         }
     }
 
+    /// The next update goes to this button and stands over it.
+    pub fn follow(&mut self, from: u16, name: &str) -> Result<()> {
+        self.from = from;
+        framed(self.hwnd, |frame| frame.at = (0, 0));
+        unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) }
+    }
+
     pub fn update(
         &mut self,
         win: &Window,

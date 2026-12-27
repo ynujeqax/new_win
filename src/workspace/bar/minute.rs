@@ -27,6 +27,8 @@ pub(super) struct View {
     role: Role,
     /// None until the first answer.
     panel: Option<Panel>,
+    /// The card of the widget before. It stays until this one is ready.
+    last: Option<Panel>,
     /// A worker has it while it reads.
     model: Option<Box<Model>>,
     engines: engines::Shared,
@@ -107,6 +109,7 @@ impl View {
         Self {
             role,
             panel: None,
+            last: None,
             model: Some(Box::default()),
             engines: Default::default(),
             asked: Instant::now(),
@@ -216,7 +219,11 @@ impl Bar {
         };
         let known = self.minute.as_ref().is_some_and(|view| view.role == role);
         if !known {
-            self.minute = Some(View::new(role));
+            let last = self.minute.take().and_then(|view| view.panel.or(view.last));
+            self.minute = Some(View {
+                last,
+                ..View::new(role)
+            });
             self.read_programs(win);
         }
         if known || role == Role::Traffic {
@@ -242,8 +249,9 @@ impl Bar {
     /// The bar looks by itself, as a window can come over it without a word.
     pub(super) fn poll_minute(&mut self, win: &Window) {
         let Some(view) = &self.minute else { return };
+        let here = |role| preview::over(win.child(status::id(role)));
         if self.hint_text(win, status::id(view.role)).is_none()
-            || !preview::over(win.child(status::id(view.role)))
+            || !Role::WIDGETS.into_iter().any(here)
         {
             self.minute = None;
             return;
@@ -275,12 +283,22 @@ impl Bar {
             .is_some_and(|view| view.panel.is_some())
     }
 
+    /// A card is on the screen, perhaps still the one of the widget before.
+    pub(super) fn minute_stands(&self) -> bool {
+        self.minute
+            .as_ref()
+            .is_some_and(|view| view.panel.is_some() || view.last.is_some())
+    }
+
     pub(super) fn draw_minute(&mut self, win: &Window) {
         let Some(view) = &mut self.minute else { return };
         let (items, height) = view.items(win, &self.loads);
         if view.panel.is_none() {
-            let title = loads::name(win, view.role);
-            view.panel = Panel::new(win, status::id(view.role), title).ok();
+            let (id, title) = (status::id(view.role), loads::name(win, view.role));
+            view.panel = match view.last.take() {
+                Some(mut panel) => panel.follow(id, title).ok().map(|()| panel),
+                None => Panel::new(win, id, title).ok(),
+            };
         }
         let shown = view.panel.as_mut().is_some_and(|panel| {
             panel.passive = true;
@@ -381,11 +399,15 @@ pub(super) mod tests {
         let rows = ["Three", "30.0%", "Four", "5.0%", "Two", "2.0%"];
         assert_eq!(told[2..], rows, "{told:?}");
 
-        // The next widget, and the answer for the first one comes late.
-        assert!(bar.show_minute(&win, id(Role::Memory)));
+        // The next widget, and the answer for the first one comes late. Until
+        // then the card stays as it is, and then the same one goes over.
+        let card = |bar: &Bar| Some(bar.minute.as_ref()?.panel.as_ref()?.hwnd);
+        let first = card(&bar);
+        assert!(first.is_some() && bar.show_minute(&win, id(Role::Memory)));
         bar.minute_ready(&win, answer(Role::Cpu, &programs));
-        assert!(!bar.minute_shown());
+        assert!(!bar.minute_shown() && bar.minute_stands());
         bar.minute_ready(&win, answer(Role::Memory, &programs));
+        assert_eq!(card(&bar), first);
         let told = words(&bar, &win);
         let rows = ["One", "900 MB", "Four", "3 MB", "Three", "2 MB"];
         assert_eq!(told[2..], rows, "{told:?}");

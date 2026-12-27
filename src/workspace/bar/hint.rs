@@ -11,6 +11,8 @@ use windows::{Win32::Graphics::Gdi::*, core::w};
 pub(super) const DELAY: u32 = 500;
 /// From one button to the next while a name is shown.
 pub(super) const NEXT: u32 = 100;
+/// The way over the gap between two buttons takes less.
+pub(super) const GAP: Duration = Duration::from_millis(300);
 
 pub(super) struct Hint {
     window: HWND,

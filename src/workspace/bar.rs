@@ -296,6 +296,8 @@ struct Bar {
     /// The last program that was asked and plays something.
     player: Option<(AppKey, Playing)>,
     hint: Option<hint::Hint>,
+    /// When the pointer left a button that showed its name.
+    told: Option<Instant>,
     /// The card over a widget, in the place of its name.
     minute: Option<minute::View>,
     overlay: Option<Overlay>,
@@ -430,6 +432,7 @@ impl Bar {
             popup: None,
             player: None,
             hint: None,
+            told: None,
             minute: None,
             overlay: None,
             loud: None,
@@ -1354,6 +1357,9 @@ impl Screen for Bar {
             Event::Timer(preview::LEAVE) => {
                 if self.popup.as_mut().is_some_and(|p| p.expired(win)) {
                     self.dismiss(win);
+                } else if self.popup.is_none() {
+                    win.stop_timer(preview::LEAVE);
+                    self.poll_minute(win);
                 }
             }
             // A menu or a question of the panel gives the foreground back.
@@ -1572,8 +1578,13 @@ impl Screen for Bar {
             }
             windows::Win32::UI::Controls::WM_MOUSELEAVE if id == self.hovered => {
                 self.hovered = 0;
-                self.hint = None;
-                self.minute = None;
+                self.told = self.hint.take().map(|_| Instant::now());
+                if self.minute_stands() {
+                    // There is a gap between two widgets.
+                    win.timer(preview::LEAVE, 120);
+                } else {
+                    self.minute = None;
+                }
                 win.stop_timer(preview::SHOW);
                 if let Some(popup) = &mut self.popup {
                     popup.point(0);
@@ -1584,7 +1595,12 @@ impl Screen for Bar {
                     popup.point(id);
                 }
                 self.hovered = id;
-                let named = self.hint.take().is_some() | self.minute.take().is_some();
+                let widget = Role::WIDGETS.iter().any(|&w| status::id(w) == id);
+                let told = self.told.take().is_some_and(|at| at.elapsed() < hint::GAP);
+                let named = self.hint.take().is_some() || told || self.minute_stands();
+                if !(widget && self.minute_stands()) {
+                    self.minute = None;
+                }
                 win.stop_timer(preview::SHOW);
                 if self.busy() || self.held.is_some() || self.middle.is_some() {
                 } else if self.group(id).is_some() {
@@ -1593,7 +1609,7 @@ impl Screen for Bar {
                         win.timer(preview::SHOW, if self.popup.is_some() { 100 } else { 320 });
                     }
                 } else if id != 0 && id < preview::CARD {
-                    let rest = match Role::WIDGETS.iter().any(|&w| status::id(w) == id) {
+                    let rest = match widget {
                         _ if named => hint::NEXT,
                         true => minute::DELAY,
                         false => hint::DELAY,
