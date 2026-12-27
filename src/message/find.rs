@@ -434,6 +434,17 @@ unsafe extern "system" fn typed(
         } else if msg != WM_NCDESTROY && (types && before || before != empty()) {
             let _ = InvalidateRect(Some(edit), None, true);
         }
+        // The caret stands before the hint, not on its first letter.
+        let mut at = POINT::default();
+        if msg != WM_NCDESTROY
+            && empty()
+            && GetFocus() == edit
+            && GetCaretPos(&mut at).is_ok()
+            && at.x
+                == (DefSubclassProc(edit, EM_GETMARGINS, WPARAM(0), LPARAM(0)).0 & 0xffff) as i32
+        {
+            let _ = SetCaretPos(at.x - pixels(4, d.look.dpi), at.y);
+        }
         result
     }
 }

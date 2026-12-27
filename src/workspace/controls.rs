@@ -853,7 +853,7 @@ unsafe fn caret(field: HWND) {
 fn before_cue(field: HWND, id: u16) {
     let look = STATE.with_borrow(|s| {
         let shown = s.cues.contains_key(&id) && s.composing != Some(id);
-        shown.then_some((pixels(INSET, s.dpi), pixels(4, s.dpi)))
+        shown.then_some((pixels(address::INSET, s.dpi), pixels(4, s.dpi)))
     });
     let mut at = POINT::default();
     unsafe {
