@@ -97,8 +97,8 @@ pub(in crate::workspace::files) struct State {
     pub(super) current: usize,
     /// How large the letters of the text are, in percent.
     pub(super) letters: i32,
-    /// The button that has just put something on the clipboard.
-    copied: Option<u16>,
+    /// The button that has just put something on the clipboard, or saved it.
+    pub(super) copied: Option<u16>,
     /// About the file that was on show before. The reason why there is no
     /// content goes first.
     pub(super) remark: Option<Caption>,
@@ -113,6 +113,8 @@ pub(in crate::workspace::files) struct State {
     wanted: u32,
     /// The bars of a sound that are being read.
     pub(super) wave: Option<Token>,
+    /// The picture of a video that is being saved.
+    pub(super) shot: Option<Token>,
     pub(super) moved: Option<Instant>,
     pub(super) film: Option<super::film::Film>,
     pointer: Option<(i32, i32)>,
@@ -147,6 +149,7 @@ impl State {
             wheel: 0,
             turning: None,
             wave: None,
+            shot: None,
             moved: None,
             film: None,
             pointer: None,
@@ -247,6 +250,7 @@ impl Files {
         };
         let canvas = Canvas::new(None, None, version, known, layout, win.uk());
         canvas.notice.set(Some(OPENING));
+        canvas.speed.set(self.speed);
         let mut state = State::new(canvas, item);
         state.loading = Some(token);
         Preview::Picture(Box::new(state))

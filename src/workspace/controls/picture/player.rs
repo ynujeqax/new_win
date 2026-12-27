@@ -142,6 +142,12 @@ pub(in crate::workspace) fn seconds(time: Duration) -> u64 {
     (time + Duration::from_millis(500)).as_secs()
 }
 
+/// "1.25×", with a comma in Ukrainian.
+pub(in crate::workspace) fn speed(times: f64, uk: bool) -> String {
+    let text = format!("{times}×");
+    if uk { text.replace('.', ",") } else { text }
+}
+
 /// "0:09" and "1:02:09".
 fn clock(time: Duration) -> String {
     let all = seconds(time);
@@ -410,6 +416,9 @@ impl Canvas {
         };
         let line = l.rect(x + EDGE, y + h / 2 - 2, w - 2 * EDGE, 4);
         block(dc, line, pixels(4, l.dpi), track);
+        let faster = l.rect(x + 14 - 22, stage.row - 15, 44, 30);
+        let speed = speed(self.speed.get(), self.uk.get());
+        label(dc, faster, &speed, t.small, ink, DT_CENTER);
         let middle = l.stage_width() / 2;
         for (at, glyph, side) in [
             (middle - 72, "\u{e892}", 20),

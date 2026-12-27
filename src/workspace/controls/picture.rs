@@ -20,7 +20,7 @@ pub(in crate::workspace) use map::{Map, Step};
 pub(in crate::workspace) use paint::OPENING;
 pub(in crate::workspace::controls) use paint::{CARD, around, outline};
 pub(in crate::workspace) use pair::{MARK as COMPARE_MARK, Pair, Side};
-pub(in crate::workspace) use player::{Player, art, fit, seconds};
+pub(in crate::workspace) use player::{Player, art, fit, seconds, speed};
 
 type Caption = (&'static str, &'static str);
 
@@ -95,6 +95,8 @@ pub(in crate::workspace) struct Canvas {
     pub matches: Cell<Option<(usize, usize)>>,
     /// The colour that was copied last.
     pub taken: Cell<Option<u32>>,
+    /// How fast a sound will play that is still opened.
+    pub speed: Cell<f64>,
     /// The program that opens the file. Nothing until Windows was asked, then
     /// nothing inside when there is none.
     pub program: RefCell<Option<Option<String>>>,
@@ -179,6 +181,7 @@ impl Canvas {
             looking: Cell::new(false),
             matches: Cell::new(None),
             taken: Cell::new(None),
+            speed: Cell::new(1.),
             program: RefCell::default(),
             behind: RefCell::default(),
             left: Cell::new(false),

@@ -579,7 +579,7 @@ impl Files {
             VK_DOWN if inside => win.focus(PREVIEW),
             // From every button of the card, as in a browser.
             VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT if mods.plain() && !inside && id != PREVIEW => {
-                controls::send(win.child(PREVIEW), WM_KEYDOWN, key.0.into(), 1);
+                crate::workspace::controls::send(win.child(PREVIEW), WM_KEYDOWN, key.0.into(), 1);
             }
             // The preview closes, and the focus moves on.
             VK_ESCAPE | VK_TAB => return None,

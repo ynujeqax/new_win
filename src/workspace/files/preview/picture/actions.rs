@@ -145,6 +145,7 @@ impl Files {
             let layout = state.canvas.layout.get();
             state.layout_tools(win, layout);
             state.layout_side(win, layout);
+            state.player_buttons(win);
             win.repaint(PICTURE);
         }
     }

@@ -247,7 +247,9 @@ const PIC_TRACK: u16 = PIC_PAGE + 1;
 const PIC_BACK: u16 = PIC_TRACK + 1;
 const PIC_PLAY: u16 = PIC_BACK + 1;
 const PIC_AHEAD: u16 = PIC_PLAY + 1;
-const PIC_SOUND: u16 = PIC_AHEAD + 1;
+const PIC_SPEED: u16 = PIC_AHEAD + 1;
+const PIC_SHOT: u16 = PIC_SPEED + 1;
+const PIC_SOUND: u16 = PIC_SHOT + 1;
 const PIC_FULL: u16 = PIC_SOUND + 1;
 const PIC_END: u16 = PIC_FULL + 1;
 const VIEW_LIST: u16 = PIC_END;
@@ -493,6 +495,7 @@ impl Files {
             behind: None,
             facts: preview::View::default(),
             loudness: (1., false),
+            speed: 1.,
             preview_job: None,
             scan: None,
             size_due: None,
@@ -579,6 +582,8 @@ enum Reply {
     /// The player has something new to show.
     Playing,
     Wave(Token, io::Result<Vec<f32>>),
+    /// A picture of a video lies beside it now.
+    Shot(Token, Box<operations::Finished>),
     Turned(Token, io::Result<local::pdf::Page>),
     PictureAction(Token, shell::FileOpen),
     LinkProperties(Token, preview::Attributes),
@@ -655,6 +660,8 @@ struct Files {
     facts: preview::View,
     /// How loud the last sound or video was, and whether it was silent.
     loudness: (f64, bool),
+    /// How fast it played.
+    speed: f64,
     preview_job: Option<Token>,
     scan: Option<Token>,
     size_due: Option<Instant>,
@@ -891,6 +898,7 @@ impl Files {
             Reply::About(token, beside, data) => self.show_about(win, &token, beside, data),
             Reply::Sum(token, news) => self.sum_ready(win, &token, news),
             Reply::Wave(token, bars) => self.wave_ready(win, token, bars),
+            Reply::Shot(token, done) => self.shot_ready(win, &token, *done),
             Reply::Turned(token, page) => self.page_ready(win, token, page),
             Reply::Program(path, name) => self.show_program(win, &path, name),
             Reply::PictureAction(token, result) => self.picture_action_ready(win, token, result),

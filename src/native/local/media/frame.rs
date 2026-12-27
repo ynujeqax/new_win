@@ -164,6 +164,24 @@ impl Frame {
         self.bitmap.as_ref()
     }
 
+    /// The same moment in another size, without round corners. What the window
+    /// shows stays as it is.
+    pub fn whole(&mut self, player: &MediaPlayer, (width, height): (u32, u32)) -> Result<Bitmap> {
+        let (size, corner, ground) = (self.size, self.corner, self.ground);
+        let shown = (self.target.take(), self.bitmap.take());
+        self.fit(width, height, 0, 0);
+        let taken = self.receive(player);
+        let whole = self.bitmap.take();
+        (self.size, self.corner, self.ground) = (size, corner, ground);
+        (self.target, self.bitmap) = shown;
+        taken?;
+        let mut whole = whole.ok_or_else(Error::empty)?;
+        for pixel in whole.pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        Ok(whole)
+    }
+
     pub fn receive(&mut self, player: &MediaPlayer) -> Result<()> {
         if self.size.0 == 0 {
             // Nobody has asked for a size yet. `fit` fetches this picture.

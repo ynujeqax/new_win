@@ -230,6 +230,78 @@ fn a_video_fills_the_screen_and_escape_first_leaves_it() -> Result<()> {
 }
 
 #[test]
+fn a_file_plays_faster_and_the_next_one_as_fast() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("speed")?;
+    fs::write(sample.0.join("d.wav"), samples::wav(20))?;
+    fs::write(sample.0.join("e.avi"), samples::avi(64, 48, 20))?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    show(&mut f, &win, "d.wav");
+    assert_eq!(win.value(PIC_SPEED), "Speed 1×    [  ]");
+    assert!(!win.tab_stop(PIC_SHOT));
+    let press = |f: &mut Files, key| {
+        f.key_with_modifiers(&win, key, PICTURE, Modifiers::default());
+    };
+    let speeds = |f: &Files| (f.speed, player(f).media.speed());
+    f.event(&win, Event::Button(PIC_SPEED))?;
+    assert_eq!(speeds(&f), (1.25, 1.25));
+    for _ in 0..4 {
+        press(&mut f, VK_OEM_6);
+    }
+    assert_eq!(speeds(&f), (2., 2.));
+    // After the fastest one the button starts from the slowest.
+    f.event(&win, Event::Button(PIC_SPEED))?;
+    assert_eq!(speeds(&f), (0.5, 0.5));
+    press(&mut f, VK_OEM_4);
+    press(&mut f, VK_OEM_6);
+    assert_eq!(win.value(PIC_SPEED), "Speed 0.75×    [  ]");
+    press(&mut f, VK_ESCAPE);
+    show(&mut f, &win, "e.avi");
+    assert_eq!(speeds(&f), (0.75, 0.75));
+    Ok(())
+}
+
+#[test]
+fn a_picture_of_a_video_is_chosen_one_by_one_and_saved_beside_it() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("shot")?;
+    fs::write(sample.0.join("d.avi"), samples::avi(64, 48, 20))?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    show(&mut f, &win, "d.avi");
+    let drawn = |f: &Files| player(f).media.with_frame(|b| (b.width, b.height));
+    until(&mut f, &win, "a picture", |f| drawn(f).is_some());
+    let press = |f: &mut Files, key| {
+        f.key_with_modifiers(&win, key, PICTURE, Modifiers::default());
+    };
+    // Ten pictures make a second here.
+    let at = |f: &Files, ms| player(f).media.position() == Duration::from_millis(ms);
+    for (key, ms) in [
+        (VK_OEM_COMMA, 0),
+        (VK_OEM_PERIOD, 100),
+        (VK_OEM_PERIOD, 200),
+        (VK_OEM_COMMA, 100),
+    ] {
+        press(&mut f, key);
+        until(&mut f, &win, "one picture on", |f| at(f, ms));
+    }
+    let size = drawn(&f);
+    for name in ["d 0-00.png", "d 0-00 (2).png"] {
+        press(&mut f, VK_S);
+        until(&mut f, &win, "saved", |_| {
+            win.value(PIC_SHOT).starts_with("The picture is saved")
+        });
+        let file = fs::read(sample.0.join(name))?;
+        assert_eq!(file[16..24], [0, 0, 0, 64, 0, 0, 0, 48]);
+        f.event(&win, Event::Timer(COPIED_TIMER))?;
+        assert!(win.value(PIC_SHOT).starts_with("Save this picture"));
+    }
+    assert_eq!(drawn(&f), size);
+    press(&mut f, VK_ESCAPE);
+    assert_eq!(fs::read_dir(&sample.0)?.count(), 7);
+    Ok(())
+}
+
+#[test]
 fn details_describe_sounds_videos_and_documents_without_a_preview() -> Result<()> {
     let (sample, win, mut f) = Sample::open("about")?;
     fs::write(sample.0.join("d.wav"), samples::wav(20))?;
