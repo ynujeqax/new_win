@@ -664,7 +664,9 @@ fn bar(owner: HWND, shadow: RECT) -> Option<HWND> {
         let (mut name, mut r) = ([0; 64], RECT::default());
         unsafe {
             let len = GetClassNameW(next, &mut name) as usize;
+            // A bar that is hidden can stand below anything.
             if name[..len] == *class.as_wide()
+                && IsWindowVisible(next).as_bool()
                 && GetWindowRect(next, &mut r).is_ok()
                 && IntersectRect(&mut RECT::default(), &r, &shadow).as_bool()
             {
