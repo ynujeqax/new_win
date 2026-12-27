@@ -204,14 +204,14 @@ impl Files {
         } else {
             self.details = !self.details;
         }
-        win.turn_softly();
+        win.turn_page();
         self.layout(win);
         for (id, row) in visible.into_iter().flatten() {
             if win.tab_stop(id) {
                 win.reveal_row(id, row);
             }
         }
-        self.read_restored(win);
+        self.read_restored(win, READING);
     }
 
     pub(super) fn toggle_navigation(&mut self, win: &Window) -> Result<()> {
@@ -220,7 +220,7 @@ impl Files {
             return self.place_menu(win, chrome::MENU);
         }
         win.navigation.set(!a.rail);
-        win.turn_softly();
+        win.turn_page();
         self.layout(win);
         Ok(())
     }
@@ -707,7 +707,7 @@ impl Files {
         let visible_focus = pane.selection.focus.filter(|&n| win.row_visible(id, n));
         pane.gallery = gallery;
         self.keep_look();
-        win.turn_softly();
+        win.turn_page();
         self.layout(win);
         if let Some(row) = visible_focus {
             win.reveal_row(id, row);

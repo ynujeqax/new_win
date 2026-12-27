@@ -773,7 +773,7 @@ impl Files {
     /// The rest of a folder that has just been read.
     fn await_folder(&mut self, win: &Window) {
         self.measure_restored(win);
-        self.read_restored(win);
+        self.read_restored(win, FRAME);
         self.settle(win, TURNING, Self::draws);
     }
 
@@ -980,9 +980,6 @@ impl Files {
                 }
             }
             _ => return,
-        }
-        if matches!(id, SPLIT | MERGE) {
-            win.turn_softly();
         }
         self.show_tab(win);
         // The pane can be half as high now.
@@ -1409,6 +1406,7 @@ impl Screen for Files {
             Event::LocationsChanged => self.locations_changed(win),
             Event::Layout => {
                 if win.minimized() {
+                    self.watch.away = true;
                     self.stop_size(win);
                     self.refresh_thumbnails(win);
                 } else {
@@ -1419,6 +1417,9 @@ impl Screen for Files {
                     // of the card and has let its thumbnails go.
                     if self.facts_shown() && self.pane().measurement().is_none() {
                         self.measure_facts(win);
+                    }
+                    if std::mem::take(&mut self.watch.away) {
+                        self.catch_up(win);
                     }
                     if away {
                         self.settle(win, TURNING, Self::draws);

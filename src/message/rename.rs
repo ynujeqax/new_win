@@ -123,9 +123,9 @@ unsafe fn styled(owner: HWND, uk: bool, question: &Question) -> Result<Option<Ve
         let names = [tr("Cancel", "Скасувати"), &main, tr("Close", "Закрити")];
         let mut buttons = panel.footer(&state.look, names)?;
         buttons.push(add);
+        state.ready.set(true);
+        state.update(panel.handle());
         panel.run(field, |hwnd| {
-            state.ready.set(true);
-            state.update(hwnd);
             state
                 .look
                 .listen(hwnd, &buttons, |msg| state.key(hwnd, &buttons, msg));
