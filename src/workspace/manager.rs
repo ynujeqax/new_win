@@ -1152,7 +1152,7 @@ impl Screen for Manager {
             _ => {}
         }
         if std::mem::take(&mut self.arriving) && !cfg!(test) {
-            self.settle(win, reading::NEXT);
+            self.arrive(win);
         }
         self.describe_off(win);
         Ok(())

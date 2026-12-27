@@ -12,7 +12,9 @@ pub(super) const SPAN: Duration = Duration::from_millis(100);
 /// The window comes without its numbers rather than later than this.
 pub(super) const FIRST: Duration = Duration::from_millis(600);
 /// The same for another page. The last one stays on the display meanwhile.
-pub(super) const NEXT: Duration = Duration::from_millis(150);
+const NEXT: Duration = Duration::from_millis(150);
+/// The same for a page that names who signed its files.
+const SIGNED: Duration = Duration::from_millis(300);
 
 pub(in crate::workspace) type Look = (PathBuf, Option<shell::Icon>, version::Description);
 
@@ -195,6 +197,12 @@ impl Manager {
                 }
                 Some(section) => own(section),
             }
+    }
+
+    /// The page that was asked for appears complete.
+    pub(super) fn arrive(&mut self, win: &Window) {
+        let signed = self.sections.shown == Some(Section::Startup);
+        self.settle(win, if signed { SIGNED } else { NEXT });
     }
 
     /// Takes the answers of the workers until the open page has its own.
