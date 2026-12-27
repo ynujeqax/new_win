@@ -1210,7 +1210,9 @@ impl Canvas {
         let (x, y, w, height) = card.plate;
         let beside = self.beside(card);
         self.plate(dc, card, (0, 0));
-        let aside = if card.swatch.is_some() { 54 } else { 0 };
+        // A sample beside both lines.
+        let swatch = card.swatch.filter(|_| height >= 100);
+        let aside = if swatch.is_some() { 62 } else { 0 };
         let width = beside.map_or(w - 38, |c| c.bounds.0 - x - 35) - aside;
         let length = card.value.chars().count() as i32;
         let font = if length * 21 <= width {
@@ -1228,14 +1230,14 @@ impl Canvas {
             self.mark(dc, (x + 15, y + 16, 18, 18), card.mark, 17, t.accent);
             let area = (x + 42, y + 16, w - 62, 18);
             self.text(dc, area, &card.title, t.small, t.muted, DT_LEFT);
-            let area = (x + 20, y + height - 30, w - 40, 18);
+            let area = (x + 20 + aside, y + height - 30, w - 40 - aside, 18);
             self.text(dc, area, &card.detail, t.note, t.faint, DT_LEFT);
         }
         // On one line with its button.
         let top = beside.map_or(y + (height - 48) / 2, |c| c.bounds.1 - 8);
-        if let Some([r, g, b]) = card.swatch {
+        if let Some([r, g, b]) = swatch {
             let fill = crate::theme::rgba(u32::from_be_bytes([r, g, b, 255]));
-            let place = self.within((x + 20, top + 4, 40, 40), (0, 0));
+            let place = self.within((x + 20, y + height - 63, 48, 48), (0, 0));
             crate::ink::framed(dc, place, self.px(corner::BUTTON), fill, t.edge(0xffffff30));
         }
         let area = (x + 19 + aside, top, width, 48);
