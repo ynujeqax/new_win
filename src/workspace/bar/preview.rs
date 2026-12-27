@@ -101,6 +101,15 @@ impl Live {
         }
     }
 
+    pub(super) fn light(&self, solid: u8) {
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_OPACITY,
+            opacity: solid,
+            ..Default::default()
+        };
+        let _ = unsafe { DwmUpdateThumbnailProperties(self.0, &props) };
+    }
+
     fn new(parent: HWND, target: Target, bounds: RECT) -> Option<Self> {
         let live = Self::shown(parent, target.window()?)?;
         live.show(Some(bounds)).then_some(live)

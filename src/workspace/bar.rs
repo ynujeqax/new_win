@@ -1221,6 +1221,7 @@ impl Screen for Bar {
             Event::Timer(shot::COME) => self.shot_comes(win),
             Event::Timer(switcher::SHOW) => self.open_windows(win),
             Event::Timer(loud::LEAVE) => self.volume_leaves(win),
+            Event::Timer(desktops::COME) => self.desktops_come(win),
             Event::Timer(dropper::PICK) => self.color_picker(win),
             Event::Change(copies::SEARCH) if matches!(self.overlay, Some(Overlay::Copies(_))) => {
                 self.copies_typed(win)

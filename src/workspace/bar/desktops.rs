@@ -16,6 +16,10 @@ use new_win::{
 };
 use std::{path::PathBuf, time::SystemTime};
 
+/// The windows come softly when the panel stands. Until then Windows shows
+/// nothing of them.
+pub(super) const COME: usize = 26;
+
 const CARD: u16 = flyout::FIRST_ID;
 const ADD: u16 = CARD + LIMIT as u16;
 const BACK: u16 = ADD + 1;
@@ -56,6 +60,8 @@ pub struct View {
     minis: Vec<Mini>,
     /// The background another program draws, one picture for each card.
     ground: Vec<(usize, Live)>,
+    /// The opacity of the live pictures.
+    light: u8,
     rename: Option<(Id, HWND)>,
     drag: Option<Drag>,
     /// The press ended as a move of a window, not as a choice of a desktop.
@@ -354,6 +360,14 @@ impl View {
                 .and_then(|area| project(rect, win.bounds.get(), area));
             mini.live.place(place, rect);
         }
+        self.shine();
+    }
+
+    fn shine(&self) {
+        let ground = self.ground.iter().map(|(_, live)| live);
+        for live in ground.chain(self.minis.iter().map(|m| &m.live)) {
+            live.light(self.light);
+        }
     }
 
     fn point(&self) -> POINT {
@@ -627,6 +641,11 @@ impl Bar {
                 first: 0,
                 minis: Vec::new(),
                 ground: Vec::new(),
+                light: if crate::surface::clock::moves() {
+                    0
+                } else {
+                    255
+                },
                 rename: None,
                 drag: None,
                 dragged: false,
@@ -638,6 +657,7 @@ impl Bar {
             };
             view.reveal(win, &self.pictures, view.reading.current, false)?;
             self.overlay = Some(Overlay::Desktops(Box::new(view)));
+            win.timer(COME, 15);
             self.mark_panel(win, from);
         } else if let Some((view, pictures)) = self.desktops_view() {
             view.accept(win, pictures, reading)?;
@@ -647,6 +667,19 @@ impl Bar {
             self.return_to_panel();
         }
         Ok(())
+    }
+
+    pub(super) fn desktops_come(&mut self, win: &Window) {
+        if let Some(Overlay::Desktops(view)) = &mut self.overlay
+            && view.light < 255
+        {
+            if !crate::surface::halo::rising(view.panel.hwnd) {
+                view.light = view.light.saturating_add(40);
+                view.shine();
+            }
+        } else {
+            win.stop_timer(COME);
+        }
     }
 
     fn desktops_source(&self) -> u16 {

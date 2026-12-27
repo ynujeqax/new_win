@@ -619,7 +619,8 @@ pub fn covered(hwnd: HWND) -> bool {
     cloak & DWM_CLOAKED_APP != 0 && !rising(hwnd)
 }
 
-fn rising(hwnd: HWND) -> bool {
+/// Whether the window is still on its way to its place.
+pub fn rising(hwnd: HWND) -> bool {
     state(hwnd, false).is_some_and(|s| s.way.borrow().is_some())
 }
 
