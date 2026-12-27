@@ -732,10 +732,15 @@ impl Files {
             self.answered(win, reply);
         }
         if turned {
-            self.measure_restored(win);
-            self.read_restored(win);
-            self.settle(win, TURNING, Self::draws);
+            self.await_folder(win);
         }
+    }
+
+    /// The rest of a folder that has just been read.
+    fn await_folder(&mut self, win: &Window) {
+        self.measure_restored(win);
+        self.read_restored(win);
+        self.settle(win, TURNING, Self::draws);
     }
 
     /// Answers that come within a moment belong to the picture that is about

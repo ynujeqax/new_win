@@ -174,7 +174,7 @@ impl Files {
         } else {
             self.settle(win, READING, |f, _| f.pane().pending.is_some());
             if self.pane().pending.is_none() {
-                self.settle(win, TURNING, Self::draws);
+                self.await_folder(win);
             }
         }
     }

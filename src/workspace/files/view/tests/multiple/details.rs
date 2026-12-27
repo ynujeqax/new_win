@@ -437,6 +437,31 @@ fn the_rows_of_a_folder_stay_where_they_are_while_it_is_measured() -> Result<()>
     Ok(())
 }
 
+#[test]
+fn a_folder_that_is_chosen_after_a_way_back_is_read_and_measured() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("way-back")?;
+    fs::write(sample.0.join(r"folder\inner.txt"), "one")?;
+    choose(&mut f, &win, "folder");
+    f.stop_size(&win);
+    f.read(&win, sample.0.join("folder"), Move::Open);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while f.pane().pending.is_some() {
+        assert!(Instant::now() < deadline);
+        f.ready(&win);
+        std::thread::yield_now();
+    }
+    f.action(&win, BACK);
+    while f.pane().pending.is_some() || f.size_requested() || f.reads_about(&win) {
+        assert!(Instant::now() < deadline);
+        f.ready(&win);
+        std::thread::yield_now();
+    }
+    assert_eq!(names(&win, &f), ["folder"]);
+    assert_eq!(win.value(INFO + 2), "3 bytes");
+    assert_eq!(win.value(DETAIL_COUNTS), "1 file");
+    Ok(())
+}
+
 /// A slow file has shown its empty places, so every row stays.
 #[test]
 fn the_rows_of_a_slow_file_stay_where_they_are() -> Result<()> {
