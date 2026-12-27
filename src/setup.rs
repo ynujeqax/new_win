@@ -749,12 +749,12 @@ impl App<'_> {
                 "Win+Ctrl+T",
             ),
             (
-                ["Copied things by kind", "Скопійоване за видами"],
+                ["What takes the room", "Що займає місце"],
                 [
-                    "The eye shows a whole text, picture or list of files",
-                    "Око показує текст, зображення чи список повністю",
+                    "In Files it opens a map of the selected folder",
+                    "У Провіднику відкриває карту вибраної папки",
                 ],
-                "Win+V",
+                self.tr("Space", "Пробіл"),
             ),
             (
                 ["Start answers more", "«Пуск» знає більше"],
