@@ -255,8 +255,7 @@ impl Files {
 
     pub(super) fn preview(&mut self, win: &Window) {
         if self.preview.is_some() {
-            self.end_preview(win);
-            return;
+            return self.leave_page(win);
         }
         if self.group_matches(win)
             && let Some(pair) = self.chosen_pair()
@@ -652,6 +651,7 @@ impl Files {
         self.end_preview(win);
         if tasks::held(win.handle) {
             self.settle(win, TURNING, Self::draws);
+            self.read_restored(win);
         }
     }
 }

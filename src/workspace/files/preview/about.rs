@@ -381,7 +381,10 @@ impl Files {
         }
         win.stop_timer(ABOUT_TIMER);
         let Some((item, rule)) = item else {
-            self.about = None;
+            // Below a card they wait for its end.
+            if self.preview.is_none() {
+                self.about = None;
+            }
             return;
         };
         if let Some(about) = self.about.as_mut().filter(|a| a.item == item) {
