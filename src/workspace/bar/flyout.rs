@@ -439,6 +439,8 @@ pub struct Panel {
     /// The next update is another page of the same size: it comes through the
     /// one before, as the pages of a window do.
     pub turns: bool,
+    /// How far below its place it starts to appear. None is there at once.
+    pub rises: Option<i32>,
     /// How far somebody has moved it from its place.
     pub shift: (i32, i32),
     /// The buttons that have only a sign or a part of their name.
@@ -505,6 +507,12 @@ impl Panel {
                 max_scroll: 0,
                 passive: false,
                 turns: false,
+                rises: match from {
+                    // Windows waits for nothing after Alt + Tab.
+                    MIDDLE => None,
+                    LOW => Some(8),
+                    _ => Some(16),
+                },
                 shift: (0, 0),
                 signs: Vec::new(),
                 rest: None,
@@ -678,9 +686,8 @@ impl Panel {
                     let top = win.bounds.get().top.min(loc.top);
                     surface::glass::arrive(self.hwnd, RECT { top, ..loc });
                 }
-                if !middle {
-                    // Out of the bar.
-                    surface::halo::rise(self.hwnd, 16);
+                if let Some(from) = self.rises {
+                    surface::halo::rise(self.hwnd, from);
                 }
                 surface::halo::reveal(self.hwnd, || {
                     if self.passive {

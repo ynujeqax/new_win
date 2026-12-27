@@ -308,8 +308,11 @@ impl View {
             types: false,
         };
         let title = win.tr("Drawing on a picture", "Малювання на зображенні");
+        let mut panel = Panel::new(win, flyout::MIDDLE, title)?;
+        // It covers most of the screen, so it only shines through.
+        panel.rises = Some(0);
         let mut view = Self {
-            panel: Panel::new(win, flyout::MIDDLE, title)?,
+            panel,
             page: Page(Rc::new(RefCell::new(sheet))),
             picture: opened.picture,
             name: opened.name,
