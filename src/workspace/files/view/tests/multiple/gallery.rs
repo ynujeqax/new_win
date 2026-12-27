@@ -18,6 +18,7 @@ pub(super) fn result(f: &Files) -> (Token, io::Result<Thumbnail>) {
 /// A file takes the first row from the folder, which would ask for a cover.
 fn only_files(sample: &Sample) -> Result<()> {
     fs::remove_dir_all(sample.0.join("folder"))?;
+    fs::rename(sample.0.join("b.pdf"), sample.0.join("b.doc"))?;
     Ok(fs::write(sample.0.join("!.txt"), "first")?)
 }
 

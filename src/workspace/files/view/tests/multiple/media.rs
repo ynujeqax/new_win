@@ -131,6 +131,7 @@ fn a_sound_shows_the_picture_of_its_album_in_the_gallery_and_the_player() -> Res
     let art = samples::square(200, [255, 0, 0]);
     fs::write(sample.0.join("d.mp3"), samples::album(&[], &art))?;
     fs::write(sample.0.join("e.mp3"), samples::mp3(&[]))?;
+    fs::write(sample.0.join("f.avi"), samples::avi(64, 48, 20))?;
     f.action(&win, REFRESH);
     complete(&mut f, &win);
     let shown = |f: &Files, name: &str| {
@@ -144,6 +145,8 @@ fn a_sound_shows_the_picture_of_its_album_in_the_gallery_and_the_player() -> Res
     f.event(&win, Event::GalleryViewport)?;
     drain(&mut f, &win);
     assert!(shown(&f, "d.mp3") && !shown(&f, "e.mp3"));
+    // A video has a picture of its own.
+    assert!(shown(&f, "f.avi"));
     // The list names the sounds with their sign.
     f.switch_view(&win, false);
     assert!(!shown(&f, "d.mp3"));

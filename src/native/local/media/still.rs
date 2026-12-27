@@ -184,3 +184,36 @@ fn upright(old: image::Bitmap, degrees: u32) -> image::Bitmap {
         pixels,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_of_a_phone_stands_upright() {
+        // A B C
+        // D E F
+        let pixel = |n: u8| [n, n, n, 255];
+        let turned = |degrees| {
+            let old = image::Bitmap {
+                source: (30, 20),
+                width: 3,
+                height: 2,
+                pixels: b"ABCDEF".iter().flat_map(|&n| pixel(n)).collect(),
+            };
+            let new = upright(old, degrees);
+            let seen: String = new
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0] as char)
+                .collect();
+            (new.width, new.height, new.source, seen)
+        };
+        assert_eq!(turned(0), (3, 2, (30, 20), "ABCDEF".into()));
+        assert_eq!(turned(90), (2, 3, (20, 30), "DAEBFC".into()));
+        assert_eq!(turned(180), (3, 2, (30, 20), "FEDCBA".into()));
+        assert_eq!(turned(270), (2, 3, (20, 30), "CFBEAD".into()));
+    }
+}

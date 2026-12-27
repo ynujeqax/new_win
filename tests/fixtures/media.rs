@@ -88,6 +88,13 @@ pub fn album(texts: &[(&[u8; 4], &str)], picture: &[u8]) -> Vec<u8> {
 
 /// Ten pictures a second. The first half is red, the second one is blue.
 pub fn avi(width: u32, height: u32, count: u32) -> Vec<u8> {
+    let (red, blue) = ([0, 0, 255], [255, 0, 0]);
+    film((width, height), count, [[red; 2], [blue; 2]])
+}
+
+/// Both halves of the film with the colours of the upper and the lower part of
+/// their pictures: blue, green, red.
+pub fn film((width, height): (u32, u32), count: u32, halves: [[[u8; 3]; 2]; 2]) -> Vec<u8> {
     let row = (width * 3).next_multiple_of(4);
     let size = row * height;
     let main = words(&[
@@ -116,14 +123,13 @@ pub fn avi(width: u32, height: u32, count: u32) -> Vec<u8> {
     let format = words(&[40, width, height, 0x0018_0001, 0, size, 0, 0, 0, 0]);
     let (mut pictures, mut index, mut at) = (Vec::new(), Vec::new(), 4);
     for n in 0..count {
-        let color = if n < count / 2 {
-            [0, 0, 255]
-        } else {
-            [255, 0, 0]
-        };
-        let mut line = color.repeat(width as usize);
-        line.resize(row as usize, 0);
-        pictures.push(chunk(b"00db", &line.repeat(height as usize)));
+        let [above, below] = halves[usize::from(n >= count / 2)].map(|color| {
+            let mut line = color.repeat(width as usize);
+            line.resize(row as usize, 0);
+            line.repeat(height as usize / 2)
+        });
+        // The lowest row comes first.
+        pictures.push(chunk(b"00db", &[below, above].concat()));
         index.extend(b"00db");
         index.extend(words(&[0x10, at, size]));
         at += size + 8;

@@ -194,6 +194,34 @@ fn a_video_shows_its_first_picture_and_the_one_it_moved_to() -> io::Result<()> {
 }
 
 #[test]
+fn a_video_gives_a_picture_that_is_not_dark() -> io::Result<()> {
+    let root = folder("still")?;
+    let path = root.join("late.avi");
+    let (black, red, blue) = ([0; 3], [0, 0, 255], [255, 0, 0]);
+    fs::write(
+        &path,
+        samples::film((64, 48), 20, [[black; 2], [red, blue]]),
+    )?;
+    let still = still(&item(&path), 32, || false)?.bitmap;
+    assert_eq!(
+        (still.width, still.height, still.source),
+        (32, 24, (64, 48))
+    );
+    let at = |y: usize| still.pixels.as_chunks::<4>().0[y * 32 + 16];
+    assert!(at(3)[2] > 200 && at(3)[0] < 60, "{:?}", at(3));
+    assert!(at(20)[0] > 200 && at(20)[2] < 60, "{:?}", at(20));
+    // Nothing better than a dark one is found.
+    fs::write(&path, samples::film((64, 48), 20, [[black; 2]; 2]))?;
+    let dark = super::still(&item(&path), 500, || false)?.bitmap;
+    assert_eq!((dark.width, dark.height), (64, 48));
+    fs::write(&path, b"RIFF and nothing else")?;
+    assert!(super::still(&item(&path), 32, || false).is_err());
+    let stopped = super::still(&item(&path), 32, || true).unwrap_err();
+    assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
+    fs::remove_dir_all(root)
+}
+
+#[test]
 fn a_file_of_unknown_length_starts_over_after_its_end() -> io::Result<()> {
     let root = folder("endless")?;
     let path = root.join("cut.mkv");
