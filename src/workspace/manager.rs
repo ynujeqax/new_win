@@ -360,6 +360,8 @@ struct Manager {
     reading: bool,
     /// Another page was opened just now.
     arriving: bool,
+    /// When the open page came with its numbers.
+    arrived: Option<Instant>,
     trail: trail::Trail,
     /// Nobody saw the window at the last tick.
     unseen: bool,
@@ -414,6 +416,7 @@ impl Manager {
             status: Default::default(),
             reading: false,
             arriving: false,
+            arrived: None,
             trail: Default::default(),
             unseen: false,
             still: false,
@@ -887,7 +890,7 @@ impl Screen for Manager {
                 self.read_performance(win);
             }
             self.tick_sensors(win);
-            due = self.keep_still(win, due);
+            due = self.keep_still(win, due) && !self.just_arrived();
         }
         match e {
             Event::Layout => {

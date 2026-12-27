@@ -15,6 +15,8 @@ pub(super) const FIRST: Duration = Duration::from_millis(600);
 const NEXT: Duration = Duration::from_millis(150);
 /// The same for a page that names who signed its files.
 const SIGNED: Duration = Duration::from_millis(300);
+/// How long a page keeps the numbers that it came with, at least.
+const CALM: Duration = Duration::from_millis(400);
 
 pub(in crate::workspace) type Look = (PathBuf, Option<shell::Icon>, version::Description);
 
@@ -203,6 +205,13 @@ impl Manager {
     pub(super) fn arrive(&mut self, win: &Window) {
         let signed = self.sections.shown == Some(Section::Startup);
         self.settle(win, if signed { SIGNED } else { NEXT });
+        self.arrived = Some(Instant::now());
+    }
+
+    /// A page that has just come is not read again by the next tick: its rows
+    /// would change places before anybody has looked at them.
+    pub(super) fn just_arrived(&self) -> bool {
+        self.arrived.is_some_and(|at| at.elapsed() < CALM)
     }
 
     /// Takes the answers of the workers until the open page has its own.
@@ -241,6 +250,20 @@ mod tests {
         let start = Instant::now();
         m.settle(&win, Duration::from_millis(50));
         assert!(m.waits() && start.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_that_has_just_come_keeps_its_numbers_for_a_moment() -> Result<()> {
+        let mut win = Window::isolated(Surface::Manager)?;
+        let mut m = Manager::new(&mut win)?;
+        m.settings.data.refresh = 1;
+        m.arrived = Some(Instant::now());
+        m.event(&win, Event::Timer(TICK))?;
+        assert!(!m.reading);
+        m.arrived = Instant::now().checked_sub(CALM);
+        m.event(&win, Event::Timer(TICK))?;
+        assert!(m.reading);
         Ok(())
     }
 }
