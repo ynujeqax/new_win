@@ -9,7 +9,7 @@ use crate::theme::size;
 use new_win::{
     native::clock,
     start::{
-        reminders::{Moment, Reminder},
+        reminders::{Again, Moment, Reminder},
         timer,
     },
 };
@@ -165,7 +165,12 @@ impl Timer {
         sign(
             "\u{e711}",
             self.id(REMOVE),
-            named(win.tr("Remove", "Прибрати")),
+            named(match &self.due {
+                Some(one) if one.again != Again::Never => {
+                    win.tr("Until the next time", "До наступного разу")
+                }
+                _ => win.tr("Remove", "Прибрати"),
+            }),
         );
         let (longer, again) = match self.state {
             State::Over if self.due.is_some() => (win.tr("+1 h", "+1 год"), true),
@@ -485,7 +490,7 @@ impl Bar {
             return match kind {
                 HOLD => self.put_off(win, due, 10),
                 LONGER => self.put_off(win, due, 60),
-                _ => self.forget_reminder(win, due),
+                _ => self.answer_reminder(win, due),
             };
         }
         match (kind, one.state) {

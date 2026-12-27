@@ -371,7 +371,7 @@ impl View {
         let Some(notes) = &mut self.notes else {
             return Ok(None);
         };
-        let action = notes.click(id, &self.list);
+        let action = notes.click(win, id, &self.list);
         match action {
             None => {
                 self.render(win, FIELD, keyboard)?;

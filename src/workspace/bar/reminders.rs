@@ -1,7 +1,7 @@
 //! Reminders wait in a file of their own. When the time of one has come, it stands
 //! among the timers that are over, so it has their button and their card.
 use super::*;
-use new_win::start::reminders::{Moment, Reminder, Reminders, Store};
+use new_win::start::reminders::{Again, Moment, Reminder, Reminders, Store};
 
 /// So many are shown at once. The others come when these are answered.
 const SHOWN: usize = 5;
@@ -116,14 +116,21 @@ impl Bar {
     }
 
     pub(super) fn put_off(&mut self, win: &Window, one: Reminder, minutes: u32) {
-        let Some(at) = Moment::now().and_then(|now| now.after(minutes)) else {
+        let now = Moment::now();
+        let Some((now, at)) = now.and_then(|now| Some((now, now.after(minutes)?))) else {
             return;
         };
         self.change_reminders(win, move |list| {
-            list.remove(&one);
-            let text = one.text.clone();
-            list.add(Reminder { at, text });
+            list.answer(&one, now);
+            let (again, text) = (Again::Never, one.text.clone());
+            list.add(Reminder { at, again, text });
         });
+    }
+
+    pub(super) fn answer_reminder(&mut self, win: &Window, one: Reminder) {
+        if let Some(now) = Moment::now() {
+            self.change_reminders(win, move |list| list.answer(&one, now));
+        }
     }
 
     pub(super) fn forget_reminder(&mut self, win: &Window, one: Reminder) {
@@ -164,6 +171,7 @@ mod tests {
                 day: now.day.by(day).unwrap(),
                 ..now
             },
+            again: Again::Never,
             text: text.into(),
         };
         store.change(|all| {

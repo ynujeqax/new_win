@@ -162,7 +162,7 @@ fn item(
                 false => one.text.clone(),
             };
             c.mark = "\u{ea8f}";
-            let when = one.at.written(now, uk);
+            let when = one.written(now, uk);
             c.subtitle = match one.text.is_empty() {
                 true => when,
                 false => format!("{} · {when}", tr("Reminder", "Нагадування")),

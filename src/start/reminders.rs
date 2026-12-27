@@ -72,9 +72,28 @@ impl Moment {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Again {
+    #[default]
+    Never,
+    Daily,
+    /// From Monday to Friday.
+    Workdays,
+    Weekly,
+}
+
+/// As they are in the file.
+const AGAIN: [(Again, &str); 4] = [
+    (Again::Never, "once"),
+    (Again::Daily, "daily"),
+    (Again::Workdays, "workdays"),
+    (Again::Weekly, "weekly"),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Reminder {
     pub at: Moment,
+    pub again: Again,
     /// Empty when only the time was named.
     pub text: String,
 }
@@ -100,7 +119,10 @@ impl Saved for Reminders {
 fn encode(data: &Reminders) -> String {
     let line = |one: &Reminder| {
         let (year, month, day) = one.at.day.ymd();
-        format!("{year}\t{month}\t{day}\t{}\t{}\n", one.at.minute, one.text)
+        let again = AGAIN.iter().find(|(again, _)| *again == one.again);
+        let again = again.map_or("", |(_, word)| word);
+        let minute = one.at.minute;
+        format!("{year}\t{month}\t{day}\t{minute}\t{again}\t{}\n", one.text)
     };
     format!("{HEADER}\n{}", data.0.iter().map(line).collect::<String>())
 }
@@ -108,13 +130,15 @@ fn encode(data: &Reminders) -> String {
 fn decode(bytes: &[u8]) -> io::Result<Reminders> {
     let read = |text: &str| {
         let line = |line: &str| {
-            let mut parts = line.splitn(5, '\t');
+            let mut parts = line.splitn(6, '\t');
             let mut number = || parts.next()?.parse::<u16>().ok();
             let day = Date::new(number()?, number()?, number()?)?;
             let minute = number()?;
             let at = Moment { day, minute };
+            let again = parts.next()?;
+            let (again, _) = *AGAIN.iter().find(|(_, word)| *word == again)?;
             let text = parts.next()?.to_owned();
-            let one = Reminder { at, text };
+            let one = Reminder { at, again, text };
             (u32::from(minute) < DAY && one.fits()).then_some(one)
         };
         let all = Reminders(text.lines().skip(1).map(line).collect::<Option<_>>()?);
@@ -128,6 +152,33 @@ fn decode(bytes: &[u8]) -> io::Result<Reminders> {
 impl Reminder {
     fn fits(&self) -> bool {
         self.text.chars().count() <= LONGEST && !self.text.contains(char::is_control)
+    }
+
+    /// When it comes: «Tomorrow, 10:00», «Every Friday, 18:00».
+    pub fn written(&self, now: Moment, uk: bool) -> String {
+        let day = match (self.again, uk) {
+            (Again::Never, _) => return self.at.written(now, uk),
+            (Again::Daily, true) => "Щодня",
+            (Again::Daily, false) => "Every day",
+            (Again::Workdays, true) => "У будні",
+            (Again::Workdays, false) => "On weekdays",
+            (Again::Weekly, _) => EVERY[usize::from(self.at.day.weekday())][usize::from(uk)],
+        };
+        format!("{day}, {}", self.at.clock())
+    }
+
+    /// The same one at its next time.
+    fn next(&self, now: Moment) -> Option<Self> {
+        let day = |day: Date| match self.again {
+            Again::Never => false,
+            Again::Daily => true,
+            Again::Workdays => day.weekday() < 5,
+            Again::Weekly => day.weekday() == self.at.day.weekday(),
+        };
+        let days = (0..=7).filter_map(|n| now.day.by(n)).filter(|d| day(*d));
+        let mut times = days.map(|day| Moment { day, ..self.at });
+        let at = times.find(|at| *at > now)?;
+        Some(Self { at, ..self.clone() })
     }
 }
 
@@ -154,6 +205,14 @@ impl Reminders {
 
     pub fn remove(&mut self, one: &Reminder) {
         self.0.retain(|other| other != one);
+    }
+
+    /// Somebody has seen it. One that comes again waits for its next time.
+    pub fn answer(&mut self, one: &Reminder, now: Moment) {
+        self.remove(one);
+        if let Some(next) = one.next(now) {
+            self.add(next);
+        }
     }
 
     /// Those whose time has come.
@@ -230,10 +289,9 @@ fn read(mut words: &[&str], now: Moment, chosen: Date) -> Option<Reminder> {
         .chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     let text = first.chain(letters).take(LONGEST).collect();
-    Some(Reminder {
-        at: when.moment(now, chosen)?,
-        text,
-    })
+    let again = when.again;
+    let at = when.moment(now, chosen)?;
+    Some(Reminder { at, again, text })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -250,6 +308,7 @@ struct When {
     minute: Option<u16>,
     /// A length from now needs neither of them.
     after: Option<Moment>,
+    again: Again,
 }
 
 impl When {
@@ -257,6 +316,14 @@ impl When {
     fn take(&mut self, words: &[&str], now: Moment) -> bool {
         let text = fold(&words.join(" ")).replace(['’', 'ʼ', '`'], "'");
         let text = text.trim_end_matches([',', ':']);
+        if self.again == Again::Never
+            && let Some((again, on)) = every(text)
+            && (on.is_none() || self.on.is_none() && self.after.is_none())
+        {
+            self.again = again;
+            self.on = self.on.or(on);
+            return true;
+        }
         if self.after.is_some() {
             return false;
         }
@@ -285,7 +352,24 @@ impl When {
         }
         let later = |day, minute| Some(Moment { day, minute }).filter(|at| *at > now);
         let hour = || now.after(HOUR);
+        // The first time that comes again needs no words of its own.
+        let first = |chosen: Date| {
+            let (again, minute) = (self.again, self.minute.unwrap_or(MORNING));
+            let text = String::new();
+            let at = Moment {
+                day: chosen,
+                minute,
+            };
+            let start = chosen.by(-1).map(|day| Moment {
+                day,
+                minute: DAY as u16,
+            });
+            let from = start.filter(|_| chosen > now.day).unwrap_or(now);
+            Some(Reminder { at, again, text }.next(from)?.at)
+        };
         match (self.on, self.minute) {
+            (Some(On::Day(day)), _) if self.again != Again::Never => first(day),
+            (None, _) if self.again != Again::Never => first(chosen),
             (Some(On::Day(day)), Some(minute)) => later(day, minute),
             (Some(On::Day(day)), None) => {
                 later(day, MORNING).or_else(|| hour().filter(|_| day == now.day))
@@ -315,8 +399,52 @@ const WEEK: [&[&str]; 7] = [
     &["sunday", "неділя", "неділю"],
 ];
 
+const EVERY: [[&str; 2]; 7] = [
+    ["Every Monday", "Щопонеділка"],
+    ["Every Tuesday", "Щовівторка"],
+    ["Every Wednesday", "Щосереди"],
+    ["Every Thursday", "Щочетверга"],
+    ["Every Friday", "Щоп’ятниці"],
+    ["Every Saturday", "Щосуботи"],
+    ["Every Sunday", "Щонеділі"],
+];
+
+/// How often, and on which day of the week if it is one.
+fn every(text: &str) -> Option<(Again, Option<On>)> {
+    match text {
+        "every day" | "daily" | "щодня" | "щоденно" | "кожного дня" | "кожен день" =>
+        {
+            return Some((Again::Daily, None));
+        }
+        "on weekdays" | "weekdays" | "every weekday" | "у будні" | "в будні" | "по буднях"
+        | "щобудня" => return Some((Again::Workdays, None)),
+        "every week" | "weekly" | "щотижня" | "кожного тижня" | "кожен тиждень" =>
+        {
+            return Some((Again::Weekly, None));
+        }
+        _ => {}
+    }
+    let bare = ["every ", "що", "кожного ", "кожної ", "кожен ", "кожну "]
+        .iter()
+        .find_map(|word| text.strip_prefix(word))?;
+    let named = |n: &usize| {
+        let of = fold(EVERY[*n][1]).replace(['’', 'ʼ'], "'");
+        WEEK[*n].contains(&bare) || of.strip_prefix("що") == Some(bare)
+    };
+    let day = (0..WEEK.len()).find(named)?;
+    Some((Again::Weekly, Some(On::Week(day as u16))))
+}
+
+/// Words that belong to a day or a time: «tickets for tomorrow», «квитки на завтра».
+fn plain(text: &str) -> &str {
+    let words = ["for ", "by ", "на ", "до "];
+    let rest = words.iter().find_map(|word| text.strip_prefix(word));
+    rest.unwrap_or(text)
+}
+
 fn day(text: &str, today: Date) -> Option<On> {
     let after = |n| today.by(n).map(On::Day);
+    let text = plain(text);
     match text {
         "today" | "сьогодні" => return after(0),
         "tomorrow" | "завтра" => return after(1),
@@ -341,6 +469,7 @@ fn day(text: &str, today: Date) -> Option<On> {
 }
 
 fn minute(text: &str) -> Option<u16> {
+    let text = plain(text);
     match text {
         "in the morning" | "morning" | "вранці" | "зранку" | "уранці" => {
             return Some(MORNING);
@@ -413,6 +542,103 @@ mod tests {
     }
 
     #[test]
+    fn some_come_again_and_again() {
+        for (text, at, written, name) in [
+            (
+                "нагадай щодня о 10 пити воду",
+                "28.12 10:00",
+                "Щодня, 10:00",
+                "Пити воду",
+            ),
+            (
+                "нагадай пити воду щодня о 11",
+                "27.12 11:00",
+                "Щодня, 11:00",
+                "Пити воду",
+            ),
+            (
+                "нагадай по буднях о 9:30 стендап",
+                "28.12 09:30",
+                "У будні, 09:30",
+                "Стендап",
+            ),
+            (
+                "нагадай щоп'ятниці о 18 звіт",
+                "1.1 18:00",
+                "Щоп’ятниці, 18:00",
+                "Звіт",
+            ),
+            (
+                "нагадай кожної неділі о 12 обід",
+                "27.12 12:00",
+                "Щонеділі, 12:00",
+                "Обід",
+            ),
+            (
+                "нагадай щотижня о 9 сміття",
+                "3.1 09:00",
+                "Щонеділі, 09:00",
+                "Сміття",
+            ),
+            ("нагадай щодня чай", "28.12 09:00", "Щодня, 09:00", "Чай"),
+            (
+                "remind me every day at 8 pm to read",
+                "27.12 20:00",
+                "Every day, 20:00",
+                "Read",
+            ),
+            (
+                "remind me on weekdays at 9 stand-up",
+                "28.12 09:00",
+                "On weekdays, 09:00",
+                "Stand-up",
+            ),
+            (
+                "remind me to call Ann every friday",
+                "1.1 09:00",
+                "Every Friday, 09:00",
+                "Call Ann",
+            ),
+            (
+                "remind me every monday at 10: plan",
+                "28.12 10:00",
+                "Every Monday, 10:00",
+                "Plan",
+            ),
+        ] {
+            assert_eq!(ask(text), Some((at.to_owned(), name.to_owned())), "{text}");
+            let one = parse(text, now()).unwrap();
+            let uk = text.starts_with('н');
+            assert_eq!(one.written(now(), uk), written);
+            // The field of the calendar takes the same words again.
+            let again = on_day(&format!("{written} {name}"), now(), now().day);
+            assert_eq!(again, Some(one));
+        }
+        // Not even its words are lost when it is no day.
+        let (_, name) = ask("нагадай щось купити").unwrap();
+        assert_eq!(name, "Щось купити");
+    }
+
+    #[test]
+    fn an_answer_waits_for_the_next_time() {
+        let mut one = parse("remind me every weekday at 9 tea", now()).unwrap();
+        // It rang on Thursday, and the computer was off since then.
+        one.at = moment(2026, 12, 24, 540);
+        let mut all = Reminders::default();
+        all.add(one.clone());
+        all.answer(&one, now());
+        let next = all.iter().next().unwrap().clone();
+        assert_eq!((next.at, all.iter().len()), (moment(2026, 12, 28, 540), 1));
+        all.answer(&next, moment(2027, 1, 1, 541));
+        assert_eq!(all.iter().next().unwrap().at, moment(2027, 1, 4, 540));
+        let once = parse("remind me at 23:00 tea", now()).unwrap();
+        let mut all = Reminders::default();
+        all.add(once.clone());
+        all.answer(&once, moment(2026, 12, 27, 1380));
+        assert!(all.is_empty());
+    }
+
+    #[test]
     fn the_time_stands_before_the_words_or_after_them() {
         for (text, at, name) in [
             (
@@ -450,6 +676,18 @@ mod tests {
                 "нагадай сьогодні ввечері полити квіти",
                 "27.12 19:00",
                 "Полити квіти",
+            ),
+            (
+                "нагадай купити квитки на завтра",
+                "28.12 09:00",
+                "Купити квитки",
+            ),
+            ("нагадай оплатити до 18:00", "27.12 18:00", "Оплатити"),
+            ("remind me to pay by friday", "1.1 09:00", "Pay"),
+            (
+                "нагадай купити квитки на 10",
+                "27.12 11:20",
+                "Купити квитки на 10",
             ),
             ("нагадай, що завтра свято", "27.12 11:20", "Завтра свято"),
             ("нагадай купити 2 квитки", "27.12 11:20", "Купити 2 квитки"),
@@ -517,9 +755,11 @@ mod tests {
     fn they_stand_in_the_order_of_their_time_and_are_read_again() -> io::Result<()> {
         let one = |at, text: &str| Reminder {
             at,
+            again: Again::Never,
             text: text.into(),
         };
-        let first = one(moment(2026, 12, 27, 620), "Чай\u{301} | Tea");
+        let mut first = one(moment(2026, 12, 27, 620), "Чай\u{301} | Tea");
+        first.again = Again::Workdays;
         let second = one(moment(2026, 12, 28, 0), "");
         let mut all = Reminders::default();
         for each in [&second, &first, &first] {
@@ -532,8 +772,9 @@ mod tests {
         assert_eq!(all.on(second.at.day), std::slice::from_ref(&second));
         for bad in [
             "",
-            "new_win.reminders.v1\n2026\t2\t30\t1\tx\n",
-            "new_win.reminders.v1\n2026\t2\t3\t1440\tx\n",
+            "new_win.reminders.v1\n2026\t2\t30\t1\tonce\tx\n",
+            "new_win.reminders.v1\n2026\t2\t3\t1440\tonce\tx\n",
+            "new_win.reminders.v1\n2026\t2\t3\t1\tyearly\tx\n",
         ] {
             assert!(decode(bad.as_bytes()).is_err(), "{bad}");
         }

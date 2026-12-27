@@ -1,7 +1,7 @@
 //! The page of the calendar with everything to be reminded of. One field takes
 //! the words together with the time, and says below how it understands them.
 use super::*;
-use new_win::start::reminders::{self, Moment, Reminder, Reminders};
+use new_win::start::reminders::{self, Again, Moment, Reminder, Reminders};
 use windows::Win32::UI::{
     Controls::{EM_SETMARGINS, EM_SETSEL},
     Input::KeyboardAndMouse::SetFocus,
@@ -110,7 +110,7 @@ impl Notes {
     }
 
     /// What a button of the page asks for. None after a change of the page itself.
-    pub fn click(&mut self, id: u16, list: &Reminders) -> Option<Action> {
+    pub fn click(&mut self, win: &Window, id: u16, list: &Reminders) -> Option<Action> {
         if id == ADD || id == FIELD {
             self.typing = true;
             let asked = self.asked().filter(|_| !self.words.trim().is_empty())?;
@@ -122,8 +122,13 @@ impl Notes {
         }
         let one = at(ROW)?.clone();
         let (year, month, day) = one.at.day.ymd();
-        let (clock, text) = (one.at.clock(), &one.text);
-        self.write(format!("{day}.{month:02}.{year} {clock} {text}").trim_end());
+        let when = match (one.again, Moment::now()) {
+            (Again::Never, _) | (_, None) => {
+                format!("{day}.{month:02}.{year} {}", one.at.clock())
+            }
+            (_, Some(now)) => one.written(now, win.uk()),
+        };
+        self.write(format!("{when} {}", one.text).trim_end());
         self.changes = Some(one);
         None
     }
@@ -223,7 +228,7 @@ impl Notes {
         v.push(Item::label(place, Style::Push, add).button(ADD, add));
         let now = Moment::now();
         let when = match (self.asked(), now) {
-            (Some(one), Some(now)) => one.at.written(now, win.uk()),
+            (Some(one), Some(now)) => one.written(now, win.uk()),
             _ => win.tr("This time is over", "Цей час уже минув").into(),
         };
         v.push(Item::label(
@@ -240,7 +245,7 @@ impl Notes {
                 true => win.tr("Reminder", "Нагадування"),
                 false => &one.text,
             };
-            let when = now.map_or(String::new(), |now| one.at.written(now, win.uk()));
+            let when = now.map_or(String::new(), |now| one.written(now, win.uk()));
             let remove = format!("{} · {name}", win.tr("Remove", "Прибрати"));
             let change = win.tr("Change", "Змінити");
             let place = [12, y, WIDE - 40, HIGH];
@@ -262,6 +267,7 @@ impl Notes {
                 win.tr("tea in 20 min", "чай через 20 хв"),
                 win.tr("meeting on Friday at 14:30", "зустріч у п’ятницю о 14:30"),
                 win.tr("Ann’s birthday 5 May", "день народження Олі 5 травня"),
+                win.tr("a walk every day at 18:00", "прогулянка щодня о 18:00"),
             ];
             let mut y = TOP + 2;
             for (n, text) in lines.into_iter().enumerate() {
@@ -366,6 +372,7 @@ mod tests {
                     day: today.by(n).unwrap(),
                     minute: 600,
                 },
+                again: Again::Never,
                 text: n.to_string(),
             });
         }
