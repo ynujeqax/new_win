@@ -333,7 +333,8 @@ impl View {
         self.render(win, self.focused(), self.panel.keyboard())
     }
     fn open_notes(&mut self, win: &Window, keyboard: bool) -> Result<()> {
-        let day = self.state.selected.max(self.state.today);
+        let now = clock::now().map_or(self.state.today, |(day, _)| day);
+        let day = self.state.selected.max(now);
         self.notes = Some(Notes::open(win, &self.panel, day, &self.list)?);
         self.panel.turns = true;
         self.render(win, FIELD, keyboard)?;
@@ -350,8 +351,9 @@ impl View {
         Ok(())
     }
     fn keyboard(&self) {
-        if let Some(notes) = &self.notes {
-            notes.take_keyboard();
+        match &self.notes {
+            Some(notes) if notes.typing() => notes.take_keyboard(),
+            _ => self.panel.activate(),
         }
     }
     fn typed(&mut self, win: &Window) -> Result<()> {

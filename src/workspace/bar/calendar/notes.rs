@@ -68,9 +68,13 @@ impl Notes {
         let _ = unsafe { DestroyWindow(self.edit) };
     }
 
+    pub fn typing(&self) -> bool {
+        self.typing
+    }
+
     /// The field is no button of the panel, so it gets the keyboard here.
     pub fn take_keyboard(&self) {
-        if self.typing && !cfg!(test) {
+        if !cfg!(test) {
             let _ = unsafe { SetFocus(Some(self.edit)) };
         }
     }

@@ -163,7 +163,10 @@ fn item(
             };
             c.mark = "\u{ea8f}";
             let when = one.at.written(now, uk);
-            c.subtitle = format!("{} · {when}", tr("Reminder", "Нагадування"));
+            c.subtitle = match one.text.is_empty() {
+                true => when,
+                false => format!("{} · {when}", tr("Reminder", "Нагадування")),
+            };
             Reason::Literal
         }
         Slot::Timer(Later::Timer(asked)) => {

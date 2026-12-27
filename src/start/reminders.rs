@@ -64,7 +64,8 @@ impl Moment {
             (0, false) => "Today".into(),
             (1, true) => "Завтра".into(),
             (1, false) => "Tomorrow".into(),
-            _ if now.day.ymd().0 == self.day.ymd().0 => clock::weekday_date(self.day, uk),
+            // Nobody takes it for another year.
+            (-300..=300, _) => clock::weekday_date(self.day, uk),
             _ => clock::full_date(self.day, uk),
         };
         format!("{day}, {}", self.clock())
@@ -547,7 +548,8 @@ mod tests {
         assert_eq!(text(moment(2026, 12, 28, 600)), "Tomorrow, 10:00");
         assert_eq!(text(moment(2026, 12, 26, 65)), "Yesterday, 01:05");
         assert_eq!(text(moment(2026, 12, 30, 600)), "Wed, 30 Dec, 10:00");
-        assert_eq!(text(moment(2027, 1, 12, 600)), "12 Jan 2027, 10:00");
+        assert_eq!(text(moment(2027, 1, 12, 600)), "Tue, 12 Jan, 10:00");
+        assert_eq!(text(moment(2027, 12, 12, 600)), "12 Dec 2027, 10:00");
         assert_eq!(now().until(moment(2026, 12, 28, 0)), 820);
         assert_eq!(now().after(820), Some(moment(2026, 12, 28, 0)));
     }
