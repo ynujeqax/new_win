@@ -6,7 +6,7 @@ use super::{
 use crate::{theme::size, workspace::controls};
 use new_win::{
     native::clock,
-    start::reminders::Reminders,
+    start::{cities, reminders::Reminders},
     taskbar::calendar::{Calendar, Date, WEEKS},
 };
 pub(super) use notes::FIELD;
@@ -25,6 +25,10 @@ const PARTS: u16 = 12;
 const FINAL_PART: u16 = PART + PARTS - 1;
 /// The way to the reminders.
 const NOTES: u16 = FINAL_PART + 1;
+/// The way to the cities, and the rows of the chosen ones.
+pub(super) const CITIES: u16 = notes::LAST + 1;
+pub(super) const CITY: u16 = CITIES + 1;
+const FINAL_CITY: u16 = CITY + cities::MOST as u16 - 1;
 /// They fill the place of the days: the first one, the steps and the columns.
 const CORNER: [i32; 2] = [20, 67];
 const APART: [i32; 2] = [108, 73];
@@ -36,7 +40,10 @@ const FIRST: [i32; 2] = [21, 95];
 const STEP: [i32; 2] = [46, 43];
 /// The line below the days.
 const LINE: i32 = FIRST[1] + STEP[1] * WEEKS as i32 + 11;
-const SIZE: (i32, i32) = (360, LINE + 65);
+pub(super) const SIZE: (i32, i32) = (360, LINE + 65);
+/// The rows of the cities begin so far below the line.
+const ROWS: i32 = 58;
+const ROW: i32 = 32;
 
 /// A click on the heading goes from the days to the months and the years.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,14 +238,20 @@ fn foot(win: &Window, c: &Calendar, list: &Reminders) -> Vec<Item> {
     let sign = |x, mark, id, name| {
         Item::label([x, LINE + 15, 32, 32], Style::Tool(17), mark).button(id, name)
     };
-    vec![
+    let mut v = vec![
         Item::label([20, LINE, 320, 1], Style::Rule, ""),
         Item::label(
-            [20, LINE + 11, 244, 20],
+            [20, LINE + 11, WORDS, 20],
             Style::Text,
             clock::long_date(c.selected, win.uk()),
         ),
-        Item::label([20, LINE + 32, 244, 18], Style::Muted, about),
+        Item::label([20, LINE + 32, WORDS, 18], Style::Muted, about),
+        sign(
+            310 - 2 * size::MARKS,
+            "\u{e774}",
+            CITIES,
+            win.tr("Other cities", "Інші міста"),
+        ),
         sign(
             310 - size::MARKS,
             "\u{ea8f}",
@@ -246,7 +259,28 @@ fn foot(win: &Window, c: &Calendar, list: &Reminders) -> Vec<Item> {
             win.tr("Reminders", "Нагадування"),
         ),
         sign(310, "\u{e916}", TIMERS, win.tr("Timers", "Таймери")),
-    ]
+    ];
+    for (n, city) in (0..).zip(win.bar_options().cities.into_iter().flatten()) {
+        let name = city.name(win.uk());
+        let time = city.short(c.today, win.uk()).unwrap_or_default();
+        let place = [8, LINE + ROWS + ROW * i32::from(n), SIZE.0 - 16, ROW];
+        let row = Item::label(place, Style::Listed("\u{e774}"), name);
+        let mut row = row.button(CITY + n, format!("{name}, {time}"));
+        row.detail = time;
+        v.push(row);
+    }
+    v
+}
+
+/// The room of the words beside the three signs.
+const WORDS: i32 = 310 - 2 * size::MARKS - 20 - 6;
+
+/// The rows of the cities make it higher.
+fn size(win: &Window) -> (i32, i32) {
+    match win.bar_options().cities.iter().flatten().count() as i32 {
+        0 => SIZE,
+        n => (SIZE.0, LINE + ROWS + ROW * n + 9),
+    }
 }
 
 /// How far the chosen day is, and its week where weeks begin on Monday.
@@ -295,20 +329,21 @@ impl View {
         if let Some(notes) = &mut self.notes {
             let focus = notes.go(focus, &self.list);
             let v = notes.items(win, &self.list);
-            return self.panel.update(win, SIZE, v, focus, keyboard);
+            return self.panel.update(win, size(win), v, focus, keyboard);
         }
         let v = items(win, &self.state, self.page, &self.list);
         if self.shown != v[0].label {
             self.shown.clone_from(&v[0].label);
             self.panel.turns = true;
         }
-        let own = matches!(focus, PREV | NEXT | TODAY | HEAD | TIMERS | NOTES);
+        let own = matches!(focus, PREV | NEXT | TODAY | HEAD | TIMERS | NOTES | CITIES)
+            || (CITY..=FINAL_CITY).contains(&focus);
         let focus = if own && self.available(focus) {
             focus
         } else {
             self.selected()
         };
-        self.panel.update(win, SIZE, v, focus, keyboard)
+        self.panel.update(win, size(win), v, focus, keyboard)
     }
     fn available(&self, id: u16) -> bool {
         match id {
@@ -400,8 +435,9 @@ impl View {
         self.state.selected.month_by(way * self.page.step())
     }
     pub fn midnight(&mut self, win: &Window, day: Date) -> Result<()> {
-        // The page of reminders says how far they are.
-        if day != self.state.today || self.notes.is_some() {
+        // The page of reminders says how far they are, and a city has a time.
+        let tells = self.notes.is_some() || win.bar_options().cities[0].is_some();
+        if day != self.state.today || tells {
             self.state.update(day);
             self.render(win, self.focused(), self.panel.keyboard())?;
         }
@@ -481,7 +517,9 @@ impl View {
         let col = self.state.column(selected) as i16;
         let jump = match key {
             VK_TAB => {
-                let mut order = vec![HEAD, TODAY, PREV, NEXT, self.selected(), NOTES, TIMERS];
+                let mut order = vec![HEAD, TODAY, PREV, NEXT, self.selected()];
+                order.extend([CITIES, NOTES, TIMERS]);
+                order.extend((CITY..=FINAL_CITY).filter(|&id| self.panel.contains(id)));
                 order.retain(|id| self.available(*id));
                 self.panel.tab(win, &order, shift);
                 return Ok(true);
@@ -560,6 +598,10 @@ impl Bar {
             let from = view.panel.from;
             self.timers_panel(win, from);
             return Ok(());
+        }
+        if (CITIES..=FINAL_CITY).contains(&id) {
+            let from = view.panel.from;
+            return self.cities_panel(win, from);
         }
         if view.notes.is_none() {
             return view.click(win, id, keyboard);
@@ -695,6 +737,18 @@ mod tests {
         view.render(&win, 0, false)?;
         assert!(view.key(&win, VK_TAB, true)?);
         assert_eq!(view.panel.focused(), NEXT);
+        // The longest days have room beside the signs.
+        for uk in [true, false] {
+            let wide = |n| {
+                let text = clock::long_date(day(1, 1).by(n).unwrap(), uk);
+                controls::themed(|t, dpi, _| {
+                    let wide = crate::ink::measure(t.strong, &text).unwrap().0;
+                    (wide * 96 / dpi as i32, text.clone())
+                })
+            };
+            let longest = (0..365).map(wide).max().unwrap();
+            assert!(longest.0 <= WORDS, "{longest:?}");
+        }
         assert!(view.key(&win, VK_TAB, false)?);
         assert_eq!(view.panel.focused(), DAY + 20);
         let cell = rect(unsafe { GetDlgItem(Some(hwnd), i32::from(DAY + 20)) }?);

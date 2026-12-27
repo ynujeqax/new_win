@@ -2,10 +2,7 @@
 //! the words together with the time, and says below how it understands them.
 use super::*;
 use new_win::start::reminders::{self, Again, Moment, Reminder, Reminders};
-use windows::Win32::UI::{
-    Controls::{EM_SETMARGINS, EM_SETSEL},
-    Input::KeyboardAndMouse::SetFocus,
-};
+use windows::Win32::UI::{Controls::EM_SETSEL, Input::KeyboardAndMouse::SetFocus};
 
 pub(super) const BACK: u16 = FINAL_PART + 2;
 pub const FIELD: u16 = BACK + 1;
@@ -14,6 +11,7 @@ const ROW: u16 = BACK + 3;
 /// The rows of the whole list, and as many crosses.
 const CROSS: u16 = ROW + MOST;
 const MOST: u16 = 100;
+pub(super) const LAST: u16 = CROSS + MOST - 1;
 
 const WIDE: i32 = SIZE.0 - 24;
 const PLACE: [i32; 4] = [12, 54, WIDE, size::FIELD];
@@ -43,14 +41,8 @@ pub enum Action {
 
 impl Notes {
     pub fn open(win: &Window, panel: &flyout::Panel, day: Date, list: &Reminders) -> Result<Self> {
-        let [x, y, w, h] = PLACE;
-        let place = [x + 31, y + (h - 18) / 2, w - 31 - 10, 18];
-        let edit = panel.edit(win, FIELD, place, "", ES_LEFT)?;
-        controls::edit(edit, FIELD, false);
-        controls::note(edit);
-        let sides = LPARAM((win.px(7) * 65537) as isize);
-        unsafe { SendMessageW(edit, EM_SETMARGINS, Some(WPARAM(3)), Some(sides)) };
-        controls::cue(edit, win.tr("Call Ann at 10", "Подзвонити Олі о 10"));
+        let cue = win.tr("Call Ann at 10", "Подзвонити Олі о 10");
+        let edit = panel.field(win, FIELD, PLACE, 10, cue)?;
         // The first one of that day is on top.
         let before = list.iter().filter(|one| one.at.day < day).count();
         Ok(Self {

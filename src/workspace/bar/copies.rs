@@ -25,7 +25,7 @@ use new_win::{
         web::Site,
     },
 };
-use windows::Win32::UI::Controls::{EM_SETMARGINS, EM_SETSEL};
+use windows::Win32::UI::Controls::EM_SETSEL;
 
 /// Programs write their formats one after another, and some copy twice.
 pub(super) const READ: usize = 18;
@@ -248,14 +248,8 @@ impl View {
             wheel: 0,
         };
         // Before the panel is shown, which takes a picture of all it has.
-        let [x, y, w, h] = FIELD;
-        let place = [x + 31, y + (h - 18) / 2, w - 31 - 40, 18];
-        view.edit = view.panel.edit(win, SEARCH, place, "", ES_LEFT)?;
-        controls::edit(view.edit, SEARCH, false);
-        controls::note(view.edit);
-        let sides = LPARAM((win.px(7) * 65537) as isize);
-        unsafe { SendMessageW(view.edit, EM_SETMARGINS, Some(WPARAM(3)), Some(sides)) };
-        controls::cue(view.edit, win.tr("Search", "Пошук"));
+        let cue = win.tr("Search", "Пошук");
+        view.edit = view.panel.field(win, SEARCH, FIELD, 40, cue)?;
         view.render(win, list, SEARCH, true)?;
         view.take_keyboard();
         // Comes back with the first letter.

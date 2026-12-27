@@ -4,6 +4,8 @@ pub mod calendar;
 pub mod layout;
 pub mod tray;
 
+use crate::start::cities;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Grouping {
     #[default]
@@ -56,6 +58,8 @@ pub struct Options {
     pub switcher: bool,
     /// The bar of each display has the buttons of the windows on it.
     pub displays: bool,
+    /// Their time stands below the calendar. The first ones come first.
+    pub cities: [Option<cities::Place>; cities::MOST],
 }
 
 impl Default for Options {
@@ -77,6 +81,7 @@ impl Default for Options {
             shots: true,
             switcher: true,
             displays: false,
+            cities: [None; cities::MOST],
         }
     }
 }

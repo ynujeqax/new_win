@@ -5,6 +5,7 @@ mod actions;
 mod arrival;
 mod below;
 mod calendar;
+mod cities;
 mod copies;
 mod desktops;
 mod dropper;
@@ -241,6 +242,7 @@ enum Reply {
 
 enum Overlay {
     Calendar(calendar::View),
+    Cities(cities::View),
     Sound(Box<sound::View>),
     Settings(options::View),
     Desktops(Box<desktops::View>),
@@ -482,6 +484,11 @@ impl Bar {
             if let Some(Overlay::Calendar(view)) = &mut self.overlay
                 && let Some(today) = self.status.today
                 && view.midnight(win, today).is_err()
+            {
+                self.hide_panel(win);
+            }
+            if let Some(Overlay::Cities(view)) = &mut self.overlay
+                && view.follow(win).is_err()
             {
                 self.hide_panel(win);
             }
@@ -785,6 +792,7 @@ impl Bar {
     fn panel(&self) -> Option<&flyout::Panel> {
         match self.overlay.as_ref()? {
             Overlay::Calendar(v) => Some(&v.panel),
+            Overlay::Cities(v) => Some(&v.panel),
             Overlay::Sound(v) => Some(&v.panel),
             Overlay::Settings(v) => Some(&v.panel),
             Overlay::Desktops(v) => Some(&v.panel),
@@ -802,6 +810,7 @@ impl Bar {
     fn panel_mut(&mut self) -> Option<&mut flyout::Panel> {
         match self.overlay.as_mut()? {
             Overlay::Calendar(v) => Some(&mut v.panel),
+            Overlay::Cities(v) => Some(&mut v.panel),
             Overlay::Sound(v) => Some(&mut v.panel),
             Overlay::Settings(v) => Some(&mut v.panel),
             Overlay::Desktops(v) => Some(&mut v.panel),
@@ -819,7 +828,7 @@ impl Bar {
     /// The button that closes the open panel again.
     fn toggle(&self) -> Option<u16> {
         match self.overlay.as_ref()? {
-            Overlay::Calendar(_) => Some(CLOCK),
+            Overlay::Calendar(_) | Overlay::Cities(_) => Some(CLOCK),
             Overlay::Sound(_) => Some(AUDIO),
             Overlay::Desktops(_) => Some(DESKTOPS),
             Overlay::Quick(_) => Some(NETWORK),
@@ -1130,6 +1139,10 @@ impl Bar {
                 && self.calendar_click(win, id, false).is_err()
             {
                 self.hide_panel(win)
+            } else if let Some(Overlay::Cities(_)) = &self.overlay
+                && self.cities_click(win, id, false).is_err()
+            {
+                self.hide_panel(win)
             }
             return Ok(());
         }
@@ -1212,6 +1225,7 @@ impl Screen for Bar {
                     Some(Overlay::Quick(_)) => quick::BACK,
                     Some(Overlay::Settings(_)) => options::BACK,
                     Some(Overlay::Copies(_)) => copies::BACK,
+                    Some(Overlay::Cities(_)) => cities::BACK,
                     _ => 0,
                 };
                 if self.panel().is_some_and(|panel| panel.contains(id)) {
@@ -1234,6 +1248,9 @@ impl Screen for Bar {
             Event::Timer(dropper::PICK) => self.color_picker(win),
             Event::Change(copies::SEARCH) if matches!(self.overlay, Some(Overlay::Copies(_))) => {
                 self.copies_typed(win)
+            }
+            Event::Change(cities::FIELD) if matches!(self.overlay, Some(Overlay::Cities(_))) => {
+                self.cities_typed(win)
             }
             Event::Change(calendar::FIELD) => self.calendar_typed(win),
             Event::CountDown(seconds, name) => self.count_down(win, seconds, name),
@@ -1372,7 +1389,7 @@ impl Screen for Bar {
                     Some(Overlay::Jump(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Transfers(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Timers(v)) => v.panel.scroll(win, delta),
-                    Some(Overlay::Shot(_) | Overlay::Windows(_)) => {}
+                    Some(Overlay::Shot(_) | Overlay::Windows(_) | Overlay::Cities(_)) => {}
                     Some(Overlay::Copies(_)) => {
                         if self.copies_scroll(win, delta).is_err() {
                             self.hide_panel(win)
@@ -1474,6 +1491,7 @@ impl Screen for Bar {
         }
         match &mut self.overlay {
             Some(Overlay::Calendar(v)) => v.panel.pointer(id, msg),
+            Some(Overlay::Cities(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Settings(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Language(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Jump(v)) => v.panel.pointer(id, msg),
@@ -1643,6 +1661,12 @@ impl Screen for Bar {
             let action = v.key(win, key, mods.shift);
             self.settings_action(win, action);
             return true;
+        }
+        if let Some(Overlay::Cities(_)) = &self.overlay {
+            return self.cities_key(win, key, mods.shift).unwrap_or_else(|_| {
+                self.hide_panel(win);
+                true
+            });
         }
         if let Some(Overlay::Calendar(_)) = &self.overlay {
             return self.calendar_key(win, key, mods.shift).unwrap_or_else(|_| {

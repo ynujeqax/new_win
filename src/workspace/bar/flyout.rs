@@ -13,7 +13,8 @@ use windows::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::Controls::{
-            DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETSEL, ODS_FLAGS, ODS_FOCUS, ODS_SELECTED,
+            DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETMARGINS, EM_SETSEL, ODS_FLAGS, ODS_FOCUS,
+            ODS_SELECTED,
         },
     },
     core::{Error, w},
@@ -834,6 +835,24 @@ impl Panel {
     }
     /// A text field above the items, which starts at `ES_LEFT` or `ES_CENTER`.
     /// The owner can remove it with take_edit.
+    /// The field of a `Style::Search`, whose words end so far before its end.
+    pub fn field(
+        &self,
+        win: &Window,
+        id: u16,
+        [x, y, w, h]: [i32; 4],
+        end: i32,
+        cue: &str,
+    ) -> Result<HWND> {
+        let place = [x + 31, y + (h - 18) / 2, w - 31 - end, 18];
+        let edit = self.edit(win, id, place, "", ES_LEFT)?;
+        controls::edit(edit, id, false);
+        controls::note(edit);
+        let sides = LPARAM((win.px(7) * 65537) as isize);
+        unsafe { SendMessageW(edit, EM_SETMARGINS, Some(WPARAM(3)), Some(sides)) };
+        controls::cue(edit, cue);
+        Ok(edit)
+    }
     pub fn edit(
         &self,
         win: &Window,

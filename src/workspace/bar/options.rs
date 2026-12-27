@@ -718,6 +718,7 @@ impl Bar {
         self.follow_folders(win);
         let kept = match &mut self.overlay {
             Some(Overlay::Settings(view)) => view.follow(win).unwrap_or(false),
+            Some(Overlay::Cities(view)) => view.follow(win).is_ok(),
             _ => false,
         };
         if !kept {

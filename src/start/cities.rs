@@ -4,7 +4,10 @@ use super::{
     calculation::{About, Answer},
     search::{fold, retyped},
 };
-use crate::native::clock::{self, Elsewhere};
+use crate::{
+    native::clock::{self, Elsewhere},
+    taskbar::calendar::Date,
+};
 
 /// The name in English and in Ukrainian, how the second one ends after «у», and
 /// the zone of Windows.
@@ -127,6 +130,100 @@ const CITIES: &[City] = &[
     ),
 ];
 
+/// So many can stand below the calendar.
+pub const MOST: usize = 3;
+
+/// One of the cities, by its number in the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place(u8);
+const _: () = assert!(CITIES.len() <= u8::MAX as usize);
+
+impl Place {
+    /// By its name in English, which the file with the settings has.
+    pub fn of(name: &str) -> Option<Self> {
+        let n = CITIES.iter().position(|city| city.0 == name)?;
+        Some(Self(n as u8))
+    }
+
+    fn city(self) -> &'static City {
+        &CITIES[usize::from(self.0)]
+    }
+
+    pub fn name(self, uk: bool) -> &'static str {
+        let (english, ukrainian, ..) = self.city();
+        if uk { ukrainian } else { english }
+    }
+
+    /// The time there, and in words the day and how far the clocks are apart.
+    pub fn now(self, uk: bool) -> Option<(String, String)> {
+        let answer = found(self.city(), clock::elsewhere(self.city().3)?, uk);
+        Some((answer.display, answer.detail))
+    }
+
+    /// The same in short: «+7 h · 22:15», «tomorrow, +7 h · 05:15».
+    pub fn short(self, today: Date, uk: bool) -> Option<String> {
+        Some(short(&clock::elsewhere(self.city().3)?, today, uk))
+    }
+}
+
+fn short(there: &Elsewhere, today: Date, uk: bool) -> String {
+    let day = match (today.until(there.day), uk) {
+        (1.., true) => "завтра",
+        (1.., false) => "tomorrow",
+        (0, _) => "",
+        (_, true) => "учора",
+        (_, false) => "yesterday",
+    };
+    let (hours, minutes) = (there.ahead.abs() / 60, there.ahead.abs() % 60);
+    let sign = if there.ahead < 0 { '−' } else { '+' };
+    let unit = if uk { "год" } else { "h" };
+    let far = match (hours, minutes) {
+        (0, 0) => String::new(),
+        (hours, 0) => format!("{sign}{hours} {unit}"),
+        (hours, minutes) => format!("{sign}{hours}:{minutes:02} {unit}"),
+    };
+    let words = [day, &far].into_iter().filter(|word| !word.is_empty());
+    let words = words.collect::<Vec<_>>().join(", ");
+    match words.is_empty() {
+        true => there.time.clone(),
+        false => format!("{words} · {}", there.time),
+    }
+}
+
+/// Those whose name begins with this in one of the languages, and then those
+/// with another word that does. Also when it was typed in the other layout.
+pub fn begin(text: &str) -> Vec<Place> {
+    let search = |text: &str| {
+        let text = plain(text).trim().to_owned();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let rank = |city: &City| {
+            let names = [city.0, city.1].map(plain);
+            if names.iter().any(|name| name.starts_with(&text)) {
+                return Some(0);
+            }
+            let mut words = names.iter().flat_map(|name| name.split(' '));
+            words.any(|word| word.starts_with(&text)).then_some(1)
+        };
+        let all = (0..).zip(CITIES);
+        let mut all: Vec<_> = all.filter_map(|(n, c)| Some((rank(c)?, n))).collect();
+        all.sort_unstable();
+        all.into_iter().map(|(_, n)| Place(n)).collect::<Vec<_>>()
+    };
+    let all = search(text);
+    match (all.is_empty(), retyped(text)) {
+        (true, Some((other, _))) => search(&other),
+        _ => all,
+    }
+}
+
+/// Without what people leave out when they write a name.
+fn plain(name: &str) -> String {
+    let name = name.to_lowercase().replace('-', " ");
+    name.replace(['’', '\'', 'ʼ'], "")
+}
+
 const BEFORE: &[&str] = &[
     "what time is it in ",
     "current time in ",
@@ -155,10 +252,6 @@ fn asked(text: &str) -> Option<&'static City> {
     let text = text.trim_end_matches('?');
     let before = BEFORE.iter().find_map(|word| text.strip_prefix(word));
     let name = before.or_else(|| AFTER.iter().find_map(|word| text.strip_suffix(word)))?;
-    let plain = |name: &str| {
-        let name = name.to_lowercase().replace('-', " ");
-        name.replace(['’', '\'', 'ʼ'], "")
-    };
     let name = plain(name);
     let same = |city: &&City| {
         [city.0, city.1, city.2]
@@ -205,7 +298,6 @@ fn found(city: &City, there: Elsewhere, uk: bool) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::taskbar::calendar::Date;
 
     #[test]
     fn only_a_whole_question_about_a_known_city_is_answered() {
@@ -234,6 +326,48 @@ mod tests {
         }
         // «час у токіо» with the keys of the other layout.
         assert!(answer("xfc e njrsj", true).is_some());
+    }
+
+    #[test]
+    fn a_beginning_finds_cities_in_both_languages_and_layouts() {
+        let names = |text| {
+            let found = begin(text).into_iter();
+            found.map(|one| one.name(false)).collect::<Vec<_>>()
+        };
+        assert_eq!(names("tok"), ["Tokyo"]);
+        assert_eq!(names(" ТОК "), ["Tokyo"]);
+        assert_eq!(names("york"), ["New York"]);
+        assert_eq!(names("рейк'я"), ["Reykjavik"]);
+        // «лонд» with the keys of the other layout.
+        assert_eq!(names("kjyl"), ["London"]);
+        for nothing in ["", "  ", "-", "'", "xyz", "ondon"] {
+            assert!(names(nothing).is_empty(), "{nothing}");
+        }
+        // The beginning of a name comes before that of another word.
+        assert_eq!(names("de"), ["Delhi", "Denver", "Rio de Janeiro"]);
+        assert_eq!(Place::of("Tokyo").map(|one| one.name(true)), Some("Токіо"));
+        assert_eq!(Place::of("tokyo"), None);
+    }
+
+    #[test]
+    fn a_row_says_in_short_how_far_the_time_is() {
+        let today = Date::new(2026, 12, 27).unwrap();
+        let there = |day, ahead| Elsewhere {
+            day: Date::new(2026, 12, day).unwrap(),
+            time: "05:15".into(),
+            ahead,
+        };
+        assert_eq!(short(&there(27, 0), today, true), "05:15");
+        assert_eq!(short(&there(27, 420), today, false), "+7 h · 05:15");
+        assert_eq!(
+            short(&there(28, 225), today, true),
+            "завтра, +3:45 год · 05:15"
+        );
+        assert_eq!(
+            short(&there(26, -600), today, false),
+            "yesterday, −10 h · 05:15"
+        );
+        assert_eq!(short(&there(27, -30), today, false), "−0:30 h · 05:15");
     }
 
     #[test]

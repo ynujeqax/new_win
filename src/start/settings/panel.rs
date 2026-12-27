@@ -1,5 +1,8 @@
 use super::*;
-use crate::taskbar::{Grouping, Hide, Middle, Options};
+use crate::{
+    start::cities::{MOST, Place},
+    taskbar::{Grouping, Hide, Middle, Options},
+};
 
 pub(super) fn encode(bar: Options) -> String {
     let group = match bar.grouping {
@@ -41,11 +44,15 @@ pub(super) fn encode(bar: Options) -> String {
         false,
     ];
     let changed = (0..now.len()).rfind(|&n| now[n] != usual[n]);
-    // The first two always stand together.
-    let count = changed.map_or(0, |n| n.max(1) + 1);
-    let more: String = now[..count]
-        .iter()
-        .map(|&on| format!("\t{}", u8::from(on)))
+    // The first two always stand together, and the cities come after all.
+    let count = match bar.cities {
+        [None, ..] => changed.map_or(0, |n| n.max(1) + 1),
+        _ => now.len(),
+    };
+    let flags = now[..count].iter().map(|&on| format!("\t{}", u8::from(on)));
+    let cities = bar.cities.iter().flatten();
+    let more: String = flags
+        .chain(cities.map(|city| format!("\t{}", city.name(false))))
         .collect();
     format!(
         "B\t{}\t{}\t{group}\t{middle}\t{}\t{}\t{hide}{more}\n",
@@ -116,8 +123,10 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
         None => false,
         displays => flag(displays)?,
     };
-    if parts.next().is_some() {
-        return Err(invalid.into());
+    let mut cities = [None; MOST];
+    for (n, name) in parts.enumerate() {
+        let city = Place::of(name).filter(|city| !cities.contains(&Some(*city)));
+        *cities.get_mut(n).ok_or(invalid)? = Some(city.ok_or(invalid)?);
     }
     Ok(Options {
         height,
@@ -136,6 +145,7 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
         shots,
         switcher,
         displays,
+        cities,
     })
 }
 
@@ -180,6 +190,9 @@ mod tests {
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t2",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t2",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t0\t0",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\tAtlantis",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\tParis\tParis",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\tParis\tRome\tOslo\tKyiv",
         ] {
             assert_eq!(
                 super::super::decode(format!("{base}{row}\n").as_bytes())
@@ -232,6 +245,12 @@ mod tests {
         };
         assert!(encode(displays).ends_with("\t1\t1\t1\t1\t1\t1\n"));
         assert_eq!(decode(encode(displays).trim_end()).unwrap(), displays);
+        let cities = Options {
+            cities: [Place::of("New York"), Place::of("Tokyo"), None],
+            ..Default::default()
+        };
+        assert!(encode(cities).ends_with("\t1\t1\t1\t1\t0\tNew York\tTokyo\n"));
+        assert_eq!(decode(encode(cities).trim_end()).unwrap(), cities);
         for (hide, end) in [(Hide::Always, "\t1\n"), (Hide::Covered, "\t2\n")] {
             let opt = Options {
                 hide,
