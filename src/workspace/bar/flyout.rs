@@ -78,8 +78,7 @@ pub enum Style {
     Entry(&'static str),
     /// The same below rows of devices, in one line with their signs and names.
     Below(&'static str),
-    /// The same with an arrow that opens and closes the row in its place.
-    Fold(&'static str, bool),
+
     /// An entry in small letters.
     Brief(&'static str),
     /// A name, its value and an arrow to all values.
@@ -88,12 +87,11 @@ pub enum Style {
     Listed(&'static str),
     /// A device with a line below its name and its charge as the value.
     Device(&'static str),
-    /// The ground under several items.
-    Card,
+
     /// The ground under one row.
     Plate,
-    /// A small button on a card.
-    Push,
+    /// A small button on a card. True while it cannot be pressed.
+    Push(bool),
     /// Keys to press together, each on a cap of its own, on the right.
     Keys,
     /// How far a long list is scrolled.
@@ -324,7 +322,19 @@ struct Frame {
 }
 
 // The volume can come beside the card of a screenshot.
-thread_local! {static FRAMES: RefCell<HashMap<isize, Frame>> = RefCell::default();}
+thread_local! {
+    static FRAMES: RefCell<HashMap<isize, Frame>> = RefCell::default();
+    static LAST: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+/// The panel that `open` makes takes the place of the `last` one, like another
+/// page of it: it does not rise, and both change in one frame.
+pub fn instead<T>(last: HWND, open: impl FnOnce() -> T) -> T {
+    LAST.set(last);
+    let done = open();
+    LAST.take();
+    done
+}
 
 fn framed<T>(panel: HWND, work: impl FnOnce(&mut Frame) -> T) -> T {
     FRAMES.with_borrow_mut(|all| work(all.entry(panel.0 as isize).or_default()))
@@ -445,9 +455,11 @@ pub struct Panel {
     max_scroll: i32,
     /// Shown during a drag of another program, which keeps the foreground.
     pub passive: bool,
-    /// The next update is another page: it comes through the one
-    /// before, as the pages of a window do.
-    pub turns: bool,
+    /// The panel gets no lower than this, the largest height so far. It stands
+    /// on the bar, so a lower page would take its way back from the pointer.
+    pub least: Option<i32>,
+    /// The field that has the keyboard as soon as the panel opens.
+    pub types: HWND,
     /// Windows draws live pictures over it, which are in no picture of it.
     pub live: bool,
     /// How far below its place it starts to appear. None is there at once.
@@ -517,9 +529,11 @@ impl Panel {
                 wheel: 0,
                 max_scroll: 0,
                 passive: false,
-                turns: false,
+                least: None,
+                types: HWND::default(),
                 live: false,
                 rises: match from {
+                    _ if !LAST.get().is_invalid() => None,
                     // Windows waits for nothing after Alt + Tab.
                     MIDDLE => None,
                     LOW => Some(8),
@@ -545,11 +559,15 @@ impl Panel {
     pub fn update(
         &mut self,
         win: &Window,
-        size: (i32, i32),
+        mut size: (i32, i32),
         items: Vec<Item>,
         focus: u16,
         keyboard: bool,
     ) -> Result<()> {
+        if let Some(least) = &mut self.least {
+            *least = size.1.max(*least);
+            size.1 = *least;
+        }
         #[cfg(test)]
         check_grounds(&items, size);
         let mut loc = location(win, self.from, size.0, size.1)?;
@@ -578,12 +596,11 @@ impl Panel {
             // control, move the entire list of sessions or draw all of it.
             let news = || items.iter().zip(&frame.items).filter(|(a, b)| a != b);
             let same = !layout && frame.keyboard == keyboard && self.focus == focus;
-            let parts: Option<Vec<_>> =
-                (same && news().all(|(a, _)| a.style != Style::Card)).then(|| {
-                    let scroll = frame.scroll;
-                    let place = |(a, _): (&Item, _)| (a.id, a.bounds(win.dpi(), scroll));
-                    news().map(place).collect()
-                });
+            let parts: Option<Vec<_>> = same.then(|| {
+                let scroll = frame.scroll;
+                let place = |(a, _): (&Item, _)| (a.id, a.bounds(win.dpi(), scroll));
+                news().map(place).collect()
+            });
             let names: Vec<_> = items
                 .iter()
                 .enumerate()
@@ -605,15 +622,10 @@ impl Panel {
             frame.scroll = frame.scroll.min(self.max_scroll);
             (changed, layout, needs_redraw, names, parts)
         });
-        let turns = std::mem::take(&mut self.turns);
         if !changed && self.focus == focus {
             return Ok(());
         }
         let shown = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
-        let turns = turns && shown && !resize;
-        if turns {
-            surface::halo::dissolve(self.hwnd);
-        }
         let middle = matches!(self.from, MIDDLE | LOW);
         // These come without the bar too.
         let free = middle || self.from == CORNER;
@@ -680,12 +692,10 @@ impl Panel {
             if shown {
                 match parts {
                     _ if resize => {
+                        // A panel stands on the bar, so all of it moves. Two
+                        // pictures through each other would show it twice.
                         let shape = surface::halo::Shape::all((width, height), win.px(32));
-                        let change = match self.live {
-                            true => surface::whole::resize,
-                            false => surface::whole::turn,
-                        };
-                        change(self.hwnd, loc, &[shape]);
+                        surface::whole::resize(self.hwnd, loc, &[shape]);
                     }
                     None => surface::whole::refresh(self.hwnd),
                     Some(parts) => {
@@ -700,9 +710,6 @@ impl Panel {
                         let _ = RedrawWindow(Some(self.hwnd), None, None, now);
                     }
                 }
-                if turns {
-                    surface::halo::dissolved(self.hwnd);
-                }
             } else if !cfg!(test) && (free || IsWindowVisible(win.handle).as_bool()) {
                 if framed(self.hwnd, |frame| frame.own.is_some()) {
                     // The panel can grow later.
@@ -711,11 +718,14 @@ impl Panel {
                 }
                 if let Some(from) = self.rises {
                     surface::halo::rise(self.hwnd, from);
+                } else if self.from != MIDDLE {
+                    surface::halo::goes_softly(self.hwnd);
                 }
                 if self.live {
                     surface::halo::live(self.hwnd);
                 }
-                surface::halo::reveal(self.hwnd, || {
+                let hwnd = self.hwnd;
+                let show = || {
                     if self.passive {
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                     } else {
@@ -723,7 +733,15 @@ impl Panel {
                         let _ = SetForegroundWindow(self.hwnd);
                     }
                     self.focus(focus);
-                });
+                    // Later it would be drawn again in front of everybody.
+                    if !self.types.is_invalid() {
+                        let _ = SetFocus(Some(self.types));
+                    }
+                };
+                match LAST.take() {
+                    last if last.is_invalid() => surface::halo::reveal(hwnd, show),
+                    last => surface::halo::reveal_instead(hwnd, last, show),
+                }
             } else {
                 self.focus(focus);
             }

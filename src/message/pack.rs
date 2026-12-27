@@ -186,8 +186,8 @@ unsafe fn styled(owner: HWND, uk: bool, question: &Question) -> Result<Option<An
         for id in ROWS {
             let _ = ShowWindow(GetDlgItem(Some(panel.handle()), id)?, SW_HIDE);
         }
+        state.update(panel.handle());
         panel.run(field, |hwnd| {
-            state.update(hwnd);
             state
                 .look
                 .listen(hwnd, &buttons, |msg| state.key(hwnd, &buttons, msg));

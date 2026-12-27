@@ -193,7 +193,7 @@ impl Files {
         } else {
             win.first_row(self.list())
         };
-        win.turn_softly();
+        win.turn_page();
         let p = self.pane_mut();
         p.top = top;
         let Some(restore) = p.location.visit_page(movement, page, p.position()) else {

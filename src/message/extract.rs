@@ -132,8 +132,10 @@ unsafe fn styled(owner: HWND, uk: bool, question: &Question) -> Result<Option<An
         if first.is_invalid() {
             first = place;
         }
+        state.update(panel.handle());
+        state.say(panel.handle(), question.failure);
         panel.run(first, |hwnd| {
-            state.update(hwnd);
+            // Screen readers hear of it only from a window that is there.
             state.say(hwnd, question.failure);
             state
                 .look

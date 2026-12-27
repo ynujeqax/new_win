@@ -2771,7 +2771,7 @@ impl Manager {
     pub(super) fn show_navigation(&mut self, win: &Window) -> Result<()> {
         let hide = win.tab_stop(PROCS);
         win.navigation.set(!hide);
-        win.turn_softly();
+        win.turn_page();
         self.layout(win);
         if hide || win.tab_stop(PROCS) {
             return Ok(());
@@ -2811,7 +2811,7 @@ impl Manager {
         let closed = &mut self.sections.closed[usize::from(id - GROUP)];
         let next = close.unwrap_or(!*closed);
         if std::mem::replace(closed, next) != next {
-            win.turn_softly();
+            win.turn_page();
             self.layout(win);
         }
     }

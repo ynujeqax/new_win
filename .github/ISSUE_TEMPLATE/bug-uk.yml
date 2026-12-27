@@ -1,0 +1,48 @@
+name: Повідомити про ваду
+description: Щось не працює, має поганий вигляд або стрибає
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Дякую, що тестуєте new_win. Усе тут бачать усі: закрийте на знімках імена, адреси та інше особисте.
+        [In English](https://github.com/ynujeqax/new_win/issues/new?template=bug.yml)
+  - type: dropdown
+    id: part
+    attributes:
+      label: Де це?
+      options: [Панель завдань та її меню, «Пуск», Провідник, Диспетчер завдань, Інсталятор або оновлення, Не знаю]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Що відбувається?
+      description: Що ви зробили, що побачили і як мало бути? Чи стається це щоразу?
+    validations:
+      required: true
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Знімки або відео
+      description: Перетягніть їх сюди. Якщо щось стрибає чи блимає, найбільше допоможе коротке відео.
+  - type: input
+    id: version
+    attributes:
+      label: Версія new_win
+      description: Диспетчер завдань, Параметри, рядок унизу.
+      placeholder: 2.4.1
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Версія Windows та ваш екран
+      description: "Win+R, далі winver. Про екран: масштаб і скільки їх."
+      placeholder: 24H2 (26100.1), 150 %, один екран
+  - type: textarea
+    id: errors
+    attributes:
+      label: new_win закрилася сама?
+      description: "Тоді вставте останні рядки з `%LOCALAPPDATA%\\new_win\\errors.log`, якщо цей файл є. У ньому час і місця в коді, а назв ваших файлів немає."
+      render: text

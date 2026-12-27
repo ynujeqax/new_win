@@ -381,7 +381,10 @@ impl Files {
         }
         win.stop_timer(ABOUT_TIMER);
         let Some((item, rule)) = item else {
-            self.about = None;
+            // Below a card they wait for its end.
+            if self.preview.is_none() {
+                self.about = None;
+            }
             return;
         };
         if let Some(about) = self.about.as_mut().filter(|a| a.item == item) {
@@ -478,11 +481,11 @@ impl Files {
 
     /// The object was chosen before its page or the details came back, so
     /// nobody passes over it on the way to another one.
-    pub(in crate::workspace::files) fn read_restored(&mut self, win: &Window) {
+    pub(in crate::workspace::files) fn read_restored(&mut self, win: &Window, patience: Duration) {
         self.refresh_about(win);
         if self.reads_about(win) && !self.passing {
             self.read_about(win);
-            self.settle(win, FRAME, |f, win| f.reads_about(win));
+            self.settle(win, patience, |f, win| f.reads_about(win));
             self.panel.keep_places(self.reads_about(win));
         }
     }

@@ -74,23 +74,6 @@ pub fn refresh(hwnd: HWND) {
     all(hwnd, size(hwnd), |_| {});
 }
 
-/// The same as `resize` for a panel, but softly. A larger page comes over the
-/// old one, a smaller one shows through it.
-pub fn turn(hwnd: HWND, to: RECT, shapes: &[Shape]) {
-    let mut from = RECT::default();
-    let _ = unsafe { GetWindowRect(hwnd, &mut from) };
-    let within = |a: RECT, b: RECT| {
-        a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom
-    };
-    let larger = within(from, to);
-    // Whoever drags something in a panel does not lose it.
-    let free = unsafe { GetCapture() }.is_invalid();
-    let soft = !halo::covered(hwnd) && (larger && free || !larger && within(to, from));
-    if !soft || !halo::swap(hwnd, larger, || set(hwnd, to, shapes)) {
-        resize(hwnd, to, shapes);
-    }
-}
-
 fn set(hwnd: HWND, to: RECT, shapes: &[Shape]) {
     let (w, h) = (to.right - to.left, to.bottom - to.top);
     let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
@@ -100,8 +83,8 @@ fn set(hwnd: HWND, to: RECT, shapes: &[Shape]) {
 }
 
 /// Gives the window another place, size and outline. The screen takes the size a frame earlier
-/// than what is painted after it, so for that time a finished picture of the
-/// window lies above it.
+/// than what is painted after it, so for that time a finished picture stands in
+/// its place. Without a shadow that could carry it the picture lies above it.
 pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
     halo::settle(hwnd);
     let size = (to.right - to.left, to.bottom - to.top);
@@ -109,23 +92,27 @@ pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
         return set(hwnd, to, shapes);
     }
     halo::prepare(hwnd, shapes);
-    let mut lid = None;
+    let (mut lid, mut carried) = (None, false);
     let ready = |picture| unsafe {
-        lid = Lid::new(hwnd, picture, to, shapes);
-        // A whole frame of the screen is left for all steps.
-        let _ = DwmFlush();
+        let mut old = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut old);
+        let by = (to.left - old.left, to.top - old.top);
+        carried = halo::carry(hwnd, shapes, by, picture);
+        if !carried {
+            lid = Lid::new(hwnd, picture, to, shapes);
+            // A whole frame of the screen is left for all steps.
+            let _ = DwmFlush();
+        }
         if let Some(lid) = &lid {
             lid.show();
-            let mut old = RECT::default();
-            let _ = GetWindowRect(hwnd, &mut old);
-            halo::tuck(hwnd, shapes, (to.left - old.left, to.top - old.top));
+            halo::tuck(hwnd, shapes, by);
         }
         set(hwnd, to, shapes);
     };
     NEXT.set(Some((hwnd, size)));
     all(hwnd, size, ready);
     NEXT.set(None);
-    if lid.is_some() {
+    if carried || lid.is_some() {
         unsafe {
             // A switch fades from what it has drawn itself. That is over
             // before anyone sees it.
@@ -139,6 +126,9 @@ pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
             let _ = DwmFlush();
             let _ = DwmFlush();
         }
+    }
+    if carried {
+        halo::put(hwnd);
     }
 }
 
@@ -359,10 +349,18 @@ unsafe fn outline(child: HWND, r: RECT) -> HRGN {
     }
 }
 
-/// A layered field keeps its own picture apart from the window.
+/// A layered field keeps its own picture apart from the window, and an empty
+/// one leaves its example text out of a picture.
 unsafe extern "system" fn repaint(child: HWND, _: LPARAM) -> windows::core::BOOL {
     unsafe {
-        if GetWindowLongW(child, GWL_EXSTYLE) & WS_EX_LAYERED.0 as i32 != 0 {
+        let layered = GetWindowLongW(child, GWL_EXSTYLE) & WS_EX_LAYERED.0 as i32 != 0;
+        let empty = || {
+            let mut class = [0; 8];
+            let len = GetClassNameW(child, &mut class) as usize;
+            let edit = String::from_utf16_lossy(&class[..len]).eq_ignore_ascii_case("edit");
+            edit && GetWindowTextLengthW(child) == 0
+        };
+        if layered || empty() {
             let _ = RedrawWindow(Some(child), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
         }
     }

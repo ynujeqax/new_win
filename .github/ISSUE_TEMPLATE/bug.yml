@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work, looks wrong or jumps
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing new_win. Everything here is public: cover names, addresses and other private things on your pictures.
+        [Українською](https://github.com/ynujeqax/new_win/issues/new?template=bug-uk.yml)
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where is it?
+      options: [Taskbar and its panels, Start, Files, Task Manager, Installer or update, I am not sure]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: What did you do, what did you see, and what should have happened? Does it happen every time?
+    validations:
+      required: true
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Pictures or a video
+      description: Drag them here. A short video helps most when something jumps or flickers.
+  - type: input
+    id: version
+    attributes:
+      label: Version of new_win
+      description: Task Manager, Settings, the line at the bottom.
+      placeholder: 2.4.1
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Version of Windows and your display
+      description: "Win+R, then winver. For the display: its scale, and how many there are."
+      placeholder: 24H2 (26100.1), 150 %, one display
+  - type: textarea
+    id: errors
+    attributes:
+      label: Did new_win close by itself?
+      description: "Then paste the last lines of `%LOCALAPPDATA%\\new_win\\errors.log`, if this file is there. It holds times and places in the code, but no names of your files."
+      render: text

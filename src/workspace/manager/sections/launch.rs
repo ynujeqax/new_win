@@ -263,6 +263,15 @@ impl Launch {
         entries.into_iter().map(line).collect()
     }
 
+    /// The first services come all together. One after another they would push
+    /// apart the rows that are there already.
+    fn incomplete(&self, publishers: &Publishers) -> bool {
+        let services = self.found.iter().flat_map(|f| &f.services);
+        let mut programs = services.filter_map(|s| s.about.program.as_deref());
+        let none = self.page.lines.is_empty() && self.page.hidden.is_empty();
+        none && programs.any(|p| !publishers.knows(p))
+    }
+
     /// Only those whose publisher is known and is not Microsoft.
     fn services(
         &self,
@@ -396,7 +405,10 @@ impl Manager {
         let (launch, publishers) = (&self.sections.launch, &self.sections.publishers);
         let companies = &self.model.companies;
         let entries = launch.entries(win, entries.collect(), publishers, &self.model);
-        let services = launch.services(win, publishers, companies);
+        let services = match launch.incomplete(publishers) {
+            true => vec![],
+            false => launch.services(win, publishers, companies),
+        };
 
         let page = &mut self.sections.pages[Startup as usize];
         page.fill(entries);
@@ -940,6 +952,9 @@ mod tests {
             (r"C:\driver.exe", vouched),
             (r"C:\windows.exe", "Microsoft Windows"),
         ] {
+            // Nor before all of them are known.
+            m.show_publishers(&win);
+            assert!(win.placed(LIST).is_none());
             let signature = Signature {
                 trust: Trust::Valid,
                 publisher: Some(name.into()),

@@ -263,7 +263,7 @@ impl Files {
             && let (Ok(bars), Some(player)) = (bars, s.canvas.player.get())
         {
             player.bars.replace(bars);
-            win.repaint(PIC_TRACK);
+            crate::workspace::controls::gallery::arrive(win.child(PIC_TRACK), 0);
         }
     }
 

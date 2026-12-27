@@ -65,6 +65,7 @@ pub const WAKE: u32 = WM_APP + 12;
 pub const PROCESSES: u32 = WM_APP + 13;
 const EDGE_CHANGED: u32 = WM_APP + 14;
 pub(super) const GLASS_CHANGED: u32 = WM_APP + 15;
+const BACK_TIMER: usize = 0x6c1d;
 /// The timer that asks Explorer again for the strip of the bar.
 const EDGE_AGAIN: usize = 90;
 thread_local! {
@@ -88,6 +89,8 @@ thread_local! {
     static SPARE:RefCell<Option<Rc<Stage>>>=const {RefCell::new(None)};
     // The same page over the window until the window has it.
     static LID:RefCell<Option<Lid>>=const {RefCell::new(None)};
+    // The window was minimized, and Windows still shows how it looked then.
+    static BACK:Cell<bool>=const {Cell::new(false)};
     // The window covers the whole display or is about to.
     static FULL:Cell<bool>=const {Cell::new(false)};
     static SURFACE:Cell<Surface>=const {Cell::new(Surface::Bar)};
@@ -307,6 +310,13 @@ fn region(parts: &[RECT]) -> Owned<HRGN> {
     }
 }
 
+/// What happens to a card with the next page.
+#[derive(Clone, Copy)]
+enum Card {
+    Comes(RECT),
+    Goes,
+}
+
 /// A page that is drawn aside.
 struct Picture {
     stage: Rc<Stage>,
@@ -417,8 +427,20 @@ fn size_ahead(hwnd: HWND, to: &RECT) {
     AHEAD.set(None);
 }
 
+/// Whether Windows lets a window grow out of its button on the taskbar.
+fn grows() -> bool {
+    let mut way = ANIMATIONINFO {
+        cbSize: size_of::<ANIMATIONINFO>() as u32,
+        ..Default::default()
+    };
+    let to = Some((&raw mut way).cast());
+    unsafe { SystemParametersInfoW(SPI_GETANIMATION, way.cbSize, to, Default::default()) }.is_ok()
+        && way.iMinAnimate != 0
+}
+
 /// The same for a window that takes another size at once: maximised, restored
-/// or snapped. `to` is its next page on the display.
+/// or snapped. `to` is its next page on the display. One that was minimized has
+/// nothing to show yet, and its controls would come one after another.
 fn jump_ahead(hwnd: HWND, to: &RECT) {
     let handled = DRAGGING.take();
     DRAGGING.set(handled);
@@ -429,8 +451,10 @@ fn jump_ahead(hwnd: HWND, to: &RECT) {
     };
     let next = (state as usize, (h as isize) << 16 | w as isize);
     let known = LAID.get();
+    let back = known.is_some_and(|laid| laid.0 == SIZE_MINIMIZED as usize);
     let kept = unsafe { IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() }
-        || known.is_none_or(|laid| laid == next || laid.0 == SIZE_MINIMIZED as usize);
+        || known.is_none_or(|laid| laid == next)
+        || back && grows();
     if handled.is_none() || ahead() || kept {
         return;
     }
@@ -442,6 +466,9 @@ fn jump_ahead(hwnd: HWND, to: &RECT) {
     let lid = next_lid(hwnd, to);
     AHEAD.set(None);
     let _ = unsafe { DwmFlush() };
+    // Windows takes its old picture away only when the window has painted. The
+    // timer comes after that.
+    BACK.set(back && lid.is_some() && unsafe { SetTimer(Some(hwnd), BACK_TIMER, 15, None) } != 0);
     put_lid(lid);
 }
 
@@ -485,7 +512,7 @@ fn next_lid(hwnd: HWND, to: &RECT) -> Option<Lid> {
     })
 }
 
-/// WM_WINDOWPOSCHANGED takes it away again.
+/// WM_WINDOWPOSCHANGED takes it away again, or `BACK_TIMER`.
 fn put_lid(lid: Option<Lid>) {
     if let Some(lid) = &lid {
         lid.show();
@@ -803,7 +830,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             new_win::native::tasks::kept::RETURN if !bar && !manager => {
                 emit(Event::Returned(l.0));
             }
-            WM_WINDOWPOSCHANGED if LID.with_borrow(Option::is_some) => {
+            WM_TIMER if w.0 == BACK_TIMER => {
+                let _ = KillTimer(Some(hwnd), BACK_TIMER);
+                if BACK.take() {
+                    let _ = GdiFlush();
+                    let _ = DwmFlush();
+                    let _ = DwmFlush();
+                    drop(LID.take());
+                }
+            }
+            WM_WINDOWPOSCHANGED if !BACK.get() && LID.with_borrow(Option::is_some) => {
                 // This sends WM_SIZE, and a new outline sends both once more.
                 let lid = LID.take();
                 let done = DefWindowProcW(hwnd, msg, w, l);
@@ -1073,8 +1109,8 @@ pub struct Window {
     edge: Cell<Edge>,
     maximized: Cell<bool>,
     turned: Cell<bool>,
-    /// The next page comes through the last one.
-    soft: Cell<bool>,
+    /// The next page has a card over it, or has one no more.
+    soft: Cell<Option<Card>>,
     display: RefCell<Option<Display>>,
     /// Nothing reaches the display until the new page is complete.
     pub bounds: Cell<RECT>,
@@ -1269,7 +1305,7 @@ impl Window {
                 edge: Cell::default(),
                 maximized: Cell::new(false),
                 turned: Cell::new(false),
-                soft: Cell::new(false),
+                soft: Cell::default(),
                 display: RefCell::default(),
                 bounds: Cell::new(area),
                 navigation: Cell::new(true),
@@ -2333,11 +2369,18 @@ impl Window {
         }
     }
 
-    /// `turn_page` for a page that a person has asked for: it comes through
-    /// the last one. A folder is there at once.
-    pub fn turn_softly(&self) {
+    /// `turn_page` for a card in this place over the same page, which gets
+    /// darker softly around it. No other page fades: two texts would lie one
+    /// over the other for a moment.
+    pub fn card_comes(&self, card: RECT) {
         self.turn_page();
-        self.soft.set(true);
+        self.soft.set(Some(Card::Comes(card)));
+    }
+
+    /// `turn_page` for whatever was under the card. It gets lighter softly.
+    pub fn card_goes(&self) {
+        self.turn_page();
+        self.soft.set(Some(Card::Goes));
     }
 
     #[cfg(test)]
@@ -2646,19 +2689,30 @@ impl Window {
                 LATE.set(false);
                 return;
             }
+            // A picture for the way needs all of it.
+            let display = display.filter(|_| soft.is_none());
             let part = display.and_then(|before| self.changed(before));
             let part = part.map(|parts| region(&parts));
             let part = part.as_deref().copied();
             unsafe { SelectClipRgn(page.dc(), part) };
             self.print(page.dc());
-            if soft {
-                crate::surface::halo::dissolve(self.handle);
+            match soft {
+                Some(Card::Comes(area)) => {
+                    let diameter = pixels(crate::theme::corner::SHEET, self.dpi());
+                    halo::dissolve_around(self.handle, halo::Shape { area, diameter });
+                }
+                Some(Card::Goes) => {
+                    if let Some(dark) = chrome::dimmed(page.dc(), page.size) {
+                        halo::dissolve_from(self.handle, dark.destination());
+                    }
+                }
+                None => {}
             }
             if page.show(self.handle, part) {
                 next = RDW_VALIDATE | RDW_ALLCHILDREN;
             }
-            if soft {
-                crate::surface::halo::dissolved(self.handle);
+            if soft.is_some() {
+                halo::dissolved(self.handle);
             }
         }
         let _ = unsafe { RedrawWindow(Some(self.handle), None, None, next) };
@@ -3533,6 +3587,40 @@ mod lifetime_tests {
         win.text(101, "звичайний ввід");
         assert_eq!(changes(), [101]);
         Ok(())
+    }
+
+    #[test]
+    fn a_window_that_comes_back_is_below_its_page_until_it_has_painted() -> Result<()> {
+        struct Page;
+        impl Screen for Page {
+            fn event(&mut self, win: &Window, _: Event) -> Result<()> {
+                win.turn_page();
+                Ok(())
+            }
+        }
+        if grows() {
+            eprintln!("not checked: Windows lets windows grow out of the taskbar");
+            return Ok(());
+        }
+        crate::message::tests::unseen(|| {
+            let win = Window::isolated(Surface::Files)?;
+            win.resize_hidden(900, 600)?;
+            win.first_layout(&mut Page)?;
+            win.finish_page();
+            win.unhide();
+            let show = |how| {
+                win.alongside(&mut Page, || {
+                    let _ = unsafe { ShowWindow(win.handle, how) };
+                })
+            };
+            show(SW_SHOWMINNOACTIVE)?;
+            assert!(win.minimized() && LID.with_borrow(Option::is_none));
+            show(SW_SHOWNOACTIVATE)?;
+            assert!(!win.minimized() && LID.with_borrow(Option::is_some));
+            send(win.handle, WM_TIMER, BACK_TIMER, 0);
+            assert!(LID.with_borrow(Option::is_none) && !BACK.get());
+            Ok(())
+        })
     }
 
     #[test]

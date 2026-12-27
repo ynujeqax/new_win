@@ -2,6 +2,41 @@
 
 # What is new
 
+## 2.4.1
+
+Everything is compared with 2.4.0. This version adds nothing new: it makes what is there look right.
+
+### Better
+
+| Where | How it was in 2.4.0 | How it is now |
+|---|---|---|
+| Wi-Fi | *Properties* opened below a network, and everything under it moved | Every network has a page of its own, in the style of Files and Task Manager. Nothing opens inside the list and nothing moves |
+| A panel that changes its height while it is open | For a moment it was seen twice, with moving words and a shadow | It changes in one frame |
+| Other pages of the panels: Wi-Fi, *Sound*, *Reminders*, *Other cities*, *Timers* | The old page shone through the new one for a moment, or the panel was gone before the next one came | The next page is there at once and complete |
+| *Sound*, Wi-Fi and Bluetooth | Their pages had different heights, so *Back* left the pointer | An open panel gets no lower, and *Back* stays where it is |
+| A hidden taskbar | A program that you had closed could still stand on it for a moment when it came back | It knows which windows are open before it comes back |
+| *Microphone* and *Volume mixer* | Could say for a moment that something was missing while it was still being read | Say so only when they know it |
+| *All apps* in Start | Some icons came later than the names | The icons of the next page are ready before you open it |
+| A copied picture opened from the list of <kbd>Win</kbd> <kbd>V</kbd> | Was blurred for a moment | Is sharp at once |
+| The desktops, opened for the first time | Their pictures were black for a moment | The panel opens with the wallpaper in them |
+| Wi-Fi that is turned off | The title of the list stayed there with the number of networks | Only the words that Wi-Fi is off |
+| Bluetooth that is turned off | Devices were still listed as connected | Only the words that Bluetooth is off |
+| *Connect* and *Disconnect* while they work | Looked as if you could press them again | Dim until the work is done |
+| Pages of Files and Task Manager, the next file in quick look | The old page faded over the new one, so for a moment two texts lay one over the other | The new page is there at once and complete. Only the dark around a card comes and goes softly |
+| Details in Files | After you closed a preview or cleared a search, the values and the picture of a video came later | They are there in the first picture |
+| Folders under a drive in the sidebar | First came a line *Reading…*, then the folders, and everything below moved twice | The folders come at once |
+| Gallery after **+** and **−** | New tiles came with an icon first, then with the picture | They come with the picture |
+| A window of Files or Task Manager that comes back after it was minimized | For a moment it had holes where its buttons and its list belong, then came the old list or old numbers, and thumbnails faded in again | It is there at once and complete, with what is true now |
+| The wave of a song in quick look | Took the place of the line with a jump | Grows out of the line |
+| *Startup* in Task Manager | Services came one after another and moved the list | They come all together |
+| *Back* from the page of a process | The number of the process and old values stayed above the list for a moment | The list is current at once |
+| Dialogs, for example *Create archive* | The main button was dim at first, and a dialog that opened further jumped up | The button is ready at once, and the upper edge stays where it is |
+
+### Not tested yet
+
+- Connecting to a real Wi-Fi network and leaving it from its new page. The pages were checked with made-up networks.
+- Everything that is listed below for 2.4.0.
+
 ## 2.4.0
 
 Everything is compared with 2.3.0. The installer updates an installed new_win and keeps your settings.

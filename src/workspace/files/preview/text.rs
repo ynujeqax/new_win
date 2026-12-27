@@ -322,7 +322,7 @@ impl Files {
     /// Another look at the same Markdown file, and at those after it.
     pub(super) fn toggle_source(&mut self, win: &Window) {
         self.source = !self.source;
-        win.turn_softly();
+        win.turn_page();
         self.show_content(win);
     }
 

@@ -90,25 +90,42 @@ pub(super) fn coming(hwnd: HWND, state: &State) -> bool {
     way.as_ref().is_some_and(|w| place(hwnd) == Some(w.window))
 }
 
-/// From now on the window can change below a picture of what it shows.
-pub(super) fn keep(hwnd: HWND, state: &State) {
+/// From now on the window can change below a picture of what it shows, or below
+/// this one of its `page`. The picture leaves out the `card`.
+pub(super) fn keep(hwnd: HWND, state: &State, page: Option<HDC>, card: Option<Shape>) {
     state.old.replace(None);
     let Some(window) = place(hwnd) else { return };
     let mut lid = None;
-    with_dc(hwnd, |page| {
+    with_dc(hwnd, |shown| {
         let mut shapes = state.shapes.borrow().clone();
-        // A maximized window has none. Its frame reaches past its display, to
-        // the one beside it, where only Windows knows not to show it.
+        // The frame of a maximized window reaches past its display, to the one
+        // beside it. The page does not, and only the page is in the picture.
+        let (mut area, mut at) = (RECT::default(), POINT::default());
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut area);
+            let _ = ClientToScreen(hwnd, &mut at);
+        }
         if shapes.is_empty() {
-            let (mut area, mut at) = (RECT::default(), POINT::default());
-            unsafe {
-                let _ = GetClientRect(hwnd, &mut area);
-                let _ = ClientToScreen(hwnd, &mut at);
-                let _ = OffsetRect(&mut area, at.x - window.left, at.y - window.top);
-            }
             shapes.push(Shape { area, diameter: 0 });
         }
-        lid = Lid::new(hwnd, page, window, &shapes);
+        let _ = unsafe { OffsetRect(&mut area, at.x, at.y) };
+        // Windows counts from the corner of the frame in its own picture.
+        let from = page.map_or(
+            POINT {
+                x: at.x - window.left,
+                y: at.y - window.top,
+            },
+            |_| POINT::default(),
+        );
+        lid = Lid::part(hwnd, page.unwrap_or(shown), from, area, &shapes);
+        if let (Some(lid), Some(card)) = (&lid, card) {
+            unsafe {
+                let (all, hole) = (region(&shapes), region(&[card]));
+                CombineRgn(Some(all), Some(all), Some(hole), RGN_DIFF);
+                let _ = DeleteObject(hole.into());
+                cut(lid.0, all);
+            }
+        }
     });
     if let Some(lid) = lid
         && let Some(clock) = Clock::new(hwnd, STEP, LATE)
@@ -215,45 +232,6 @@ pub(super) fn fade(hwnd: HWND, state: &State) -> Option<HWND> {
         let _ = SetWindowPos(shadow, Some(above), 0, 0, 0, 0, still);
     }
     Some(shadow)
-}
-
-/// The picture of the panel that closed last, while it is still there.
-pub(super) fn last() -> Option<HWND> {
-    GONE.with_borrow(|gone| gone.last().map(|g| g.0))
-}
-
-/// The panel has its new size, so its old picture can go. It lies above a
-/// smaller one. Below a larger one it stays until nothing shines through, and
-/// takes the clicks that the panel would get.
-pub(super) fn part(old: HWND, hwnd: HWND, state: &State, larger: bool) {
-    let (wait, above) = match larger {
-        true => (LONG.mul_f32(SOLID), state.hwnd.get()),
-        false => (Duration::ZERO, HWND_TOPMOST),
-    };
-    GONE.with_borrow_mut(|gone| {
-        for (_, _, start) in gone.iter_mut().filter(|g| g.0 == old) {
-            *start = Instant::now() + wait;
-        }
-    });
-    let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    unsafe {
-        if larger {
-            let style = GetWindowLongW(old, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as i32);
-            SetWindowLongW(old, GWL_EXSTYLE, style);
-        } else if let Some(r) = place(old)
-            && let Some(bar) = bar(hwnd, r).and_then(place)
-        {
-            // Above the panel it is above the bar too, so that part is cut off.
-            let all = CreateRectRgn(0, 0, r.right - r.left, r.bottom - r.top);
-            let (x, y) = (bar.left - r.left, bar.top - r.top);
-            let cut = CreateRectRgn(x, y, bar.right - r.left, bar.bottom - r.top);
-            CombineRgn(Some(all), Some(all), Some(cut), RGN_DIFF);
-            let _ = DeleteObject(cut.into());
-            // Windows owns the region from now on.
-            SetWindowRgn(old, Some(all), false);
-        }
-        let _ = SetWindowPos(old, Some(above), 0, 0, 0, 0, still);
-    }
 }
 
 unsafe extern "system" fn fading(

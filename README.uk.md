@@ -22,12 +22,12 @@
 </p>
 
 <p align="center">
-<a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Останній випуск" src="https://img.shields.io/github/v/release/ynujeqax/new_win?style=flat-square&label=%D0%B2%D0%B8%D0%BF%D1%83%D1%81%D0%BA&labelColor=1f1f1f&color=7c68e8"></a>
+<a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Версія 2.4.1" src="https://img.shields.io/badge/%D0%B2%D0%B5%D1%80%D1%81%D1%96%D1%8F-2.4.1-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
 <a href="LICENSE"><img alt="Ліцензія MIT" src="https://img.shields.io/badge/%D0%BB%D1%96%D1%86%D0%B5%D0%BD%D0%B7%D1%96%D1%8F-MIT-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
-<a href="https://github.com/ynujeqax/new_win"><img alt="Зірки" src="https://img.shields.io/github/stars/ynujeqax/new_win?style=flat-square&label=%D0%B7%D1%96%D1%80%D0%BA%D0%B8&labelColor=1f1f1f&color=7c68e8"></a>
+<a href="#встановлення"><img alt="Для 64-бітної Windows 11" src="https://img.shields.io/badge/Windows%2011-64--%D0%B1%D1%96%D1%82%D0%BD%D0%B0-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
 </p>
 
-<p align="center">Файли не підписані, тому Windows попереджає про невідомого видавця. <a href="#встановлення">Що з цим робити</a></p>
+<p align="center">Файли не підписані, тому Windows попереджає про невідомого видавця. <a href="#встановлення">Що з цим робити</a> &nbsp; <a href="#знайшли-ваду">Знайшли ваду?</a></p>
 
 <p align="center"><sub>Фільми на цій сторінці складено зі знімків справжніх вікон new_win із вигаданими файлами. Вікна інших програм у них намальовано. Вони показують, що тут є, а не наскільки це швидко. <a href="docs/media/uk/hero.mp4?raw=true">Завантажити перший як MP4</a></sub></p>
 
@@ -281,8 +281,8 @@ Windows зазвичай каже лише, що файл відкрито в і
 <img alt="Список із двох таймерів над панеллю з назвами й паузою" src="docs/media/uk/new-timers.webp" width="408">
 </picture>
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-light-still.webp">
-<img alt="Вогник біжить під програмою, доки вона не відкриється" src="docs/media/uk/new-light.webp" width="408">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-wifi-still.webp">
+<img alt="Швидкі налаштування, список мереж Wi-Fi і сторінка однієї мережі з її швидкістю та адресою" src="docs/media/uk/new-wifi.webp" width="408">
 </picture>
 <picture>
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-signs-still.webp">
@@ -311,6 +311,7 @@ Windows зазвичай каже лише, що файл відкрито в і
 - **Таймери:** кілька одразу, з назвами, паузою й додатковими хвилинами.
 - **Календар** одразу переходить до будь-якого місяця чи року й показує час у містах, до трьох.
 - **Звук** має обкладинку, час і лінію, якою можна перейти в будь-яке місце пісні. Це працює для програвачів, які повідомляють про себе Windows.
+- **Wi-Fi:** кожна мережа має сторінку зі швидкістю, діапазоном і адресою. **Вогник** біжить під програмою, доки вона не відкриється.
 - **Ховання:** завжди або лише тоді, коли місце потрібне вікну. Поки панель схована, назва нової розкладки з’являється на мить.
 - **Усі клавіші** зібрано на одній сторінці в *Параметрах панелі завдань*.
 
@@ -414,7 +415,13 @@ Get-FileHash .\new_win-setup-x64.exe
 - Дещо з нового після 2.1 не перевірено в справжніх умовах. [Ось список](CHANGELOG.uk.md#ще-не-перевірено).
 - Інтерфейс має дві мови: англійську, з якої починає, та українську. Пізніше мову змінює шестерня в «Пуску».
 
-Знайшли щось іще? [Розкажіть мені](https://github.com/ynujeqax/new_win/issues/new). Якщо new_win вам знадобився, зірка допоможе іншим його знайти.
+## Знайшли ваду?
+
+**[Повідомте про неї тут](https://github.com/ynujeqax/new_win/issues/new?template=bug-uk.yml)** або [англійською](https://github.com/ynujeqax/new_win/issues/new?template=bug.yml). Форма запитає, де це, що відбувається і яка у вас версія. Найбільше допомагає знімок або коротке відео. Потрібен обліковий запис GitHub, і повідомлення бачать усі, тож закрийте особисте.
+
+Версію видно в Диспетчері завдань, *Параметри*, унизу. Якщо new_win закрилася сама, `%LOCALAPPDATA%\new_win\errors.log` може підказати, де саме. Назв ваших файлів там немає, і new_win нікуди цей файл не надсилає.
+
+[Що вже знайшли інші](https://github.com/ynujeqax/new_win/issues). Якщо new_win вам знадобився, зірка допоможе іншим його знайти.
 
 ## Приватність
 

@@ -48,6 +48,8 @@ const TOP: i32 = FIELD[1] + FIELD[3] + 14;
 const KINDS: i32 = size::FIELD + 9;
 const HIGH: i32 = 56;
 const VISIBLE: usize = 7;
+/// A page does not wait longer for its picture.
+const SHARP: Duration = Duration::from_millis(100);
 /// What a row can show of a text, and much more than that.
 const LETTERS: usize = 200;
 
@@ -308,7 +310,6 @@ impl View {
         let place = usize::from(id - KIND).checked_sub(1);
         self.kind = place.and_then(|n| self.kinds.get(n).copied());
         self.first = 0;
-        self.panel.turns = true;
     }
 
     fn kinds(&self, win: &Window, v: &mut Vec<Item>) {
@@ -368,28 +369,28 @@ impl View {
             })
     }
 
-    /// Opens the page of one thing. What a worker has to read for it comes back.
-    fn look(
-        &mut self,
-        win: &Window,
-        list: &List,
-        id: u32,
-        keyboard: bool,
-    ) -> Result<Option<whole::Source>> {
-        let Some(copied) = list.get(id) else {
-            return Ok(None);
-        };
+    /// Prepares the page of one thing. What a worker has to read for it comes
+    /// back.
+    fn look(&mut self, win: &Window, list: &List, id: u32) -> Option<whole::Source> {
+        let copied = list.get(id)?;
         let small = self.arts.entry(id).or_insert_with(|| art(copied)).clone();
         let (page, source) = whole::Whole::new(win, copied, small);
         self.whole = Some(page);
+        source
+    }
+
+    /// Shows the page that is prepared.
+    fn show_whole(&mut self, win: &Window, list: &List, keyboard: bool) -> Result<()> {
+        if self.whole.is_none() {
+            return Ok(());
+        }
         self.typing = false;
         self.eye = None;
         self.panel.part(None);
-        self.panel.turns = true;
         let _ = unsafe { ShowWindow(self.edit, SW_HIDE) };
         self.render(win, list, whole::PASTE, keyboard)?;
         self.panel.activate();
-        Ok(source)
+        Ok(())
     }
 
     /// Back to the list, with the keyboard on the same thing.
@@ -397,7 +398,6 @@ impl View {
         let Some(page) = self.whole.take() else {
             return Ok(());
         };
-        self.panel.turns = true;
         let _ = unsafe { ShowWindow(self.edit, SW_SHOWNA) };
         // It may be gone by now.
         let row = self.search(list).iter().position(|one| one.id == page.id);
@@ -794,15 +794,36 @@ impl Bar {
         Ok(())
     }
 
-    /// The page of one thing, and a worker that reads its picture.
+    /// The page of one thing, and a worker that reads its picture. The page
+    /// comes with it, and only a large one is there in the small size first.
     fn look_at(&mut self, win: &Window, id: u32, keyboard: bool) -> Result<()> {
         let Some((view, list)) = self.copies_view() else {
             return Ok(());
         };
-        if let Some(source) = view.look(win, list, id, keyboard)? {
-            self.jobs.submit(move || Reply::Enlarged(id, source.read()));
+        if list.get(id).is_none() {
+            return Ok(());
         }
-        Ok(())
+        if let Some(source) = view.look(win, list, id) {
+            self.jobs.submit(move || Reply::Enlarged(id, source.read()));
+            let began = Instant::now();
+            while began.elapsed() < SHARP && self.page_waits() {
+                std::thread::sleep(Duration::from_millis(1));
+                self.ready(win);
+            }
+        }
+        let Some((view, list)) = self.copies_view() else {
+            return Ok(());
+        };
+        if let Some(page) = &mut view.whole {
+            page.waits = false;
+        }
+        view.show_whole(win, list, keyboard)
+    }
+
+    /// The page of a thing is not on the screen yet.
+    fn page_waits(&mut self) -> bool {
+        let page = self.copies_view().and_then(|(view, _)| view.whole.as_ref());
+        page.is_some_and(|page| page.waits)
     }
 
     pub(super) fn enlarged(&mut self, win: &Window, id: u32, picture: Option<Bitmap>) {
@@ -810,9 +831,15 @@ impl Bar {
             return;
         };
         let page = view.whole.as_mut().filter(|page| page.id == id);
-        if let (Some(page), Some(picture)) = (page, picture) {
+        let Some(page) = page else {
+            return;
+        };
+        let waits = std::mem::take(&mut page.waits);
+        if let Some(picture) = picture {
             page.enlarge(&picture);
-            let _ = view.render(win, list, view.panel.focused(), view.panel.keyboard());
+            if !waits {
+                let _ = view.render(win, list, view.panel.focused(), view.panel.keyboard());
+            }
         }
     }
 
@@ -1429,6 +1456,30 @@ mod tests {
         bar.copies.list.clear();
         bar.renew_copies(&win);
         assert_eq!((page(&bar), view(&bar).focused()), (None, SEARCH));
+        Ok(())
+    }
+
+    #[test]
+    fn the_page_of_a_picture_comes_with_the_picture_itself() -> Result<()> {
+        let mut win = Window::isolated(Surface::Bar)?;
+        let mut bar = filled(&mut win)?;
+        let bitmap = |(width, height): (u32, u32)| Bitmap {
+            source: (300, 200),
+            width,
+            height,
+            pixels: vec![200; (width * height * 4) as usize],
+        };
+        let png = image::png_of(&bitmap((300, 200))).unwrap();
+        let id = bar.copies.list.add(Content::Picture(Picture {
+            png: png.into(),
+            size: (300, 200),
+            small: Some(bitmap((30, 20)).into()),
+        }));
+        bar.copies_panel(&win)?;
+        bar.look_at(&win, id, true)?;
+        let page = view(&bar).whole.as_ref().unwrap();
+        assert_eq!((page.picture(), page.waits), (Some((300, 200)), false));
+        assert_eq!(view(&bar).panel.focused(), whole::PASTE);
         Ok(())
     }
 

@@ -296,7 +296,12 @@ fn live_details_scroll_focus_actions_and_minimize_follow_the_native_window() -> 
         let _ = ShowWindow(win.handle, SW_SHOWMINNOACTIVE);
     }
     f.event(&win, Event::Layout)?;
-    assert!(win.minimized() && weak.upgrade().is_none());
+    f.event(&win, Event::Timer(WATCH_TIMER))?;
+    assert!(win.minimized() && weak.upgrade().is_some());
+    // After a while its memory is of more use to others.
+    f.watch.away = Instant::now().checked_sub(watch::KEEPS);
+    f.event(&win, Event::Timer(WATCH_TIMER))?;
+    assert!(weak.upgrade().is_none());
     unsafe {
         let _ = ShowWindow(win.handle, SW_RESTORE);
     }

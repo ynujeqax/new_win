@@ -12,7 +12,11 @@ pub(super) const SPAN: Duration = Duration::from_millis(100);
 /// The window comes without its numbers rather than later than this.
 pub(super) const FIRST: Duration = Duration::from_millis(600);
 /// The same for another page. The last one stays on the display meanwhile.
-pub(super) const NEXT: Duration = Duration::from_millis(150);
+const NEXT: Duration = Duration::from_millis(150);
+/// The same for a page that names who signed its files.
+const SIGNED: Duration = Duration::from_millis(400);
+/// How long a page keeps the numbers that it came with, at least.
+const CALM: Duration = Duration::from_millis(400);
 
 pub(in crate::workspace) type Look = (PathBuf, Option<shell::Icon>, version::Description);
 
@@ -197,10 +201,31 @@ impl Manager {
             }
     }
 
+    /// The page that was asked for appears complete.
+    pub(super) fn arrive(&mut self, win: &Window) {
+        let signed = self.sections.shown == Some(Section::Startup);
+        self.settle(win, if signed { SIGNED } else { NEXT });
+        self.arrived = Some(Instant::now());
+    }
+
+    /// A page that has just come is not read again by the next tick: its rows
+    /// would change places before anybody has looked at them.
+    pub(super) fn just_arrived(&self) -> bool {
+        self.arrived.is_some_and(|at| at.elapsed() < CALM)
+    }
+
     /// Takes the answers of the workers until the open page has its own.
     pub(super) fn settle(&mut self, win: &Window, limit: Duration) {
         let end = Instant::now() + limit;
-        while self.waits() {
+        loop {
+            if !self.waits() {
+                // The services come with their publishers, and only then their
+                // files are looked at.
+                self.show_publishers(win);
+                if !self.waits() {
+                    return;
+                }
+            }
             match self
                 .jobs
                 .inbox
@@ -233,6 +258,20 @@ mod tests {
         let start = Instant::now();
         m.settle(&win, Duration::from_millis(50));
         assert!(m.waits() && start.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_that_has_just_come_keeps_its_numbers_for_a_moment() -> Result<()> {
+        let mut win = Window::isolated(Surface::Manager)?;
+        let mut m = Manager::new(&mut win)?;
+        m.settings.data.refresh = 1;
+        m.arrived = Some(Instant::now());
+        m.event(&win, Event::Timer(TICK))?;
+        assert!(!m.reading);
+        m.arrived = Instant::now().checked_sub(CALM);
+        m.event(&win, Event::Timer(TICK))?;
+        assert!(m.reading);
         Ok(())
     }
 }

@@ -147,6 +147,8 @@ enum Reply {
     History(io::Result<History>, u16),
     Power(bool),
     Icons(u32, Vec<(String, Icon)>),
+    /// Those of a page that is not open yet. Nothing waits for them.
+    Ahead(u32, Vec<(String, Icon)>),
     Sources(Vec<(String, Option<shell::Source>)>),
     /// What is open now, for the search.
     Windows(Vec<tasks::Task>),
@@ -662,13 +664,22 @@ impl Ui {
             }
         }
         if let Some(panel) = &self.group {
-            panel.visible(&self.menu).into_iter().for_each(queue);
+            panel.visible(&self.menu).into_iter().for_each(&mut queue);
+        }
+        let ahead = ids.is_empty() && !self.arriving && !self.waiting && self.editor.is_none();
+        if ahead {
+            let wanted = |app: &&App| app.command().is_none() && self.tried.insert(app.id.clone());
+            ids.extend(menu.ahead().filter(wanted).map(|app| app.id.clone()));
         }
         if !ids.is_empty() {
             let n = pixels(menu.settings.appearance.icon(), self.window.dpi);
             let current = self.generation;
-            self.icon_request = self
-                .worker(move || Reply::Icons(current, shell::icons(&ids, n).unwrap_or_default()));
+            let icons = move || shell::icons(&ids, n).unwrap_or_default();
+            if ahead {
+                self.worker(move || Reply::Ahead(current, icons()));
+            } else {
+                self.icon_request = self.worker(move || Reply::Icons(current, icons()));
+            }
         }
     }
 
@@ -753,12 +764,21 @@ impl Ui {
                     self.follow_bar();
                 }
             }
+            Reply::Ahead(generation, icons) => {
+                let asked = self.icon_request;
+                self.receive(Reply::Icons(generation, icons));
+                self.icon_request = asked;
+            }
             Reply::Icons(generation, icons) => {
                 self.icon_request = false;
                 if generation == self.generation {
                     let new = icons.iter().filter(|i| !self.icons.contains_key(&i.0));
                     if self.icons.len() + new.count() > MOST_ICONS {
                         // Those on the page stay, or they would go for a moment.
+                        // So do those of the first page: a step leads back to it.
+                        let home = self.menu.layout.capacity(View::Home);
+                        let pins = self.menu.settings.pins.iter().take(home);
+                        let pins = pins.flat_map(|pin| pin.members().iter().take(8));
                         let shown: HashSet<_> = (0..self.menu.visible())
                             .filter_map(|i| match self.menu.slot(i)? {
                                 Slot::App { app, .. } => Some(vec![app.id.clone()]),
@@ -768,6 +788,7 @@ impl Ui {
                                 _ => None,
                             })
                             .flatten()
+                            .chain(pins.map(|app| app.id.clone()))
                             .collect();
                         self.icons.retain(|id, _| shown.contains(id));
                         self.tried.retain(|id| shown.contains(id));
@@ -2111,6 +2132,38 @@ fn icons_that_are_shown_stay_when_others_need_room() -> Result<()> {
     ui.receive(Reply::Icons(ui.generation, vec![("new".into(), icon)]));
     assert_eq!(ui.icons.len(), shown.len() + 1);
     assert!(shown.iter().all(|id| ui.icons.contains_key(id)));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn the_icons_of_the_next_page_come_before_it_is_opened() -> Result<()> {
+    let mut ui = Ui::new()?;
+    let apps = (0..200).map(|n| App {
+        id: format!("app {n:03}"),
+        name: format!("App {n:03}"),
+    });
+    ui.menu.replace_catalog(Index::new(apps.collect()));
+    let count = ui.menu.layout.capacity(View::Catalog);
+    let ahead = |ui: &Ui, n: usize| ui.tried.contains(&format!("app {n:03}"));
+    // Not while Start itself is on its way.
+    ui.waiting = true;
+    ui.request_icons();
+    assert!(!ahead(&ui, 0));
+    ui.waiting = false;
+    ui.request_icons();
+    assert!(ahead(&ui, 0) && ahead(&ui, count - 1) && !ahead(&ui, count));
+    // The icons of what is on show do not wait for these.
+    assert!(!ui.icon_request);
+    assert!(!ui.shows(&Reply::Ahead(ui.generation, Vec::new())));
+    ui.icon_request = true;
+    ui.receive(Reply::Ahead(ui.generation, Vec::new()));
+    assert!(ui.icon_request);
+    ui.icon_request = false;
+    ui.menu.toggle_catalog();
+    ui.request_icons();
+    assert!(ahead(&ui, count) && ahead(&ui, 2 * count - 1) && !ahead(&ui, 2 * count));
+    assert!(ui.shows(&Reply::Ahead(ui.generation, Vec::new())));
     Ok(())
 }
 

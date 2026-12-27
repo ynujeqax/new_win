@@ -74,10 +74,10 @@ fn a_branch_opens_by_keys_and_shows_only_folders() -> Result<()> {
     let (win, mut f) = window(&sample.0, 900)?;
     assert!(tree(&f).is_empty());
     assert!(f.side_key(&win, VK_RIGHT, DRIVE));
-    assert_eq!(tree(&f), [row("Reading…", 1, None)]);
-    settle(&mut f, &win);
+    // The rows below move once, there is no picture with a line about reading.
     let closed = [row("Projects", 1, Some(false)), row("Zeta", 1, None)];
     assert_eq!(tree(&f), closed);
+    settle(&mut f, &win);
     assert_eq!(win.value(BRANCH), "Projects, collapsed");
 
     assert!(f.side_key(&win, VK_RIGHT, BRANCH));

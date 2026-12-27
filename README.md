@@ -22,12 +22,12 @@
 </p>
 
 <p align="center">
-<a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ynujeqax/new_win?style=flat-square&label=release&labelColor=1f1f1f&color=7c68e8"></a>
+<a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Version 2.4.1" src="https://img.shields.io/badge/version-2.4.1-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
 <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
-<a href="https://github.com/ynujeqax/new_win"><img alt="Stars" src="https://img.shields.io/github/stars/ynujeqax/new_win?style=flat-square&label=stars&labelColor=1f1f1f&color=7c68e8"></a>
+<a href="#install"><img alt="For 64-bit Windows 11" src="https://img.shields.io/badge/Windows%2011-64--bit-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
 </p>
 
-<p align="center">The files are not signed, so Windows warns about an unknown publisher. <a href="#install">What to do about it</a></p>
+<p align="center">The files are not signed, so Windows warns about an unknown publisher. <a href="#install">What to do about it</a> &nbsp; <a href="#found-a-bug">Found a bug?</a></p>
 
 <p align="center"><sub>The films on this page are put together from pictures of the real windows of new_win with made-up files. Windows of other programs in them are drawn. They show what is there, not how fast it is. <a href="docs/media/en/hero.mp4?raw=true">Download the first one as MP4</a></sub></p>
 
@@ -281,8 +281,8 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 <img alt="A list of two timers above the taskbar with their names and a pause" src="docs/media/en/new-timers.webp" width="408">
 </picture>
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-light-still.webp">
-<img alt="A light runs below a program until it opens" src="docs/media/en/new-light.webp" width="408">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-wifi-still.webp">
+<img alt="Quick settings, the list of Wi-Fi networks and the page of one network with its speed and address" src="docs/media/en/new-wifi.webp" width="408">
 </picture>
 <picture>
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-signs-still.webp">
@@ -311,6 +311,7 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 - **Timers:** several at once, with names, a pause and more minutes.
 - **The calendar** goes to any month or year at once and shows the time in up to three other cities.
 - **Sound** has the cover, the time and a line to go to any place of a song, for players that tell Windows about them.
+- **Wi-Fi:** every network has a page with its speed, band and address. **A light** runs below a program until it opens.
 - **Hiding:** always, or only when a window needs the place. While the bar is hidden, the name of a new keyboard layout is shown for a moment.
 - **All keys** are on one page of *Taskbar settings*.
 
@@ -414,7 +415,13 @@ Get-FileHash .\new_win-setup-x64.exe
 - Some things that are new since 2.1 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
 - The interface has two languages: English, which it starts with, and Ukrainian. The gear in Start changes it later.
 
-Found something else? [Tell me about it](https://github.com/ynujeqax/new_win/issues/new). If new_win is useful to you, a star helps others find it.
+## Found a bug?
+
+**[Report it here](https://github.com/ynujeqax/new_win/issues/new?template=bug.yml)**, or [in Ukrainian](https://github.com/ynujeqax/new_win/issues/new?template=bug-uk.yml). The form asks where it is, what happens and which version you have. A picture or a short video helps most. You need a GitHub account, and everything in a report is public, so cover what is private.
+
+The version is in Task Manager, *Settings*, at the bottom. If new_win closed by itself, `%LOCALAPPDATA%\new_win\errors.log` may say where. It holds no names of your files, and new_win never sends it anywhere.
+
+[See what others have found](https://github.com/ynujeqax/new_win/issues). If new_win is useful to you, a star helps others find it.
 
 ## Privacy
 

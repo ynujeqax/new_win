@@ -43,6 +43,10 @@ impl Publishers {
         })
     }
 
+    pub(super) fn knows(&self, program: &Path) -> bool {
+        self.known.contains_key(program)
+    }
+
     /// A name for the list is still on its way.
     pub(super) fn wanting(&self) -> bool {
         let mut open = self.waiting.iter().chain(&self.checking);

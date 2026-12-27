@@ -1172,7 +1172,7 @@ impl App<'_> {
         if !step {
             let all = RDW_UPDATENOW | RDW_ALLCHILDREN;
             let _ = unsafe { RedrawWindow(Some(window), None, None, all) };
-            surface::halo::dissolved(window);
+            surface::halo::turned(window);
         }
     }
 

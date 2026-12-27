@@ -289,10 +289,11 @@ mod tests {
         let page = m.properties.as_ref().unwrap();
         assert_eq!(page.row.pid, Some(43));
         assert!(page.row.key.is_none() && !page.can_reveal());
+        // The way back asks for the real processes, unless a reading is under way.
+        m.reading = true;
         assert!(m.key(&win, VK_ESCAPE, PROPERTY_TEXT));
         assert_eq!(win.selection(TABLE), Some(0));
 
-        m.reading = true;
         m.jobs.out.send(Reply::Processes(Ok(partial(2)))).unwrap();
         m.event(&win, Event::Ready)?;
         assert_eq!(m.model.rows[0].threads, 2);

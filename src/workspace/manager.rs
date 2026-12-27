@@ -360,6 +360,8 @@ struct Manager {
     reading: bool,
     /// Another page was opened just now.
     arriving: bool,
+    /// When the open page came with its numbers.
+    arrived: Option<Instant>,
     trail: trail::Trail,
     /// Nobody saw the window at the last tick.
     unseen: bool,
@@ -414,6 +416,7 @@ impl Manager {
             status: Default::default(),
             reading: false,
             arriving: false,
+            arrived: None,
             trail: Default::default(),
             unseen: false,
             still: false,
@@ -480,7 +483,7 @@ impl Manager {
     /// Forgets the page that was open. Nothing is laid out yet, or the list of
     /// processes would flash between two other pages.
     fn leave(&mut self, win: &Window, file: bool) {
-        win.turn_softly();
+        win.turn_page();
         self.arriving = true;
         self.first_click = None;
         self.sections.shown = None;
@@ -887,12 +890,21 @@ impl Screen for Manager {
                 self.read_performance(win);
             }
             self.tick_sensors(win);
-            due = self.keep_still(win, due);
+            due = self.keep_still(win, due) && !self.just_arrived();
         }
         match e {
             Event::Layout => {
+                // The window comes back, and its first picture tells about now.
+                let back = self.unseen && !sight::unseen(win);
+                if back {
+                    win.turn_page();
+                }
                 self.narrow_scope(win);
                 self.layout(win);
+                if back {
+                    self.arriving = true;
+                    return self.event(win, Event::Timer(TICK));
+                }
             }
             Event::SessionEnds => {
                 self.history.keep();
@@ -1152,7 +1164,7 @@ impl Screen for Manager {
             _ => {}
         }
         if std::mem::take(&mut self.arriving) && !cfg!(test) {
-            self.settle(win, reading::NEXT);
+            self.arrive(win);
         }
         self.describe_off(win);
         Ok(())
