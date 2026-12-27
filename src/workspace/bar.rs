@@ -24,6 +24,7 @@ pub(super) mod paint;
 mod pins;
 mod preview;
 mod quick;
+mod reminders;
 mod settings;
 mod shot;
 mod sound;
@@ -130,6 +131,7 @@ fn run(mut win: Window, stop: Option<Receiver<()>>, writers: Writers) -> Result<
             bar.loads.feed = history.feed();
             _background = Some(history);
             bar.open_pins(folder);
+            bar.load_reminders();
         }
         win.watch_windows();
         bar.mirrors.sync(&bar.writers);
@@ -203,6 +205,13 @@ enum Reply {
     /// Whether a program was started with the dropped files.
     Opened(bool),
     Loads(loads::Answer),
+    /// The reminders in the file, or what they were before a change that failed.
+    Reminders(
+        std::result::Result<
+            new_win::start::reminders::Reminders,
+            Option<new_win::start::reminders::Reminders>,
+        >,
+    ),
     /// What was pinned in the list of copied things before.
     Kept(crate::clipboard::list::Pins),
     /// What was copied, and the same when it shows the screen.
@@ -257,6 +266,7 @@ struct Bar {
     last: Instant,
     status: status::Status,
     timers: Vec<timers::Timer>,
+    reminders: reminders::Known,
     icons: HashMap<Target, Option<Rc<Icon>>>,
     held: Option<(u16, Option<Target>)>,
     /// The button whose panel closes with the present press.
@@ -391,6 +401,7 @@ impl Bar {
             last: Instant::now(),
             status: Default::default(),
             timers: Vec::new(),
+            reminders: Default::default(),
             icons: HashMap::new(),
             held: None,
             closing: None,
@@ -573,6 +584,7 @@ impl Bar {
                 }
                 Reply::Loads(answer) => self.loads_ready(win, answer),
                 Reply::Kept(pins) => self.kept(win, pins),
+                Reply::Reminders(answer) => self.reminders_ready(win, answer),
                 Reply::Enlarged(id, picture) => self.enlarged(win, id, picture),
                 Reply::Copied(content, taken) => self.copied(win, content, taken),
                 Reply::ShotSaved(done) => self.shot_saved(win, done),
@@ -1099,13 +1111,10 @@ impl Bar {
             } else if let Some(Overlay::Settings(v)) = &mut self.overlay {
                 let action = v.click(win, id, false);
                 self.settings_action(win, action);
-            } else if let Some(Overlay::Calendar(view)) = &mut self.overlay {
-                if id == calendar::TIMERS {
-                    let from = view.panel.from;
-                    self.timers_panel(win, from);
-                } else if view.click(win, id, false).is_err() {
-                    self.hide_panel(win)
-                }
+            } else if let Some(Overlay::Calendar(_)) = &self.overlay
+                && self.calendar_click(win, id, false).is_err()
+            {
+                self.hide_panel(win)
             }
             return Ok(());
         }
@@ -1202,7 +1211,10 @@ impl Screen for Bar {
             Event::Timer(switcher::SHOW) => self.open_windows(win),
             Event::Timer(loud::LEAVE) => self.volume_leaves(win),
             Event::Timer(dropper::PICK) => self.color_picker(win),
-            Event::Change(copies::SEARCH) => self.copies_typed(win),
+            Event::Change(copies::SEARCH) if matches!(self.overlay, Some(Overlay::Copies(_))) => {
+                self.copies_typed(win)
+            }
+            Event::Change(calendar::FIELD) => self.calendar_typed(win),
             Event::CountDown(seconds, name) => self.count_down(win, seconds, name),
             Event::Timer(timers::COUNT) => self.renew_timers(win),
             Event::Timer(POLL) => {
@@ -1228,6 +1240,7 @@ impl Screen for Bar {
                     self.hide_panel(win)
                 }
                 self.visibility(win, true);
+                self.watch_reminders(win);
                 self.timers_ring(win);
                 self.tick(win, false);
                 self.look_later(win);
@@ -1370,6 +1383,7 @@ impl Screen for Bar {
                 self.status.refresh(win);
             }
             Event::PinsChanged => self.reload_pins(win),
+            Event::RemindersChanged => self.load_reminders(),
             Event::Displays if win.primary() => self.mirrors.sync(&self.writers),
             Event::Layout => {
                 self.context_press = None;
@@ -1592,23 +1606,11 @@ impl Screen for Bar {
             self.settings_action(win, action);
             return true;
         }
-        if let Some(Overlay::Calendar(view)) = &mut self.overlay {
-            let enter = matches!(key, VK_RETURN | VK_SPACE);
-            if enter && view.panel.focused() == calendar::TIMERS {
-                let from = view.panel.from;
-                self.timers_panel(win, from);
-                return true;
-            }
-            if key == VK_ESCAPE && view.back(win).unwrap_or(false) {
-                return true;
-            }
-            if key != VK_ESCAPE
-                && let Ok(handled) = view.key(win, key, mods.shift)
-            {
-                return handled;
-            }
-            self.hide_panel(win);
-            return true;
+        if let Some(Overlay::Calendar(_)) = &self.overlay {
+            return self.calendar_key(win, key, mods.shift).unwrap_or_else(|_| {
+                self.hide_panel(win);
+                true
+            });
         }
         if let Some(popup) = self.popup.as_mut() {
             let from = popup.from;

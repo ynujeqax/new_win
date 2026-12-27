@@ -155,7 +155,18 @@ fn item(
             c.hint = true;
             Reason::Literal
         }
-        Slot::Timer(asked) => {
+        Slot::Timer(Later::Reminder(one)) => {
+            let now = reminders::Moment::now().unwrap_or(one.at);
+            c.text = match one.text.is_empty() {
+                true => tr("Reminder", "Нагадування").into(),
+                false => one.text.clone(),
+            };
+            c.mark = "\u{ea8f}";
+            let when = one.at.written(now, uk);
+            c.subtitle = format!("{} · {when}", tr("Reminder", "Нагадування"));
+            Reason::Literal
+        }
+        Slot::Timer(Later::Timer(asked)) => {
             c.text = match asked.length {
                 timer::Length::For(seconds) => {
                     let time = timer::written(seconds, uk);
@@ -396,7 +407,8 @@ pub fn render(
         Some(Command::Restart) => tr("Restart…", "Перезавантажити…"),
         _ if matches!(slot, Slot::Window(..)) => tr("Go to window", "Перейти до вікна"),
         _ if matches!(slot, Slot::Site(_)) => tr("Open in browser", "Відкрити в браузері"),
-        _ if matches!(slot, Slot::Timer(_)) => tr("Start timer", "Запустити таймер"),
+        _ if matches!(slot, Slot::Timer(Later::Timer(_))) => tr("Start timer", "Запустити таймер"),
+        _ if matches!(slot, Slot::Timer(_)) => tr("Remind me", "Нагадати"),
         _ => tr("Open", "Відкрити"),
     };
     let mut primary = Control::new(PRIMARY, (x, y, width, 34), action);

@@ -128,7 +128,7 @@ fn after<'a>(text: &'a str, words: &[&str]) -> Option<&'a str> {
 }
 
 /// «18:30», «18.30», «18» or «6:30 pm».
-fn moment(text: &str) -> Option<(Length, &str)> {
+pub(super) fn moment(text: &str) -> Option<(Length, &str)> {
     let end = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, ':' | '.'));
     let (clock, rest) = text.split_at(end.unwrap_or(text.len()));
     let (hour, minute) = match clock.split_once([':', '.']) {
@@ -164,7 +164,7 @@ fn clock(text: &str) -> Option<u32> {
     (count <= 3).then_some(seconds)
 }
 
-fn words(mut text: &str) -> Option<(u32, &str)> {
+pub(super) fn words(mut text: &str) -> Option<(u32, &str)> {
     let mut seconds = None;
     while text.starts_with(|c: char| c.is_ascii_digit()) {
         let digits = text.find(|c: char| !c.is_ascii_digit());

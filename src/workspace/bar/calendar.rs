@@ -1,3 +1,4 @@
+mod notes;
 use super::{
     flyout::{self, Item, Style},
     *,
@@ -5,8 +6,11 @@ use super::{
 use crate::{theme::size, workspace::controls};
 use new_win::{
     native::clock,
+    start::reminders::Reminders,
     taskbar::calendar::{Calendar, Date, WEEKS},
 };
+pub(super) use notes::FIELD;
+use notes::{Action, Notes};
 
 const PREV: u16 = flyout::FIRST_ID;
 const NEXT: u16 = PREV + 1;
@@ -19,6 +23,8 @@ pub(super) const TIMERS: u16 = HEAD + 1;
 const PART: u16 = TIMERS + 1;
 const PARTS: u16 = 12;
 const FINAL_PART: u16 = PART + PARTS - 1;
+/// The way to the reminders.
+const NOTES: u16 = FINAL_PART + 1;
 /// They fill the place of the days: the first one, the steps and the columns.
 const CORNER: [i32; 2] = [20, 67];
 const APART: [i32; 2] = [108, 73];
@@ -104,6 +110,12 @@ fn head(win: &Window, c: &Calendar, page: Page) -> Vec<Item> {
         &title,
     );
     v.push(head.button(HEAD, format!("{title} · {wider}")));
+    if c.selected != c.today {
+        // Its words end where its ground does, 9 before the arrows.
+        let today = win.tr("Today", "Сьогодні");
+        let place = [210, 13, 68, 30];
+        v.push(Item::label(place, Style::Link, today).button(TODAY, today));
+    }
     let marks = [(PREV, 286, "\u{e76b}", -1), (NEXT, 316, "\u{e76c}", 1)];
     for ((id, x, mark, way), name) in marks.into_iter().zip(page.arrows(win)) {
         if c.selected.month_by(way * page.step()).is_some() {
@@ -141,17 +153,17 @@ fn parts(win: &Window, c: &Calendar, page: Page) -> impl Iterator<Item = Item> {
     })
 }
 
-fn items(win: &Window, c: &Calendar, page: Page) -> Vec<Item> {
+fn items(win: &Window, c: &Calendar, page: Page, list: &Reminders) -> Vec<Item> {
     let mut v = head(win, c, page);
     match page {
-        Page::Days => v.extend(days(win, c)),
+        Page::Days => v.extend(days(win, c, list)),
         _ => v.extend(parts(win, c, page)),
     }
-    v.extend(foot(win, c));
+    v.extend(foot(win, c, list));
     v
 }
 
-fn days(win: &Window, c: &Calendar) -> Vec<Item> {
+fn days(win: &Window, c: &Calendar, list: &Reminders) -> Vec<Item> {
     let uk = win.uk();
     let mut v = Vec::with_capacity(49);
     for i in 0..7 {
@@ -173,6 +185,10 @@ fn days(win: &Window, c: &Calendar) -> Vec<Item> {
         if selected {
             name.push_str(win.tr(", selected", ", вибрано"))
         }
+        let noted = list.on(date).len();
+        if noted > 0 {
+            name.push_str(&format!(", {}", count(win, noted)));
+        }
         let bounds = [
             FIRST[0] + STEP[0] * i32::from(i % 7),
             FIRST[1] + STEP[1] * i32::from(i / 7),
@@ -186,6 +202,7 @@ fn days(win: &Window, c: &Calendar) -> Vec<Item> {
                     current,
                     selected,
                     adjacent,
+                    noted: noted > 0,
                 },
                 date.ymd().2.to_string(),
             )
@@ -195,25 +212,41 @@ fn days(win: &Window, c: &Calendar) -> Vec<Item> {
     v
 }
 
-/// The chosen day in words, the way back to today and the timers.
-fn foot(win: &Window, c: &Calendar) -> Vec<Item> {
-    let mut v = vec![
+fn count(win: &Window, many: usize) -> String {
+    let noun = win.noun(
+        many as u64,
+        ["reminder", "reminders"],
+        ["нагадування", "нагадування", "нагадувань"],
+    );
+    format!("{many} {noun}")
+}
+
+/// The chosen day in words and what it brings, the reminders and the timers.
+fn foot(win: &Window, c: &Calendar, list: &Reminders) -> Vec<Item> {
+    let about = match list.on(c.selected) {
+        [] => about(win, c),
+        [one] => format!("{} {}", one.at.clock(), one.text),
+        all @ [one, ..] => format!("{}: {} {}", count(win, all.len()), one.at.clock(), one.text),
+    };
+    let sign = |x, mark, id, name| {
+        Item::label([x, LINE + 15, 32, 32], Style::Tool(17), mark).button(id, name)
+    };
+    vec![
         Item::label([20, LINE, 320, 1], Style::Rule, ""),
         Item::label(
-            [20, LINE + 11, 208, 20],
+            [20, LINE + 11, 244, 20],
             Style::Text,
             clock::long_date(c.selected, win.uk()),
         ),
-        Item::label([20, LINE + 32, 208, 18], Style::Muted, about(win, c)),
-    ];
-    if c.selected != c.today {
-        let today = win.tr("Today", "Сьогодні");
-        v.push(Item::label([232, LINE + 15, 72, 32], Style::Link, today).button(TODAY, today));
-    }
-    let timers = win.tr("Timers", "Таймери");
-    let place = [310, LINE + 15, 32, 32];
-    v.push(Item::label(place, Style::Tool(17), "\u{e916}").button(TIMERS, timers));
-    v
+        Item::label([20, LINE + 32, 244, 18], Style::Muted, about),
+        sign(
+            310 - size::MARKS,
+            "\u{ea8f}",
+            NOTES,
+            win.tr("Reminders", "Нагадування"),
+        ),
+        sign(310, "\u{e916}", TIMERS, win.tr("Timers", "Таймери")),
+    ]
 }
 
 /// How far the chosen day is, and its week where weeks begin on Monday.
@@ -244,6 +277,9 @@ pub struct View {
     /// The page that the panel shows now, by the name above it.
     shown: String,
     wheel: i32,
+    list: Reminders,
+    /// The page with all reminders in the place of the days.
+    notes: Option<Notes>,
 }
 
 impl View {
@@ -256,12 +292,17 @@ impl View {
         }
     }
     pub fn render(&mut self, win: &Window, focus: u16, keyboard: bool) -> Result<()> {
-        let v = items(win, &self.state, self.page);
+        if let Some(notes) = &mut self.notes {
+            let focus = notes.go(focus, &self.list);
+            let v = notes.items(win, &self.list);
+            return self.panel.update(win, SIZE, v, focus, keyboard);
+        }
+        let v = items(win, &self.state, self.page, &self.list);
         if self.shown != v[0].label {
             self.shown.clone_from(&v[0].label);
             self.panel.turns = true;
         }
-        let own = matches!(focus, PREV | NEXT | TODAY | HEAD | TIMERS);
+        let own = matches!(focus, PREV | NEXT | TODAY | HEAD | TIMERS | NOTES);
         let focus = if own && self.available(focus) {
             focus
         } else {
@@ -277,18 +318,102 @@ impl View {
             _ => true,
         }
     }
+    fn focused(&self) -> u16 {
+        match &self.notes {
+            Some(notes) => notes.focused(&self.panel),
+            None => self.panel.focused(),
+        }
+    }
+    /// Another list of reminders.
+    pub fn remind(&mut self, win: &Window, list: &Reminders) -> Result<()> {
+        if self.list == *list {
+            return Ok(());
+        }
+        self.list.clone_from(list);
+        self.render(win, self.focused(), self.panel.keyboard())
+    }
+    fn open_notes(&mut self, win: &Window, keyboard: bool) -> Result<()> {
+        let day = self.state.selected.max(self.state.today);
+        self.notes = Some(Notes::open(win, &self.panel, day, &self.list)?);
+        self.panel.turns = true;
+        self.render(win, FIELD, keyboard)?;
+        self.keyboard();
+        Ok(())
+    }
+    fn close_notes(&mut self, win: &Window, keyboard: bool) -> Result<()> {
+        if let Some(notes) = self.notes.take() {
+            notes.close();
+            self.panel.turns = true;
+            self.render(win, NOTES, keyboard)?;
+            self.panel.activate();
+        }
+        Ok(())
+    }
+    fn keyboard(&self) {
+        if let Some(notes) = &self.notes {
+            notes.take_keyboard();
+        }
+    }
+    fn typed(&mut self, win: &Window) -> Result<()> {
+        match self.notes.as_mut().is_some_and(Notes::typed) {
+            true => self.render(win, FIELD, true),
+            false => Ok(()),
+        }
+    }
+    /// None after a change of the page itself.
+    fn notes_click(&mut self, win: &Window, id: u16, keyboard: bool) -> Result<Option<Action>> {
+        if id == notes::BACK {
+            self.close_notes(win, keyboard)?;
+            return Ok(None);
+        }
+        let Some(notes) = &mut self.notes else {
+            return Ok(None);
+        };
+        let action = notes.click(id, &self.list);
+        match action {
+            None => {
+                self.render(win, FIELD, keyboard)?;
+                self.keyboard();
+            }
+            Some(Action::Add(..)) => _ = notes.wipe(),
+            // The next one takes its place.
+            Some(Action::Remove(_)) => self.render(win, id, keyboard)?,
+        }
+        Ok(action)
+    }
+    fn notes_key(&mut self, win: &Window, key: VIRTUAL_KEY, shift: bool) -> Result<bool> {
+        let focus = self.focused();
+        let to = self
+            .notes
+            .as_ref()
+            .and_then(|notes| notes.key(key, shift, focus, &self.list));
+        let Some(to) = to else {
+            return Ok(false);
+        };
+        self.render(win, to, true)?;
+        self.keyboard();
+        Ok(true)
+    }
     fn month_by(&self, way: i16) -> Option<Date> {
         self.state.selected.month_by(way * self.page.step())
     }
     pub fn midnight(&mut self, win: &Window, day: Date) -> Result<()> {
-        if day != self.state.today {
+        // The page of reminders says how far they are.
+        if day != self.state.today || self.notes.is_some() {
             self.state.update(day);
-            self.render(win, self.panel.focused(), false)?;
+            self.render(win, self.focused(), self.panel.keyboard())?;
         }
         Ok(())
     }
     /// The wheel turns the months, or what the page shows.
     pub fn scroll(&mut self, win: &Window, delta: i16) -> Result<()> {
+        if let Some(notes) = &mut self.notes {
+            // The keyboard goes back to the field, a row can leave the page.
+            return match notes.scroll(delta, &self.list) {
+                true => self.render(win, FIELD, false),
+                false => Ok(()),
+            };
+        }
         self.wheel += i32::from(delta);
         let steps = self.wheel / 120;
         self.wheel %= 120;
@@ -301,6 +426,13 @@ impl View {
     }
     /// Back to the days, true if they were not there.
     pub fn back(&mut self, win: &Window) -> Result<bool> {
+        if let Some(notes) = &mut self.notes {
+            match notes.wipe() {
+                true => self.render(win, FIELD, true)?,
+                false => self.close_notes(win, true)?,
+            }
+            return Ok(true);
+        }
         let before = std::mem::replace(&mut self.page, Page::Days);
         if before != Page::Days {
             self.render(win, self.selected(), self.panel.keyboard())?;
@@ -311,6 +443,7 @@ impl View {
         match id {
             PREV => self.state.page(-self.page.step()),
             NEXT => self.state.page(self.page.step()),
+            NOTES => return self.open_notes(win, keyboard),
             TODAY => {
                 self.page = Page::Days;
                 self.state.reset()
@@ -339,17 +472,16 @@ impl View {
         self.render(win, id, keyboard)
     }
     pub fn key(&mut self, win: &Window, key: VIRTUAL_KEY, shift: bool) -> Result<bool> {
+        if self.notes.is_some() {
+            return self.notes_key(win, key, shift);
+        }
         let selected = self.state.selected;
         let col = self.state.column(selected) as i16;
         let jump = match key {
             VK_TAB => {
-                let mut order = vec![HEAD, PREV, NEXT, self.selected(), TODAY, TIMERS];
+                let mut order = vec![HEAD, TODAY, PREV, NEXT, self.selected(), NOTES, TIMERS];
                 order.retain(|id| self.available(*id));
                 self.panel.tab(win, &order, shift);
-                return Ok(true);
-            }
-            VK_RETURN | VK_SPACE => {
-                self.click(win, self.panel.focused(), true)?;
                 return Ok(true);
             }
             VK_PRIOR | VK_NEXT => {
@@ -402,11 +534,92 @@ impl Bar {
             page: Page::Days,
             shown: String::new(),
             wheel: 0,
+            list: self.reminders.list.clone(),
+            notes: None,
         };
         view.render(win, view.selected(), false)?;
         self.overlay = Some(Overlay::Calendar(view));
         self.mark_panel(win, from);
         Ok(())
+    }
+
+    fn calendar(&mut self) -> Option<&mut View> {
+        match &mut self.overlay {
+            Some(Overlay::Calendar(view)) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(super) fn calendar_click(&mut self, win: &Window, id: u16, keyboard: bool) -> Result<()> {
+        let Some(view) = self.calendar() else {
+            return Ok(());
+        };
+        if id == TIMERS {
+            let from = view.panel.from;
+            self.timers_panel(win, from);
+            return Ok(());
+        }
+        if view.notes.is_none() {
+            return view.click(win, id, keyboard);
+        }
+        match view.notes_click(win, id, keyboard)? {
+            Some(Action::Add(old, one)) => {
+                if old.is_none() && self.reminders.list.is_full() {
+                    win.error(win.tr(
+                        "There are 100 reminders already\nRemove one of them first.",
+                        "Уже є 100 нагадувань\nСпочатку приберіть одне з них.",
+                    ));
+                    return Ok(());
+                }
+                self.change_reminders(win, move |list| {
+                    if let Some(old) = &old {
+                        list.remove(old);
+                    }
+                    list.add(one.clone());
+                });
+                // The same one twice changes nothing but the field.
+                if let Some(view) = self.calendar() {
+                    view.render(win, FIELD, keyboard)?;
+                    view.keyboard();
+                }
+            }
+            Some(Action::Remove(one)) => self.forget_reminder(win, one),
+            None => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn calendar_typed(&mut self, win: &Window) {
+        if self.calendar().is_some_and(|view| view.typed(win).is_err()) {
+            self.hide_panel(win);
+        }
+    }
+
+    pub(super) fn calendar_key(
+        &mut self,
+        win: &Window,
+        key: VIRTUAL_KEY,
+        shift: bool,
+    ) -> Result<bool> {
+        let Some(view) = self.calendar() else {
+            return Ok(false);
+        };
+        let focus = view.focused();
+        match key {
+            VK_ESCAPE => {
+                if !view.back(win)? {
+                    self.hide_panel(win);
+                }
+            }
+            VK_SPACE if focus == FIELD => return Ok(false),
+            VK_RETURN | VK_SPACE => self.calendar_click(win, focus, true)?,
+            VK_DELETE if view.notes.is_some() => match Notes::row(focus) {
+                Some(cross) => self.calendar_click(win, cross, true)?,
+                None => return Ok(false),
+            },
+            _ => return view.key(win, key, shift),
+        }
+        Ok(true)
     }
 }
 

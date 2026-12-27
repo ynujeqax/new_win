@@ -168,7 +168,8 @@ fn names(ui: &Ui) -> Vec<String> {
             Slot::Name(_) => "file".into(),
             Slot::Window(task, _) => task.label().into(),
             Slot::Site(site) => site.url().into(),
-            Slot::Timer(asked) => format!("{} s", asked.length.seconds(0)),
+            Slot::Timer(Later::Timer(asked)) => format!("{} s", asked.length.seconds(0)),
+            Slot::Timer(Later::Reminder(one)) => format!("! {}", one.text),
         })
         .collect()
 }
@@ -1084,6 +1085,28 @@ fn a_timer_starts_from_its_words_and_yields_to_a_program() -> Result<()> {
         press(&mut ui, VK_RETURN)?;
         settle(&mut ui)?;
         assert!(ui.closing);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_reminder_is_kept_from_its_words() -> Result<()> {
+    unseen(|| {
+        let profile = Profile::new("remind", apps(&["Alpha"]), Vec::new());
+        let mut ui = profile.open()?;
+        typed(&mut ui, "remind me tomorrow at 10 to call Ann")?;
+        assert_eq!(names(&ui), ["! Call Ann"]);
+        assert!(ui.window.text(PRIMARY).starts_with("Remind me · "));
+        let folder = ui.store.as_ref().unwrap().0.clone();
+        press(&mut ui, VK_RETURN)?;
+        settle(&mut ui)?;
+        assert!(ui.closing);
+        let kept = reminders::Store::new(folder).load().unwrap();
+        let one = kept.iter().next().unwrap();
+        assert_eq!(
+            (one.at.clock().as_str(), one.text.as_str()),
+            ("10:00", "Call Ann")
+        );
         Ok(())
     })
 }

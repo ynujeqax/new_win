@@ -316,6 +316,8 @@ pub const COUNT_DOWN: u32 = WM_APP + 60;
 pub const SETTINGS_CHANGED: u32 = WM_APP + 42;
 pub const LOCATIONS_CHANGED: u32 = WM_APP + 46;
 pub const PINS_CHANGED: u32 = WM_APP + 47;
+/// Start has added a reminder.
+pub const REMINDERS_CHANGED: u32 = WM_APP + 61;
 /// Start is about to come (0) and is there with the next frame (1).
 pub const WITH_START: u32 = WM_APP + 55;
 /// See `starting`.
@@ -362,6 +364,10 @@ pub fn notify_locations() {
 /// Start has changed the programs pinned to the taskbar.
 pub fn notify_pins() {
     notify(PINS_CHANGED, &[Surface::Bar.class()]);
+}
+
+pub fn notify_reminders() {
+    notify(REMINDERS_CHANGED, &[Surface::Bar.class()]);
 }
 
 fn notify(message: u32, classes: &[PCWSTR]) {

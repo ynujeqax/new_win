@@ -164,6 +164,8 @@ pub enum Style {
         current: bool,
         selected: bool,
         adjacent: bool,
+        /// It has something to be reminded of.
+        noted: bool,
     },
     /// A month or a year in the place of the days.
     Period {

@@ -16,6 +16,8 @@ pub mod names;
 pub mod often;
 #[cfg(windows)]
 pub mod paths;
+#[cfg(windows)]
+pub mod reminders;
 pub mod reorder;
 #[cfg(windows)]
 pub mod scope;

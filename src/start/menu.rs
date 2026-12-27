@@ -7,6 +7,7 @@ use super::{
     calculation::{self, About, Calculation},
     commands::{self, Command, Hit},
     groups::{Group, Pin},
+    reminders::{self, Reminder},
     search::{Index, Match, Reason, alias_match},
     settings::{Language, Settings},
     timer,
@@ -29,6 +30,23 @@ pub enum Escape {
     Close,
 }
 
+/// What the bar does for the query later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Later {
+    Timer(timer::Asked),
+    Reminder(Reminder),
+}
+
+impl Later {
+    fn parse(query: &str) -> Option<Self> {
+        let timer = timer::parse(query).map(Self::Timer);
+        timer.or_else(|| {
+            let now = reminders::Moment::now()?;
+            reminders::parse(query, now).map(Self::Reminder)
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Slot<'a> {
     App {
@@ -45,8 +63,8 @@ pub enum Slot<'a> {
     Command(Command, Reason),
     /// The query itself is an address.
     Site(&'a Site),
-    /// The query asks for a countdown.
-    Timer(&'a timer::Asked),
+    /// The query asks for a countdown or to be reminded.
+    Timer(&'a Later),
 }
 impl<'a> Slot<'a> {
     pub fn app(self) -> Option<&'a App> {
@@ -152,7 +170,7 @@ pub struct Menu {
     #[cfg(windows)]
     windows: Vec<Task>,
     site: Option<Site>,
-    timer: Option<timer::Asked>,
+    timer: Option<Later>,
     catalog: bool,
     descending: bool,
     query: String,
@@ -262,7 +280,7 @@ impl Menu {
             self.path = super::paths::Query::parse(&query).transpose();
         }
         self.site = Site::parse(&query);
-        self.timer = timer::parse(&query);
+        self.timer = Later::parse(&query);
         self.query = query;
         self.selection = Default::default();
         self.search_page = 0;
@@ -327,13 +345,15 @@ impl Menu {
         }
     }
 
-    /// The answer is the time in another city, which goes on.
+    /// The answer is the time in another city, or so long from now.
     pub fn runs(&self) -> bool {
-        matches!(&self.calculation, Some(Ok(a)) if matches!(a.about, About::Time(_)))
+        matches!(&self.timer, Some(Later::Reminder(_)))
+            || matches!(&self.calculation, Some(Ok(a)) if matches!(a.about, About::Time(_)))
     }
 
     pub fn next_minute(&mut self) {
         if self.runs() {
+            self.timer = Later::parse(&self.query);
             self.search();
         }
     }

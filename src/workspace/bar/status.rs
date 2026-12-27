@@ -324,6 +324,7 @@ impl Bar {
         let mut extra = paint::Item::new(slot.role);
         extra.insert = slot.role == Role::Tray && self.lands_last();
         let rang = timer.is_some_and(timers::Timer::over);
+        let due = timer.is_some_and(|t| t.due.is_some());
         extra.alert = slot.role == Role::Network && self.status.network().1
             || slot.role == Role::Timer && rang;
         let name = match slot.role {
@@ -339,6 +340,7 @@ impl Bar {
                 let one = timer.map_or("", |t| t.name.as_str());
                 let gap = if one.is_empty() { "" } else { " · " };
                 match rang {
+                    _ if due => format!("{}{gap}{one} · {label}", tr("Reminder", "Нагадування")),
                     true => format!("{name}{gap}{one} · {}", tr("Time is up", "Час вийшов")),
                     false => format!("{name}{gap}{one} · {} {label}", tr("left", "залишилося")),
                 }

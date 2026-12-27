@@ -242,6 +242,13 @@ pub fn second() -> u32 {
     (hour * 60 + minute) * 60 + second
 }
 
+/// The day and its minute now.
+pub fn now() -> Option<(Date, u16)> {
+    let now = unsafe { GetLocalTime() };
+    let day = Date::new(now.wYear, now.wMonth, now.wDay)?;
+    Some((day, now.wHour * 60 + now.wMinute))
+}
+
 /// The time as Windows writes it.
 fn time_text(time: &SYSTEMTIME) -> String {
     let null = PCWSTR::null();

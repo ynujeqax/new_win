@@ -6,7 +6,13 @@ use super::{
     *,
 };
 use crate::theme::size;
-use new_win::{native::clock, start::timer};
+use new_win::{
+    native::clock,
+    start::{
+        reminders::{Moment, Reminder},
+        timer,
+    },
+};
 use std::time::SystemTime;
 
 /// Comes with every second of a timer.
@@ -39,6 +45,8 @@ pub(super) struct Timer {
     state: State,
     /// Its end was answered or at least seen.
     seen: bool,
+    /// It is no countdown but a reminder whose time has come.
+    pub due: Option<Reminder>,
 }
 
 /// What a line of a timer shows: how much is left, of ten thousand.
@@ -49,7 +57,24 @@ pub enum Left {
     Over,
 }
 
+/// A number that no other one has.
+fn free(all: &[Timer]) -> u16 {
+    let free = |n: &u16| all.iter().all(|t| t.number != *n);
+    (0..).find(free).unwrap_or(0)
+}
+
 impl Timer {
+    pub fn due(others: &[Timer], one: &Reminder) -> Self {
+        Self {
+            number: free(others),
+            name: one.text.clone(),
+            whole: Duration::ZERO,
+            state: State::Over,
+            seen: false,
+            due: Some(one.clone()),
+        }
+    }
+
     fn left(&self) -> Duration {
         match self.state {
             State::Runs(end) => end.saturating_duration_since(Instant::now()),
@@ -64,7 +89,10 @@ impl Timer {
 
     /// The last second is over only at its end.
     pub fn text(&self) -> String {
-        timer::left(self.left().as_millis().div_ceil(1000) as u64)
+        match &self.due {
+            Some(one) => one.at.clock(),
+            None => timer::left(self.left().as_millis().div_ceil(1000) as u64),
+        }
     }
 
     fn line(&self) -> Left {
@@ -83,9 +111,10 @@ impl Timer {
 
     /// What tells it from the others: its name, or how long it is.
     fn title(&self, uk: bool) -> String {
-        match self.name.is_empty() {
-            true => timer::written(self.whole.as_secs() as u32, uk),
-            false => self.name.clone(),
+        match (self.name.is_empty(), &self.due) {
+            (false, _) => self.name.clone(),
+            (true, Some(one)) => one.at.clock(),
+            (true, None) => timer::written(self.whole.as_secs() as u32, uk),
         }
     }
 
@@ -113,10 +142,19 @@ impl Timer {
         }
     }
 
-    fn items(&self, win: &Window, y: i32, v: &mut Vec<Item>) {
+    /// Its height is the answer.
+    fn items(&self, win: &Window, y: i32, v: &mut Vec<Item>) -> i32 {
         let title = self.title(win.uk());
         let named = |text: &str| format!("{text} · {title}");
-        v.push(Item::label([12, y, WIDTH - 24, HIGH], Style::Plate, ""));
+        let lines = match &self.due {
+            Some(_) => lines(&self.name, WIDTH - 52),
+            None => Vec::new(),
+        };
+        let high = match lines.len() {
+            2 => HIGH + 18,
+            _ => HIGH,
+        };
+        v.push(Item::label([12, y, WIDTH - 24, high], Style::Plate, ""));
         // From the end of the row to its beginning.
         let mut x = WIDTH - 12 - 6;
         let mut sign = |mark, id, name| {
@@ -130,6 +168,7 @@ impl Timer {
             named(win.tr("Remove", "Прибрати")),
         );
         let (longer, again) = match self.state {
+            State::Over if self.due.is_some() => (win.tr("+1 h", "+1 год"), true),
             State::Over => (win.tr("+5 min", "+5 хв"), true),
             _ => (win.tr("+1 min", "+1 хв"), false),
         };
@@ -152,9 +191,29 @@ impl Timer {
         };
         push(self.id(LONGER), longer);
         if again {
-            push(self.id(HOLD), win.tr("Again", "Ще раз"));
+            push(
+                self.id(HOLD),
+                match self.due {
+                    Some(_) => win.tr("+10 min", "+10 хв"),
+                    None => win.tr("Again", "Ще раз"),
+                },
+            );
         }
         let place = [26, y + 10, x - 26, 28];
+        if let Some(one) = &self.due {
+            let now = Moment::now().unwrap_or(one.at);
+            let when = match one.at.day == now.day {
+                true => one.at.clock(),
+                false => one.at.written(now, win.uk()),
+            };
+            v.push(Item::label(place, Style::Heading, when));
+            let mut below = [26, y + 43, WIDTH - 52, 18];
+            for line in lines {
+                v.push(Item::label(below, Style::Text, line));
+                below[1] += 18;
+            }
+            return high;
+        }
         v.push(match self.state {
             State::Over => Item::label(place, Style::Heading, win.tr("Time is up", "Час вийшов")),
             state => {
@@ -166,6 +225,29 @@ impl Timer {
         v.push(Item::label(below, Style::Hint(false), self.about(win)));
         let line = [26, y + 63, WIDTH - 52, 3];
         v.push(Item::label(line, Style::Left(self.line()), ""));
+        high
+    }
+}
+
+/// The words of a reminder in one or two lines. The second one is cut at its end.
+fn lines(text: &str, width: i32) -> Vec<String> {
+    let fits = |text: &str| {
+        crate::workspace::controls::themed(|t, dpi, _| {
+            crate::ink::measure(t.strong, text)
+                .is_none_or(|(wide, _)| wide * 96 <= width * dpi as i32)
+        })
+    };
+    let text = match text.is_empty() {
+        true => return Vec::new(),
+        false => text.trim_end(),
+    };
+    if fits(text) {
+        return vec![text.into()];
+    }
+    let ends = text.match_indices(' ').map(|(at, _)| at);
+    match ends.take_while(|&at| fits(&text[..at])).last() {
+        Some(at) => vec![text[..at].into(), text[at + 1..].into()],
+        None => vec![text.into()],
     }
 }
 
@@ -198,8 +280,7 @@ impl View {
         let place = self.order.iter().position(|id| *id == focus);
         self.order.clear();
         for one in timers.iter().filter(|t| !self.card || t.over()) {
-            one.items(win, y, &mut v);
-            y += HIGH + 8;
+            y += one.items(win, y, &mut v) + 8;
             self.order.extend((0..KINDS).map(|kind| one.id(kind)));
         }
         if self.card {
@@ -266,9 +347,10 @@ impl Bar {
         if !(1..=timer::LONGEST).contains(&seconds) {
             return;
         }
-        if self.timers.len() >= MOST {
+        if self.timers.iter().filter(|t| t.due.is_none()).count() >= MOST {
             // One that is over makes room.
-            let Some(old) = self.timers.iter().position(Timer::over) else {
+            let over = |t: &Timer| t.over() && t.due.is_none();
+            let Some(old) = self.timers.iter().position(over) else {
                 return win.error(win.tr(
                     "Six timers count down already\nRemove one of them first.",
                     "Уже йде шість таймерів\nСпочатку приберіть один із них.",
@@ -276,14 +358,14 @@ impl Bar {
             };
             self.timers.remove(old);
         }
-        let free = |n: &u16| self.timers.iter().all(|t| t.number != *n);
         let whole = Duration::from_secs(seconds.into());
         self.timers.push(Timer {
-            number: (0..).find(free).unwrap_or(0),
+            number: free(&self.timers),
             name,
             whole,
             state: State::Runs(Instant::now() + whole),
             seen: false,
+            due: None,
         });
         self.renew_timers(win);
     }
@@ -309,6 +391,10 @@ impl Bar {
             Some(ms) => win.timer(COUNT, ms),
             None => win.stop_timer(COUNT),
         }
+        self.timers_changed(win, rings);
+    }
+
+    pub(super) fn timers_changed(&mut self, win: &Window, rings: bool) {
         if rings {
             // A bar that hides itself shows what rings.
             self.visibility.request(Instant::now());
@@ -395,6 +481,13 @@ impl Bar {
         };
         let now = Instant::now();
         let one = &mut self.timers[at];
+        if let Some(due) = one.due.clone() {
+            return match kind {
+                HOLD => self.put_off(win, due, 10),
+                LONGER => self.put_off(win, due, 60),
+                _ => self.forget_reminder(win, due),
+            };
+        }
         match (kind, one.state) {
             (REMOVE, _) => {
                 self.timers.remove(at);

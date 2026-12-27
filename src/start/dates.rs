@@ -63,6 +63,12 @@ fn asked(text: &str, uk: bool, today: Date) -> Option<Answer> {
         };
         return Some(found(display, clock::long_date(day, uk)));
     }
+    let day = shifted(text, today)?;
+    Some(found(clock::words(day, uk), clock::day_name(day, uk)))
+}
+
+/// «in 45 days», «тиждень тому».
+pub(super) fn shifted(text: &str, today: Date) -> Option<Date> {
     let (sign, length) = if let Some(length) = text.strip_prefix("in ") {
         (1, length)
     } else if let Some(length) = text.strip_prefix("через ") {
@@ -79,7 +85,7 @@ fn asked(text: &str, uk: bool, today: Date) -> Option<Answer> {
         None => (1, length),
     };
     let count = sign * i16::try_from(count).ok()?;
-    let day = match unit {
+    match unit {
         "day" | "days" | "день" | "дні" | "днів" => today.by(count),
         "week" | "weeks" | "тиждень" | "тижні" | "тижнів" => {
             today.by(count.checked_mul(7)?)
@@ -91,8 +97,7 @@ fn asked(text: &str, uk: bool, today: Date) -> Option<Answer> {
             today.month_by(count.checked_mul(12)?)
         }
         _ => None,
-    }?;
-    Some(found(clock::words(day, uk), clock::day_name(day, uk)))
+    }
 }
 
 fn found(display: String, detail: String) -> Answer {
@@ -106,7 +111,7 @@ fn found(display: String, detail: String) -> Answer {
 }
 
 /// A day without a year is the next one.
-fn date(text: &str, today: Date) -> Option<Date> {
+pub(super) fn date(text: &str, today: Date) -> Option<Date> {
     let (day, month, year) = match text {
         "new year" | "the new year" | "нового року" => (1, 1, None),
         "christmas" | "різдва" => (25, 12, None),

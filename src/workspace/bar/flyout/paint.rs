@@ -967,8 +967,26 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     current,
                     selected: chosen,
                     adjacent,
+                    noted,
                 } => {
-                    chosen_disc(dc, disc(r, node, t, dpi), (current, chosen), t, dpi, &state);
+                    let round = disc(r, node, t, dpi);
+                    chosen_disc(dc, round, (current, chosen), t, dpi, &state);
+                    if noted {
+                        // Between the number and the edge of the disc.
+                        let (side, middle) = (p(4), (round.left + round.right) / 2);
+                        let dot = RECT {
+                            left: middle - side / 2,
+                            top: round.bottom - p(8),
+                            right: middle - side / 2 + side,
+                            bottom: round.bottom - p(8) + side,
+                        };
+                        let color = match current {
+                            true if t.contrast => t.selected_text,
+                            true => rgb(0x1c1c1c),
+                            false => accent,
+                        };
+                        block(dc, dot, side, color);
+                    }
                     match (current, adjacent) {
                         (true, _) if t.contrast => (t.value, t.selected_text, DT_CENTER),
                         (true, _) => (t.value, rgb(0x1c1c1c), DT_CENTER),
@@ -1367,6 +1385,7 @@ mod tests {
                             current: true,
                             selected: true,
                             adjacent: false,
+                            noted: false,
                         },
                         "20",
                     )

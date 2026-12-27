@@ -34,8 +34,8 @@ use new_win::{
         App,
         commands::Command,
         history::{History, Journal},
-        menu::{Escape, Menu, Slot, View, pixels},
-        often,
+        menu::{Escape, Later, Menu, Slot, View, pixels},
+        often, reminders,
         scope::Scope,
         search::Index,
         settings::{Language, Settings, Snapshot, Store},
@@ -172,7 +172,7 @@ enum PressedTarget {
     Command(Command),
     Window(tasks::Target),
     Site(String),
-    Timer(new_win::start::timer::Asked),
+    Timer(new_win::start::menu::Later),
 }
 
 struct Ui {
@@ -504,7 +504,8 @@ impl Ui {
         }
     }
 
-    /// To the window or the site of this result, or starts its timer.
+    /// To the window or the site of this result, or starts its timer, or keeps
+    /// what somebody wants to be reminded of.
     fn go(&mut self, id: u16) {
         // No test opens the browser, takes the keyboard from somebody or rings.
         match self.slot_for(id) {
@@ -516,11 +517,30 @@ impl Ui {
                 let site = site.clone();
                 self.perform(move || cfg!(test) || shell::open_uri(site.url()).is_ok());
             }
-            Some(Slot::Timer(asked)) => {
+            Some(Slot::Timer(Later::Timer(asked))) => {
                 let asked = asked.clone();
                 self.perform(move || {
                     let seconds = asked.length.seconds(new_win::native::clock::second());
                     cfg!(test) || tasks::start_timer(seconds, &asked.name)
+                });
+            }
+            Some(Slot::Timer(Later::Reminder(one))) => {
+                let one = one.clone();
+                let store = self.store.as_ref().map(|store| store.0.clone());
+                self.perform(move || {
+                    // Without a bar nobody would show it.
+                    if !cfg!(test) && tasks::own_window(Surface::Bar).is_none() {
+                        return false;
+                    }
+                    let kept = store.is_some_and(|folder| {
+                        let file = reminders::Store::new(folder);
+                        let all = file.change(|all| all.add(one.clone()));
+                        all.is_ok_and(|all| all.iter().any(|other| *other == one))
+                    });
+                    if kept && !cfg!(test) {
+                        tasks::notify_reminders();
+                    }
+                    kept
                 });
             }
             _ => {}
