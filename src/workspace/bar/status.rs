@@ -336,6 +336,7 @@ impl Bar {
             }
             Role::Language => format!("{name} · {label}"),
             Role::Timer => {
+                extra.detail = if due { "\u{ea8f}" } else { "\u{e916}" }.into();
                 // Which one it is, when it has a name.
                 let one = timer.map_or("", |t| t.name.as_str());
                 let gap = if one.is_empty() { "" } else { " · " };

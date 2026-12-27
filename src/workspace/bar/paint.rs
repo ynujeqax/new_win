@@ -827,7 +827,7 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
             }
             Role::Timer => {
                 let color = tone(if item.alert { 0xffca89ff } else { 0xdfdfdfff });
-                mark(px(16), "\u{e916}", px(LOAD + 8), color);
+                mark(px(16), &item.detail, px(LOAD + 8), color);
                 let left = px(LOAD + 16);
                 let r = RECT {
                     left,
