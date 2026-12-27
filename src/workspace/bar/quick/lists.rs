@@ -9,7 +9,7 @@ use new_win::native::quick::{
 
 pub(in crate::workspace::bar) const BACK: u16 = 340;
 const SWITCH: u16 = 341;
-const PROPERTIES: u16 = 342;
+const CURRENT: u16 = 342;
 const LEAVE: u16 = 343;
 const SEARCH: u16 = 344;
 const FOOT: u16 = 345;
@@ -21,14 +21,18 @@ const COPY: u16 = 349;
 const ROW: u16 = 1000;
 /// More networks than this scroll under the pointer.
 const VISIBLE: usize = 8;
-/// The height of a fact about the network in use.
+/// The height of a fact about a network, as in the details of Files.
 const FACT: i32 = 29;
+/// Where the page of the network in use ends with all of its facts.
+const ABOUT: i32 = 53 + 5 * FACT + 56;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Page {
     #[default]
     Tiles,
     Wifi,
+    /// One of the networks, or the one in use.
+    Network,
     Bluetooth,
 }
 
@@ -47,12 +51,16 @@ pub(super) struct Pages {
     seen: Vec<String>,
     /// The first visible network.
     top: usize,
-    /// The network with its details open.
-    chosen: Option<String>,
-    /// The network in use whose facts are open, and what Windows answered.
+    /// The network that has the page. None for the one in use.
+    about: Option<String>,
+    /// The network in use, and what Windows answered about it.
     details: Option<(String, Option<Details>)>,
     copied: bool,
     work: Option<Work>,
+    /// The work is over, and the next look at the networks shows it.
+    done: bool,
+    /// The lowest place that the last row of the page has had.
+    foot: i32,
     searching: bool,
     /// When the page asked for its first list.
     pub asked: Option<Instant>,
@@ -64,10 +72,18 @@ impl Pages {
         let missing = match self.now {
             Page::Tiles => false,
             Page::Wifi => known.nearby.is_none(),
+            Page::Network => {
+                self.about.is_none() && self.details.as_ref().is_some_and(|d| d.1.is_none())
+            }
             Page::Bluetooth => known.paired.is_none(),
         };
         let recent = |asked: Instant| asked.elapsed() < Duration::from_millis(200);
         missing && self.asked.is_some_and(recent)
+    }
+    /// Whether this look is the first one after a finished work.
+    pub(super) fn settled(&mut self) -> bool {
+        let done = std::mem::take(&mut self.done);
+        self.work.take_if(|_| done).is_some()
     }
     fn row(&mut self, key: &str) -> u16 {
         let n = self.seen.iter().position(|k| k == key);
@@ -122,6 +138,10 @@ impl Known {
         }
     }
 
+    fn other(&self, key: &str) -> Option<&Found> {
+        self.others().into_iter().find(|n| n.key() == key)
+    }
+
     /// Why there is nothing to list, if the radio is the reason.
     fn silent(&self, win: &Window, of: Toggle, busy: Option<(Toggle, bool)>) -> Option<String> {
         if let Some((_, on)) = busy.filter(|(now, _)| *now == of) {
@@ -160,6 +180,13 @@ impl Known {
     }
 }
 
+fn security(win: &Window, secured: bool) -> &'static str {
+    match secured {
+        true => win.tr("Secured", "Захищена"),
+        false => win.tr("Open", "Відкрита"),
+    }
+}
+
 /// The name of every fact and its value, if it is known.
 fn facts(win: &Window, details: &Details) -> [(&'static str, Option<String>); 3] {
     let speed = details.speed.map(|n| {
@@ -194,6 +221,18 @@ fn device(win: &Window, kind: Kind) -> (&'static str, &'static str) {
 
 impl View {
     fn head(&self, win: &Window, known: &Known, width: i32) -> Vec<Item> {
+        let back = Item::label([8, 12, 32, 32], Style::Glyph(17), "\u{e76b}")
+            .button(BACK, win.tr("Back", "Назад"));
+        if self.pages.now == Page::Network {
+            let other = self.pages.about.as_ref().and_then(|key| known.other(key));
+            let name = match other {
+                Some(network) => Some(&network.name),
+                None => known.current().map(|n| &n.name),
+            };
+            let name = name.cloned().unwrap_or_default();
+            let title = Item::label([47, 17, width - 67, 22], Style::Heading, name);
+            return vec![back, title];
+        }
         let (of, title) = match self.pages.now {
             Page::Bluetooth => (Toggle::Bluetooth, "Bluetooth"),
             _ => (Toggle::Wifi, "Wi-Fi"),
@@ -204,8 +243,7 @@ impl View {
             false => win.tr("Off", "Вимкнено"),
         };
         vec![
-            Item::label([8, 12, 32, 32], Style::Glyph(17), "\u{e76b}")
-                .button(BACK, win.tr("Back", "Назад")),
+            back,
             Item::label([47, 17, width - 120, 22], Style::Heading, title),
             Item::label([width - 65, 12, 54, 32], Style::Switch(on), "")
                 .button(SWITCH, format!("{title} · {state}")),
@@ -220,12 +258,30 @@ impl View {
         focus: u16,
         keyboard: bool,
     ) -> Result<()> {
+        // The next connection has another speed and address, even with this name.
+        let now = known.current();
+        let ended = |d: &mut (String, _)| now.is_none_or(|n| n.name != d.0);
+        self.pages.details.take_if(ended);
+        let there = match &self.pages.about {
+            Some(key) => known.other(key).is_some(),
+            None => now.is_some(),
+        };
+        if self.pages.now == Page::Network && !there {
+            // It is out of reach, or it is the one in use by now.
+            self.pages.now = Page::Wifi;
+            self.panel.turns = true;
+        }
         let mut v = self.head(win, known, width);
         let mut height = match self.pages.now {
             Page::Bluetooth => self.bluetooth(win, known, width, &mut v),
+            Page::Network => self.network(win, known, width, &mut v),
             _ => self.wifi(win, known, width, &mut v),
         };
-        if let Some(notice) = &self.notice {
+        if let Some(notice) = self
+            .notice
+            .as_ref()
+            .filter(|_| self.pages.now != Page::Network)
+        {
             let rect = [20, height - 12, width - 40, 20];
             v.push(Item::label(rect, Style::Notice, notice));
             height += 20;
@@ -235,7 +291,7 @@ impl View {
         let focus = match row {
             _ if self.order.contains(&focus) => focus,
             // The row has gone or scrolled away.
-            Some(&row) if focus >= ROW || focus == JOIN => row,
+            Some(&row) if focus >= ROW => row,
             _ => BACK,
         };
         self.panel.update(win, (width, height), v, focus, keyboard)
@@ -245,17 +301,7 @@ impl View {
         let wide = width - 24;
         let mut y = 57;
         let now = known.current();
-        // The next connection has another speed and address, even with this name.
-        let ended = |d: &mut (String, _)| now.is_none_or(|n| n.name != d.0);
-        self.pages.details.take_if(ended);
         if let Some(now) = now {
-            let open = self.pages.details.as_ref();
-            let more = if open.is_some() { 3 * FACT } else { 0 };
-            v.push(Item::label([12, y, wide, 101 + more], Style::Card, ""));
-            let mark = signal(now.bars.unwrap_or(4));
-            v.push(Item::label([26, y + 16, 20, 20], Style::Sign, mark));
-            let name = [58, y + 9, width - 84, 20];
-            v.push(Item::label(name, Style::Name, &now.name));
             let state = match (&self.pages.work, now.internet, now.open) {
                 (Some(Work::Leave), ..) => win.tr("Disconnecting…", "Від’єднання…"),
                 (_, false, _) => win.tr(
@@ -265,64 +311,17 @@ impl View {
                 (_, true, true) => win.tr("Connected, open", "Під’єднано, без пароля"),
                 (_, true, false) => win.tr("Connected, secured", "Під’єднано, захищено"),
             };
-            v.push(Item::label(
-                [58, y + 29, width - 84, 18],
-                Style::Muted,
-                state,
-            ));
-            // Above the buttons: the panel grows upwards, so they stay under
-            // the pointer.
-            if let Some((_, answer)) = open {
-                let none = Details::default();
-                let rows = facts(win, answer.as_ref().unwrap_or(&none));
-                for (n, (name, value)) in (0..).zip(rows) {
-                    let y = y + 52 + FACT * n;
-                    let value = value.unwrap_or_else(|| {
-                        let text = match answer {
-                            Some(_) => win.tr("Unavailable", "Недоступно"),
-                            None => win.tr("Checking…", "Перевірка…"),
-                        };
-                        text.into()
-                    });
-                    v.push(Item::label([58, y, 80, FACT], Style::Fact, name));
-                    let rect = [140, y, width - 198, FACT];
-                    v.push(Item::label(rect, Style::Label, value));
-                }
-                if answer.as_ref().is_some_and(|d| d.address.is_some()) {
-                    let (mark, name) = match self.pages.copied {
-                        true => ("\u{e73e}", win.tr("Copied", "Скопійовано")),
-                        false => (
-                            "\u{e8c8}",
-                            win.tr("Copy the IPv4 address", "Копіювати адресу IPv4"),
-                        ),
-                    };
-                    let rect = [width - 56, y + 52 + 2 * FACT, 30, FACT];
-                    v.push(Item::label(rect, Style::Tool(14), mark).button(COPY, name));
-                }
-            }
-            let text = win.tr("Properties", "Властивості");
-            let (mark, name) = match open {
-                None => ("\u{e70d}", text),
-                Some(_) => (
-                    "\u{e70e}",
-                    win.tr("Hide the properties", "Сховати властивості"),
-                ),
+            let mark = signal(now.bars.unwrap_or(4));
+            let style = Style::Row {
+                current: true,
+                mark,
             };
-            y += more;
-            v.push(
-                Item::label(
-                    [width - 139 - FRAMES - 118, y + 57, 118, 32],
-                    Style::Plain(mark),
-                    text,
-                )
-                .button(PROPERTIES, name),
-            );
-            let text = win.tr("Disconnect", "Від’єднатися");
-            v.push(
-                Item::label([width - 139, y + 57, 113, 32], Style::Push, text)
-                    .button(LEAVE, format!("{text} · {}", now.name)),
-            );
-            y += 121;
+            let mut row = Item::label([12, y, wide, 48], style, &now.name)
+                .button(CURRENT, format!("{} · {state}", now.name));
+            row.detail = state.into();
+            row.value = "\u{e76c}".into();
+            v.push(row);
+            y += 68;
         }
         let others = known.others();
         let silent = known.silent(win, Toggle::Wifi, self.busy);
@@ -343,7 +342,6 @@ impl View {
             );
         }
         y += 24;
-        let line = |y, text: &str| Item::label([20, y + 8, width - 40, 20], Style::Notice, text);
         let empty = match (&silent, &known.nearby) {
             (Some(text), _) => Some(text.clone()),
             (None, None) => Some(
@@ -357,6 +355,13 @@ impl View {
                 win.tr("Windows did not answer", "Windows не відповіла")
                     .into(),
             ),
+            (None, Some(List::Denied)) => Some(
+                win.tr(
+                    "The list needs access to the location",
+                    "Для списку потрібен доступ до розташування",
+                )
+                .into(),
+            ),
             (None, Some(List::Found(_))) if others.is_empty() => Some(
                 match self.pages.searching {
                     true => win.tr("Searching…", "Пошук…"),
@@ -367,46 +372,46 @@ impl View {
             _ => None,
         };
         if let Some(text) = empty {
-            v.push(line(y, &text));
+            let rect = [20, y + 8, width - 40, 20];
+            v.push(Item::label(rect, Style::Notice, text));
             y += 38;
-        } else if known.nearby == Some(List::Denied) {
-            // Windows keeps its own list, and it works without this permission.
-            v.push(line(
-                y,
-                win.tr(
-                    "Windows gives this list only to programs",
-                    "Windows дає цей список лише програмам,",
-                ),
-            ));
-            v.push(line(
-                y + 20,
-                win.tr(
-                    "that may know the location of the computer.",
-                    "яким дозволено знати розташування.",
-                ),
-            ));
-            y += 58;
-            for (id, mark, text) in [
-                (
-                    WINDOWS_LIST,
-                    "\u{e701}",
-                    win.tr("Open the list of Windows", "Відкрити список Windows"),
-                ),
-                (
-                    LOCATION,
-                    "\u{e713}",
-                    win.tr("Location permission", "Дозвіл на розташування"),
-                ),
-            ] {
-                v.push(Item::label([12, y, wide, 36], Style::Entry(mark), text).button(id, text));
-                y += 38;
+            if silent.is_none() && known.nearby == Some(List::Denied) {
+                // Windows keeps its own list, and it works without this
+                // permission.
+                for (id, mark, text) in [
+                    (
+                        LOCATION,
+                        "\u{e713}",
+                        win.tr("Allow access to the location", "Дозволити доступ"),
+                    ),
+                    (
+                        WINDOWS_LIST,
+                        "\u{e701}",
+                        win.tr("Open the list of Windows", "Відкрити список Windows"),
+                    ),
+                ] {
+                    let row = Item::label([12, y, wide, 36], Style::Entry(mark), text);
+                    v.push(row.button(id, text));
+                    y += 38;
+                }
             }
         } else {
             self.pages.top = self.pages.top.min(others.len().saturating_sub(VISIBLE));
             let top = self.pages.top;
             let from = y;
             for network in others.iter().skip(top).take(VISIBLE) {
-                y += self.network(win, network, [12, y, wide], v);
+                let key = network.key();
+                let id = self.pages.row(&key);
+                let kind = security(win, network.secured);
+                let style = Style::Entry(signal(network.bars));
+                let name = format!("{} · {kind} · {}/4", network.name, network.bars);
+                let mut row = Item::label([12, y, wide, 36], style, &network.name).button(id, name);
+                row.detail = match self.pages.work == Some(Work::Join(key)) {
+                    true => win.tr("Connecting…", "З’єднання…").into(),
+                    false => kind.into(),
+                };
+                v.push(row);
+                y += 38;
             }
             if others.len() > VISIBLE {
                 let (all, shown) = (others.len() as i32, VISIBLE as i32);
@@ -420,72 +425,123 @@ impl View {
                 v.push(Item::label(bar, Style::Thumb, ""));
             }
         }
-        v.push(Item::label([18, y + 8, width - 36, 1], Style::Rule, ""));
-        let text = win.tr("Network settings", "Параметри мережі");
-        v.push(
-            Item::label([12, y + 20, wide, 32], Style::Entry("\u{e713}"), text).button(FOOT, text),
-        );
-        y + 68
+        // The page of the network in use needs as much.
+        let least = if now.is_some() { ABOUT } else { 0 };
+        self.foot(win, width, y.max(least), v)
     }
 
-    /// Returns the height that the row took.
-    fn network(
-        &mut self,
-        win: &Window,
-        network: &Found,
-        [x, y, wide]: [i32; 3],
-        v: &mut Vec<Item>,
-    ) -> i32 {
-        let key = network.key();
-        let id = self.pages.row(&key);
-        let kind = match network.secured {
-            true => win.tr("Secured", "Захищена"),
-            false => win.tr("Open", "Відкрита"),
-        };
-        let joining = self.pages.work == Some(Work::Join(key.clone()));
-        let open = self.pages.chosen.as_ref() == Some(&key);
-        if open {
-            v.push(Item::label([x, y, wide, 100], Style::Card, ""));
-        }
-        let style = Style::Fold(signal(network.bars), open);
-        let name = format!("{} · {kind} · {}/4", network.name, network.bars);
-        let mut row = Item::label([x, y, wide, 36], style, &network.name).button(id, name);
-        row.detail = match joining {
-            true => win.tr("Connecting…", "З’єднання…").into(),
-            false => kind.into(),
-        };
-        v.push(row);
-        if !open {
-            return 38;
-        }
-        let about = match (network.blocked, network.saved(), network.secured) {
-            (true, ..) => win.tr(
-                "Windows does not allow this network",
-                "Windows не дозволяє цю мережу",
-            ),
-            (_, true, _) => win.tr("Saved on this computer", "Збережена на цьому комп’ютері"),
-            (_, _, true) => win.tr(
-                "Windows will ask for the password",
-                "Пароль запитає Windows",
-            ),
-            _ => win.tr(
-                "No password. People nearby can see the traffic.",
-                "Без пароля. Трафік видно тим, хто поруч.",
-            ),
-        };
-        let rect = [x + 36, y + 37, wide - 48, 18];
-        v.push(Item::label(rect, Style::Muted, about));
-        if !network.blocked {
-            let text = match network.saved() || !network.secured {
-                true => win.tr("Connect", "З’єднатися"),
-                false => win.tr("Connect…", "З’єднатися…"),
+    /// One network: the facts, as in the details of Files, and what can be done.
+    fn network(&mut self, win: &Window, known: &Known, width: i32, v: &mut Vec<Item>) -> i32 {
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        let status = win.tr("Status", "Стан");
+        let safety = win.tr("Security", "Захист");
+        let mut note = None;
+        let mut buttons = Vec::new();
+        if let Some(network) = self.pages.about.as_ref().and_then(|key| known.other(key)) {
+            let joining = self.pages.work == Some(Work::Join(network.key()));
+            let state = match joining {
+                true => win.tr("Connecting…", "З’єднання…"),
+                false => win.tr("Not connected", "Не під’єднано"),
             };
-            v.push(
-                Item::label([x + wide - 127, y + 60, 113, 32], Style::Push, text)
-                    .button(JOIN, format!("{text} · {}", network.name)),
-            );
+            rows.push((status, state.into()));
+            rows.push((safety, security(win, network.secured).into()));
+            note = Some(match (network.blocked, network.saved(), network.secured) {
+                (true, ..) => win.tr(
+                    "Windows does not allow this network",
+                    "Windows не дозволяє цю мережу",
+                ),
+                (_, true, _) => win.tr("Saved on this computer", "Збережена на цьому комп’ютері"),
+                (_, _, true) => win.tr(
+                    "Windows will ask for the password",
+                    "Пароль запитає Windows",
+                ),
+                _ => win.tr(
+                    "No password. People nearby can see the traffic.",
+                    "Без пароля. Трафік видно тим, хто поруч.",
+                ),
+            });
+            if !network.blocked {
+                let text = match network.saved() || !network.secured {
+                    true => win.tr("Connect", "З’єднатися"),
+                    false => win.tr("Connect…", "З’єднатися…"),
+                };
+                buttons.push((JOIN, text, format!("{text} · {}", network.name)));
+            }
+        } else if let Some(now) = known.current() {
+            let state = match (&self.pages.work, now.internet) {
+                (Some(Work::Leave), _) => win.tr("Disconnecting…", "Від’єднання…"),
+                (_, false) => win.tr("No internet", "Без інтернету"),
+                (_, true) => win.tr("Connected", "Під’єднано"),
+            };
+            rows.push((status, state.into()));
+            rows.push((safety, security(win, !now.open).into()));
+            let text = win.tr("Disconnect", "Від’єднатися");
+            buttons.push((LEAVE, text, format!("{text} · {}", now.name)));
+            let answer = self.pages.details.as_ref().and_then(|d| d.1.as_ref());
+            match answer {
+                // What Windows does not tell has no row.
+                Some(details) => {
+                    let known = facts(win, details).into_iter();
+                    rows.extend(known.filter_map(|(name, value)| Some((name, value?))));
+                }
+                None => {
+                    let later = win.tr("Checking…", "Перевірка…");
+                    let all = facts(win, &Details::default()).into_iter();
+                    rows.extend(all.map(|(name, _)| (name, later.into())));
+                }
+            }
+            if answer.is_some_and(|d| d.address.is_some()) {
+                let text = match self.pages.copied {
+                    true => win.tr("Copied", "Скопійовано"),
+                    false => win.tr("Copy address", "Копіювати адресу"),
+                };
+                buttons.push((COPY, text, text.into()));
+            }
         }
-        102
+        let mut y = 53;
+        for (name, value) in rows {
+            v.push(Item::label([20, y, 110, FACT], Style::Fact, name));
+            v.push(Item::label(
+                [130, y, width - 150, FACT],
+                Style::Value,
+                value,
+            ));
+            y += FACT;
+        }
+        if let Some(note) = note {
+            v.push(Item::label([20, y + 8, width - 40, 18], Style::Muted, note));
+            y += 26;
+        }
+        y += 12;
+        let mut x = 20;
+        for (id, text, name) in buttons {
+            let wide = if id == COPY { 140 } else { 113 };
+            v.push(Item::label([x, y, wide, 32], Style::Push, text).button(id, name));
+            x += wide + FRAMES;
+        }
+        y += 44;
+        // In the free place, so the page keeps its size.
+        if let Some(notice) = &self.notice {
+            let rect = [20, y, width - 40, 20];
+            v.push(Item::label(rect, Style::Notice, notice));
+            y += 28;
+        }
+        self.foot(win, width, y, v)
+    }
+
+    /// The way to the settings of Windows. It stays where it is while the page
+    /// is open, so nothing jumps when a list gets shorter or another page comes.
+    fn foot(&mut self, win: &Window, width: i32, y: i32, v: &mut Vec<Item>) -> i32 {
+        let y = y.max(self.pages.foot);
+        self.pages.foot = y;
+        let (mark, text) = match self.pages.now {
+            Page::Bluetooth => ("\u{e710}", win.tr("Add a device", "Додати пристрій")),
+            _ => ("\u{e713}", win.tr("Network settings", "Параметри мережі")),
+        };
+        v.push(Item::label([18, y + 8, width - 36, 1], Style::Rule, ""));
+        let row = Item::label([12, y + 20, width - 24, 32], Style::Entry(mark), text);
+        v.push(row.button(FOOT, text));
+        y + 68
     }
 
     fn bluetooth(&mut self, win: &Window, known: &Known, width: i32, v: &mut Vec<Item>) -> i32 {
@@ -548,12 +604,7 @@ impl View {
             v.push(row);
             y += 38;
         }
-        v.push(Item::label([18, y + 8, width - 36, 1], Style::Rule, ""));
-        let text = win.tr("Add a device", "Додати пристрій");
-        v.push(
-            Item::label([12, y + 20, wide, 32], Style::Entry("\u{e710}"), text).button(FOOT, text),
-        );
-        y + 68
+        self.foot(win, width, y, v)
     }
 }
 
@@ -563,16 +614,17 @@ impl Bar {
             return Ok(());
         };
         let from = view.pages.now;
-        let work = view.pages.work.take();
+        let (work, done) = (view.pages.work.take(), view.pages.done);
         view.pages = Pages {
             now: page,
             work,
+            done,
             ..Default::default()
         };
         view.notice = None;
         view.panel.turns = true;
         view.pages.asked = match page {
-            Page::Tiles => None,
+            Page::Tiles | Page::Network => None,
             Page::Wifi => known.nearby.is_none().then(Instant::now),
             Page::Bluetooth => known.paired.is_none().then(Instant::now),
         };
@@ -586,7 +638,51 @@ impl Bar {
             view.render(win, known, focus, keyboard)?;
         }
         self.read_page();
+        if page == Page::Wifi {
+            self.ask_details();
+        }
         Ok(())
+    }
+
+    /// The page of a network, or of the one in use.
+    fn open_network(&mut self, win: &Window, about: Option<String>, keyboard: bool) -> Result<()> {
+        if about.is_none() {
+            self.ask_details();
+        }
+        let Some((view, known)) = self.quick_view() else {
+            return Ok(());
+        };
+        view.pages.now = Page::Network;
+        view.pages.about = about;
+        view.pages.copied = false;
+        view.pages.asked = Some(Instant::now());
+        view.notice = None;
+        view.panel.turns = true;
+        // The page comes together with its facts.
+        if cfg!(test) || !view.pages.waits(known) {
+            view.pages.asked = None;
+            view.render(win, known, BACK, keyboard)?;
+        }
+        Ok(())
+    }
+
+    /// One page back: from a network to the list, from a list to the tiles.
+    pub(super) fn page_back(&mut self, win: &Window, keyboard: bool) -> Result<()> {
+        let Some((view, known)) = self.quick_view() else {
+            return Ok(());
+        };
+        if view.pages.now != Page::Network {
+            return self.quick_page(win, Page::Tiles, keyboard);
+        }
+        view.pages.now = Page::Wifi;
+        view.pages.asked = None;
+        view.notice = None;
+        view.panel.turns = true;
+        let focus = match view.pages.about.take() {
+            Some(key) => view.pages.row(&key),
+            None => CURRENT,
+        };
+        view.render(win, known, focus, keyboard)
     }
 
     /// The first answer is what Windows remembers. A new search follows it.
@@ -596,7 +692,7 @@ impl Bar {
         };
         match view.pages.now {
             Page::Tiles => {}
-            Page::Wifi => {
+            Page::Wifi | Page::Network => {
                 if !std::mem::replace(&mut view.pages.searching, true) && !cfg!(test) {
                     self.quick_job(|| Answer::Nearby(wifi::list(), false));
                 }
@@ -622,7 +718,7 @@ impl Bar {
         let Some((view, _)) = self.quick_view() else {
             return false;
         };
-        if view.pages.now != Page::Wifi {
+        if !matches!(view.pages.now, Page::Wifi | Page::Network) {
             return false;
         }
         view.pages.searching = more;
@@ -632,32 +728,31 @@ impl Bar {
         changed || !more
     }
 
-    pub(super) fn detailed(&mut self, answer: Details) -> bool {
+    pub(super) fn detailed(&mut self, name: &str, answer: Details) -> bool {
         let Some((view, _)) = self.quick_view() else {
             return false;
         };
-        let place = view.pages.details.as_mut();
+        let place = view.pages.details.as_mut().filter(|d| d.0 == name);
         place.is_some_and(|(_, details)| details.replace(answer.clone()) != Some(answer))
     }
 
-    /// Opens or closes the facts about the network in use.
-    fn show_details(&mut self, win: &Window, keyboard: bool) -> Result<()> {
+    /// Once for each connection while the pages are open, and ahead of its own
+    /// page.
+    fn ask_details(&mut self) {
         let Some((view, known)) = self.quick_view() else {
-            return Ok(());
+            return;
         };
         let Some(now) = known.current() else {
-            return Ok(());
+            return;
         };
-        let adapter = now.adapter;
-        let old = view.pages.details.take();
-        let open = old.is_none_or(|d| d.0 != now.name);
-        view.pages.details = open.then(|| (now.name.clone(), None));
-        view.pages.copied = false;
-        view.render(win, known, PROPERTIES, keyboard)?;
-        if open && !cfg!(test) {
-            self.quick_job(move || Answer::Details(wifi::details(adapter)));
+        let (name, adapter) = (now.name.clone(), now.adapter);
+        if view.pages.details.as_ref().is_some_and(|d| d.0 == name) {
+            return;
         }
-        Ok(())
+        view.pages.details = Some((name.clone(), None));
+        if !cfg!(test) {
+            self.quick_job(move || Answer::Details(name, wifi::details(adapter)));
+        }
     }
 
     fn copy_address(&mut self, win: &Window, keyboard: bool) -> Result<()> {
@@ -683,7 +778,7 @@ impl Bar {
         };
         let work = view.pages.work.take();
         view.notice = result.is_err().then(|| {
-            match work {
+            match &work {
                 Some(Work::Join(_)) => win.tr(
                     "Could not connect. Check the saved password.",
                     "Не вдалося з’єднатися. Перевірте пароль.",
@@ -700,7 +795,8 @@ impl Bar {
             .into()
         });
         if result.is_ok() {
-            view.pages.chosen = None;
+            // The page tells the same until Windows shows the new state.
+            (view.pages.work, view.pages.done) = (work, true);
         }
         self.read_quick(win);
         self.read_page();
@@ -728,12 +824,8 @@ impl Bar {
         let Some((view, known)) = self.quick_view() else {
             return Ok(());
         };
-        let chosen = view.pages.chosen.as_ref();
-        let Some(network) = known
-            .others()
-            .into_iter()
-            .find(|n| Some(&n.key()) == chosen)
-        else {
+        let about = view.pages.about.as_ref();
+        let Some(network) = about.and_then(|key| known.other(key)) else {
             return Ok(());
         };
         if !network.saved() && network.secured {
@@ -853,13 +945,13 @@ impl Bar {
         let page = view.pages.now;
         let free = view.pages.work.is_none();
         match id {
-            BACK => self.quick_page(win, Page::Tiles, keyboard)?,
+            BACK => self.page_back(win, keyboard)?,
             SWITCH if page == Page::Wifi => self.flip(win, Toggle::Wifi, keyboard)?,
             SWITCH => self.flip(win, Toggle::Bluetooth, keyboard)?,
-            PROPERTIES => self.show_details(win, keyboard)?,
+            CURRENT => self.open_network(win, None, keyboard)?,
             COPY => self.copy_address(win, keyboard)?,
-            FOOT if page == Page::Wifi => self.quick_settings(win, Command::Network),
-            FOOT => self.quick_settings(win, Command::Bluetooth),
+            FOOT if page == Page::Bluetooth => self.quick_settings(win, Command::Bluetooth),
+            FOOT => self.quick_settings(win, Command::Network),
             WINDOWS_LIST => self.quick_settings(win, Command::Networks),
             LOCATION => self.quick_settings(win, Command::Location),
             SEARCH => {
@@ -869,12 +961,8 @@ impl Bar {
             LEAVE if free => self.leave(win)?,
             JOIN if free => self.join(win)?,
             _ if page == Page::Wifi => {
-                let key = view.pages.key(id).cloned();
-                if key.is_some() && free {
-                    let same = view.pages.chosen == key;
-                    view.pages.chosen = key.filter(|_| !same);
-                    view.notice = None;
-                    view.render(win, known, id, keyboard)?;
+                if let Some(key) = view.pages.key(id).cloned() {
+                    self.open_network(win, Some(key), keyboard)?;
                 }
             }
             _ if free => {
@@ -925,8 +1013,7 @@ impl Bar {
             false => n.saturating_sub(1),
         };
         let mut focus = view.order[to];
-        if view.pages.now == Page::Wifi && (id >= ROW || id == JOIN) && focus != JOIN && focus < ROW
-        {
+        if view.pages.now == Page::Wifi && id >= ROW && focus < ROW {
             let rows: Vec<_> = known.others().iter().map(|n| n.key()).collect();
             let top = view.pages.top;
             let next = match down {
@@ -987,26 +1074,34 @@ mod tests {
         assert_eq!(view(&mut bar).pages.now, Page::Wifi);
         bar.quick_ready(&win, Answer::Nearby(four(), true))?;
         let r = place(&mut bar);
-        assert_eq!((r.left, r.top), (p(2181), p(958)));
-        assert_eq!((r.right - r.left, r.bottom - r.top), (p(367), p(422)));
-        assert_eq!(button(&mut bar, ROW), (p(12), p(202), p(343), p(36)));
-        assert_eq!(button(&mut bar, ROW + 3), (p(12), p(316), p(343), p(36)));
-        assert_eq!(button(&mut bar, FOOT), (p(12), p(374), p(343), p(32)));
+        assert_eq!((r.left, r.top), (p(2181), p(1011)));
+        assert_eq!((r.right - r.left, r.bottom - r.top), (p(367), p(369)));
+        assert_eq!(button(&mut bar, CURRENT), (p(12), p(57), p(343), p(48)));
+        assert_eq!(button(&mut bar, ROW), (p(12), p(149), p(343), p(36)));
+        assert_eq!(button(&mut bar, ROW + 3), (p(12), p(263), p(343), p(36)));
+        assert_eq!(button(&mut bar, FOOT), (p(12), p(321), p(343), p(32)));
         bar.quick_click(&win, ROW + 3, false)?;
         assert!(view(&mut bar).order.contains(&JOIN));
         assert_eq!(view(&mut bar).pages.work, None);
         // An open network asks first, and questions are declined in tests.
         bar.quick_click(&win, JOIN, false)?;
         assert_eq!(view(&mut bar).pages.work, None);
+        bar.quick_click(&win, BACK, true)?;
+        assert_eq!(view(&mut bar).panel.focused(), ROW + 3);
         // The same place connects again, so leaving needs no question.
+        bar.quick_click(&win, CURRENT, false)?;
         bar.quick_click(&win, LEAVE, false)?;
         assert_eq!(view(&mut bar).pages.work, Some(Work::Leave));
         bar.quick_ready(&win, Answer::Worked(Err(E_FAIL.into())))?;
+        bar.quick_click(&win, BACK, false)?;
+        assert_eq!(view(&mut bar).panel.focused(), CURRENT);
         bar.quick_click(&win, ROW, false)?;
         bar.quick_click(&win, JOIN, false)?;
         assert!(matches!(view(&mut bar).pages.work, Some(Work::Join(_))));
         bar.quick_ready(&win, Answer::Worked(Err(E_FAIL.into())))?;
         assert!(view(&mut bar).notice.is_some() && view(&mut bar).pages.work.is_none());
+        bar.quick_key(&win, VK_ESCAPE, false)?;
+        assert_eq!(view(&mut bar).pages.now, Page::Wifi);
         bar.quick_key(&win, VK_ESCAPE, false)?;
         assert_eq!(view(&mut bar).pages.now, Page::Tiles);
         assert_eq!(view(&mut bar).panel.focused(), MORE + WIFI);
@@ -1014,38 +1109,62 @@ mod tests {
     }
 
     #[test]
-    fn the_properties_open_in_the_card_and_keep_the_buttons_in_place() -> Result<()> {
+    fn nothing_moves_when_a_network_opens_and_its_facts_come() -> Result<()> {
         let (win, mut bar) = opened()?;
         page(&mut bar, &win, Page::Wifi)?;
         bar.quick_ready(&win, Answer::Nearby(four(), true))?;
-        let on_screen = |bar: &mut Bar| place(bar).top + button(bar, PROPERTIES).1;
-        let (height, at) = (place(&mut bar), on_screen(&mut bar));
-        let height = height.bottom - height.top;
-        bar.quick_click(&win, PROPERTIES, true)?;
-        let r = place(&mut bar);
-        assert_eq!(r.bottom - r.top, height + win.px(3 * FACT));
-        assert_eq!(on_screen(&mut bar), at);
+        let seen = |bar: &mut Bar| (place(bar), button(bar, BACK), button(bar, FOOT));
+        let before = seen(&mut bar);
+        bar.quick_click(&win, CURRENT, true)?;
+        assert_eq!(view(&mut bar).pages.now, Page::Network);
+        assert_eq!(seen(&mut bar), before);
         // There is nothing to copy before Windows answers.
         assert!(!view(&mut bar).order.contains(&COPY));
-        bar.quick_ready(&win, Answer::Details(wifi::sample_details()))?;
-        assert!(view(&mut bar).order.contains(&COPY));
-        assert_eq!(view(&mut bar).panel.focused(), PROPERTIES);
-        bar.quick_ready(&win, Answer::Details(Details::default()))?;
+        let leave = button(&mut bar, LEAVE);
+        let tell = |name: &str, details| Answer::Details(name.into(), details);
+        bar.quick_ready(&win, tell("Other", wifi::sample_details()))?;
         assert!(!view(&mut bar).order.contains(&COPY));
-        // Another network does not inherit them, nor does the next connection
-        // to this one.
-        for name in ["Other", "Studio"] {
-            if let Some(Some(r)) = &mut bar.known.radios {
-                r.networks[0].name = name.into();
-            }
-            bar.quick_render(&win)?;
-            let r = place(&mut bar);
-            assert_eq!(r.bottom - r.top, height);
+        bar.quick_ready(&win, tell("Studio", wifi::sample_details()))?;
+        assert!(view(&mut bar).order.contains(&COPY));
+        assert_eq!((seen(&mut bar), button(&mut bar, LEAVE)), (before, leave));
+        // What Windows does not tell has no row and no words.
+        let unknown = Details {
+            band: None,
+            ..wifi::sample_details()
+        };
+        bar.quick_ready(&win, tell("Studio", unknown))?;
+        assert_eq!(button(&mut bar, LEAVE).1, leave.1 - win.px(FACT));
+        assert_eq!(seen(&mut bar), before);
+        // A shorter list leaves its place free.
+        bar.quick_click(&win, BACK, true)?;
+        bar.quick_ready(&win, Answer::Nearby(List::Found(Vec::new()), true))?;
+        assert_eq!(seen(&mut bar), before);
+        // Another network does not inherit the facts and has no open page yet.
+        bar.quick_click(&win, CURRENT, true)?;
+        if let Some(Some(r)) = &mut bar.known.radios {
+            r.networks[0].name = "Other".into();
         }
-        for shown in [true, false] {
-            bar.quick_click(&win, PROPERTIES, true)?;
-            assert_eq!(view(&mut bar).pages.details.is_some(), shown);
-        }
+        bar.quick_render(&win)?;
+        assert!(view(&mut bar).pages.details.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_finished_work_shows_until_windows_tells_the_new_state() -> Result<()> {
+        let (win, mut bar) = opened()?;
+        page(&mut bar, &win, Page::Wifi)?;
+        bar.quick_ready(&win, Answer::Nearby(four(), true))?;
+        bar.quick_click(&win, CURRENT, false)?;
+        bar.quick_click(&win, LEAVE, false)?;
+        bar.quick_ready(&win, Answer::Worked(Ok(())))?;
+        assert_eq!(view(&mut bar).pages.work, Some(Work::Leave));
+        let mut radios = bar.known.radios.clone().unwrap();
+        radios.as_mut().unwrap().networks.clear();
+        bar.quick_ready(&win, Answer::Radios(radios))?;
+        assert_eq!(view(&mut bar).pages.work, None);
+        // There is no network in use any more, so its page is over.
+        assert_eq!(view(&mut bar).pages.now, Page::Wifi);
+        assert!(!view(&mut bar).order.contains(&CURRENT));
         Ok(())
     }
 
@@ -1084,10 +1203,14 @@ mod tests {
         )?;
         let names: Vec<_> = bar.known.others().iter().map(|n| n.name.clone()).collect();
         assert_eq!(names, ["Home 5G", "Studio Guest", "New"]);
-        assert_eq!(view(&mut bar).panel.focused(), ROW + 2);
         assert!(view(&mut bar).order.contains(&JOIN));
-        // It goes out of reach with its details.
+        bar.quick_click(&win, BACK, true)?;
+        bar.quick_ready(&win, Answer::Nearby(four(), true))?;
+        assert_eq!(view(&mut bar).panel.focused(), ROW + 2);
+        // It goes out of reach, and its page with it.
+        bar.quick_click(&win, ROW + 2, true)?;
         bar.quick_ready(&win, Answer::Nearby(List::Found(Vec::new()), true))?;
+        assert_eq!(view(&mut bar).pages.now, Page::Wifi);
         assert_eq!(view(&mut bar).panel.focused(), BACK);
         Ok(())
     }
@@ -1101,7 +1224,8 @@ mod tests {
         let rows = |bar: &mut Bar| view(bar).order.iter().filter(|&&id| id >= ROW).count();
         assert_eq!(rows(&mut bar), VISIBLE);
         bar.quick_click(&win, ROW, true)?;
-        for _ in 0..12 {
+        bar.quick_click(&win, BACK, true)?;
+        for _ in 0..11 {
             bar.quick_key(&win, VK_DOWN, false)?;
         }
         assert_eq!((view(&mut bar).pages.top, rows(&mut bar)), (4, VISIBLE));

@@ -17,6 +17,8 @@ use windows::{
 pub(super) const REVEAL: usize = 8;
 const RISE: Duration = Duration::from_millis(120);
 const LEAVE: Duration = Duration::from_millis(110);
+/// The bar does not wait longer for the list of windows before it appears.
+const LISTED: Duration = Duration::from_millis(if cfg!(test) { 5000 } else { 60 });
 /// The bar does not wait longer for the window that it comes with.
 const PREPARED: Duration = Duration::from_millis(300);
 
@@ -209,7 +211,15 @@ impl Bar {
             let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
             let _ = SetWindowPos(win.handle, Some(after), 0, 0, 0, 0, still | order);
         };
+        let touched = edge && self.visibility.hidden && self.visibility.since.is_none();
         let change = self.visibility.change(Instant::now(), auto, stay, edge);
+        if touched && change.is_none() {
+            // The answers come before the bar does.
+            self.name_desktop();
+            self.name_network();
+            self.name_viewers();
+            self.list_windows(win, true);
+        }
         if change == Some(false) {
             // A screenshot and the volume stay without the bar.
             if self.busy() || self.visibility.fullscreen {
@@ -262,11 +272,25 @@ impl Bar {
     /// in its place.
     fn paint_covered(&mut self, win: &Window) {
         self.tick(win, false);
+        self.settle_windows(win);
         self.look_first(win);
         halo::cover(win.handle, true);
         let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(win.handle, Some(HWND_TOPMOST), 0, 0, 0, 0, still) };
         halo::draw(win.handle);
+    }
+
+    /// The first picture of the bar has no button of a closed window.
+    fn settle_windows(&mut self, win: &Window) {
+        let began = Instant::now();
+        loop {
+            self.ready(win);
+            self.list_windows(win, self.stale);
+            if !self.loading || began.elapsed() > LISTED {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Whether a program fills the display at this moment. No test asks which
@@ -432,6 +456,52 @@ mod tests {
             assert!(!there(&bar));
             bar.key_command(&win, new_win::native::keys::Command::Quick)?;
             assert!(there(&bar) && bar.panel().is_some());
+            Ok(())
+        })
+    }
+    #[test]
+    fn a_hidden_bar_has_no_button_of_a_closed_window_when_it_comes_back() -> Result<()> {
+        crate::message::tests::unseen(|| {
+            let mut win = Window::isolated(Surface::Bar)?;
+            win.test_bar_options(new_win::taskbar::Options {
+                hide: Hide::Always,
+                ..win.bar_options()
+            });
+            let mut bar = Bar::build(&mut win, None, Writers::new())?;
+            win.resize_hidden(1440, 48)?;
+            // The window of the test itself is on no list of programs.
+            let gone = Task {
+                target: Target::capture(win.handle).unwrap(),
+                app: AppKey::Image(r"C:\new_win-test\one.exe".into()),
+                title: "One".into(),
+                active: true,
+            };
+            let there = |bar: &Bar| {
+                let mut all = bar.buttons.iter().flat_map(|g| &g.windows);
+                all.any(|t| t.target == gone.target)
+            };
+            let open = |bar: &mut Bar| {
+                bar.inventory.update(vec![gone.clone()]);
+                bar.layout(&win);
+                assert!(there(bar));
+            };
+            // Windows tells that a window has closed while nobody sees the bar.
+            open(&mut bar);
+            bar.visibility.hidden = true;
+            bar.event(&win, Event::WindowsChanged)?;
+            bar.event(&win, Event::Timer(CHANGED))?;
+            assert!(bar.loading && bar.hidden());
+            let began = Instant::now();
+            while bar.loading && began.elapsed() < LISTED {
+                bar.ready(&win);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!there(&bar));
+            // It closes in the last moment before the bar comes.
+            open(&mut bar);
+            bar.stale = true;
+            bar.paint_covered(&win);
+            assert!(!there(&bar));
             Ok(())
         })
     }

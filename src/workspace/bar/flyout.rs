@@ -78,8 +78,7 @@ pub enum Style {
     Entry(&'static str),
     /// The same below rows of devices, in one line with their signs and names.
     Below(&'static str),
-    /// The same with an arrow that opens and closes the row in its place.
-    Fold(&'static str, bool),
+
     /// An entry in small letters.
     Brief(&'static str),
     /// A name, its value and an arrow to all values.
@@ -88,8 +87,7 @@ pub enum Style {
     Listed(&'static str),
     /// A device with a line below its name and its charge as the value.
     Device(&'static str),
-    /// The ground under several items.
-    Card,
+
     /// The ground under one row.
     Plate,
     /// A small button on a card.
@@ -578,12 +576,11 @@ impl Panel {
             // control, move the entire list of sessions or draw all of it.
             let news = || items.iter().zip(&frame.items).filter(|(a, b)| a != b);
             let same = !layout && frame.keyboard == keyboard && self.focus == focus;
-            let parts: Option<Vec<_>> =
-                (same && news().all(|(a, _)| a.style != Style::Card)).then(|| {
-                    let scroll = frame.scroll;
-                    let place = |(a, _): (&Item, _)| (a.id, a.bounds(win.dpi(), scroll));
-                    news().map(place).collect()
-                });
+            let parts: Option<Vec<_>> = same.then(|| {
+                let scroll = frame.scroll;
+                let place = |(a, _): (&Item, _)| (a.id, a.bounds(win.dpi(), scroll));
+                news().map(place).collect()
+            });
             let names: Vec<_> = items
                 .iter()
                 .enumerate()
@@ -680,12 +677,10 @@ impl Panel {
             if shown {
                 match parts {
                     _ if resize => {
+                        // A panel stands on the bar, so all of it moves. Two
+                        // pictures through each other would show it twice.
                         let shape = surface::halo::Shape::all((width, height), win.px(32));
-                        let change = match self.live {
-                            true => surface::whole::resize,
-                            false => surface::whole::turn,
-                        };
-                        change(self.hwnd, loc, &[shape]);
+                        surface::whole::resize(self.hwnd, loc, &[shape]);
                     }
                     None => surface::whole::refresh(self.hwnd),
                     Some(parts) => {

@@ -563,45 +563,10 @@ pub fn dissolved(hwnd: HWND) {
     }
 }
 
-/// Gives a panel another size with `set`. A larger page comes over the old one,
-/// and a smaller one shows through it. False when nothing can move.
-pub fn swap(hwnd: HWND, larger: bool, set: impl FnOnce()) -> bool {
-    let Some(state) = state(hwnd, false) else {
-        return false;
-    };
-    let Some(old) = rise::fade(hwnd, state) else {
-        return false;
-    };
-    if larger {
-        cover(hwnd, true);
-        set();
-        rise(hwnd, 0);
-        uncover(hwnd);
-    } else {
-        // The old picture is on the screen before anything changes below it.
-        let _ = unsafe { DwmFlush() };
-        set();
-        draw(hwnd);
-        // The screen takes the size a frame earlier than what is painted.
-        let _ = unsafe { DwmFlush() };
-    }
-    rise::part(old, hwnd, state, larger);
-    true
-}
-
-/// This panel takes the place of the one that has just closed, like another
-/// page of it.
-pub fn instead(hwnd: HWND) {
-    if let Some(state) = state(hwnd, false).filter(|s| s.way.borrow().is_some())
-        && let Some(old) = rise::last()
-    {
-        let height = |hwnd| rise::place(hwnd).map_or(0, |r| r.bottom - r.top);
-        let larger = height(state.hwnd.get()) >= height(old);
-        if !larger {
-            rise::end(hwnd, state);
-        }
-        rise::part(old, hwnd, state, larger);
-    }
+/// A panel has taken the place of the one that has just closed, like another
+/// page of it. The picture of the old one goes in the same frame.
+pub fn instead() {
+    rise::drop_last();
 }
 
 /// A window that is still coming is there at once.

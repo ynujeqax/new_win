@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     surface::glass::{self, Fine, Material},
-    theme::{LAVENDER, Theme, accented, accented_part, corner, rgb, rgba, shade, size},
+    theme::{LAVENDER, Theme, accented, accented_part, corner, rgb, rgba, shade},
     workspace::chrome,
 };
 use std::sync::LazyLock;
@@ -346,15 +346,7 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 None => label(dc, icon, &node.label, t.bold, t.text, DT_CENTER),
             }
         }
-        Style::Card => {
-            crate::ink::framed(
-                dc,
-                r,
-                p(20),
-                t.fill(accented_part(0xb7aaff1d)),
-                t.edge(accented_part(0xd7c5ff18)),
-            );
-        }
+
         Style::Plate => {
             crate::ink::framed(dc, r, p(14), t.fill(0xffffff0b), t.edge(0xffffff15));
         }
@@ -693,7 +685,6 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Thumb
         | Style::Icon
         | Style::Cover
-        | Style::Card
         | Style::Plate
         | Style::Track
         | Style::Cell { .. }
@@ -849,7 +840,20 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                             left: r.right - p(34),
                             ..line(0, 10, 0, 48)
                         };
-                        sign(dc, place, "\u{e73e}", t, p(16), accent);
+                        // It leads to a page of its own, or it is only chosen.
+                        match node.value.as_str() {
+                            "" => sign(dc, place, "\u{e73e}", t, p(16), accent),
+                            way => {
+                                let left = r.right - p(23);
+                                let right = r.right - p(9);
+                                let place = RECT {
+                                    left,
+                                    right,
+                                    ..place
+                                };
+                                sign(dc, place, way, t, p(14), faint);
+                            }
+                        }
                     }
                     if node.detail.is_empty() {
                         r = line(42, 38, 0, 48);
@@ -937,13 +941,11 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                 Style::Choice
                 | Style::Entry(_)
                 | Style::Below(_)
-                | Style::Fold(..)
                 | Style::Brief(_)
                 | Style::Listed(_) => {
                     let mark = match node.style {
                         Style::Entry(mark)
                         | Style::Below(mark)
-                        | Style::Fold(mark, _)
                         | Style::Brief(mark)
                         | Style::Listed(mark) => Some(mark),
                         _ => None,
@@ -971,12 +973,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                             right: r.right - p(9),
                             ..r
                         };
-                        let point = match node.style {
-                            Style::Fold(_, true) => "\u{e70e}",
-                            Style::Fold(..) => "\u{e70d}",
-                            _ => "\u{e76c}",
-                        };
-                        sign(dc, arrow, point, t, p(14), faint);
+                        sign(dc, arrow, "\u{e76c}", t, p(14), faint);
                     }
                     let full = RECT {
                         left: r.left + p(if mark.is_some() { name } else { 8 }),
@@ -1151,8 +1148,6 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
     let p = |n| pixels(n, dpi);
     let active = state.hot || state.down;
     let shape = match node.style {
-        // The open row is the top of its card.
-        Style::Fold(_, true) => inset(r, p(size::APART)),
         // The button of an icon is smaller than the place it answers to.
         Style::Glyph(side) | Style::Tool(side) => {
             let side = p((side + 12) & !1).min(r.bottom - r.top);
@@ -1267,7 +1262,7 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
             // A button has its own window, so it repeats the ground below it.
             let grounds = |v: &&Item| {
                 use Style::*;
-                matches!(v.style, Card | Plate | Track | Search(_))
+                matches!(v.style, Plate | Track | Search(_))
             };
             for ground in frame.items.iter().filter(grounds) {
                 let mut r = ground.bounds(dpi, frame.scroll);
@@ -1428,19 +1423,6 @@ mod tests {
         assert_eq!(end(Some(false), false), end(None, false));
         assert_ne!(end(Some(false), true), end(None, true));
         assert_ne!(end(Some(false), true), end(Some(true), true));
-    }
-
-    #[test]
-    fn the_arrow_of_a_row_tells_whether_it_is_open() {
-        let arrow = |style| {
-            let image = drawn(style, (300, 55), false);
-            let points = (0..55).flat_map(|y| (277..291).map(move |x| (x, y)));
-            points.map(|(x, y)| image(x, y)).collect::<Vec<_>>()
-        };
-        let page = arrow(Style::Entry("\u{e701}"));
-        let closed = arrow(Style::Fold("\u{e701}", false));
-        let open = arrow(Style::Fold("\u{e701}", true));
-        assert!(closed != open && closed != page && open != page);
     }
 
     #[test]

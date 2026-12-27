@@ -151,7 +151,7 @@ impl View {
     pub fn open(win: &Window, from: u16, nested: bool) -> Result<Self> {
         let mut panel = Panel::new(win, from, win.tr("Sound", "Звук"))?;
         if nested {
-            panel.rises = Some(0);
+            panel.rises = None;
         }
         let worker = if cfg!(test) {
             None

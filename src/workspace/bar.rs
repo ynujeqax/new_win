@@ -484,6 +484,8 @@ impl Bar {
         if self.hidden() {
             if !self.visibility.covered() {
                 self.poll_loads(win);
+                // It comes back with the buttons that are true by then.
+                self.list_windows(win, force);
             }
             if win.primary() {
                 self.note_layout(win, new_win::native::input::Focus::current());
@@ -509,6 +511,13 @@ impl Bar {
         self.name_viewers();
         self.poll_loads(win);
         self.poll_transfers(win);
+        let late = self.last.elapsed() >= Duration::from_secs(4);
+        self.list_windows(win, force || late);
+    }
+
+    /// Asks which windows are open. Without `force` only when another one has
+    /// come to the front.
+    fn list_windows(&mut self, win: &Window, force: bool) {
         if !self.has_programs(win)
             || self.loading
             || self.held.is_some()
@@ -518,7 +527,7 @@ impl Bar {
             return;
         }
         let active = unsafe { GetForegroundWindow().0 as usize };
-        if force || self.foreground != active || self.last.elapsed() >= Duration::from_secs(4) {
+        if force || self.foreground != active {
             self.foreground = active;
             self.last = Instant::now();
             self.stale = false;
