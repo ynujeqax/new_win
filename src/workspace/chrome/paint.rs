@@ -448,6 +448,26 @@ impl Window {
         );
     }
 }
+/// The field with a point of the window in its frame.
+pub fn field_at(hwnd: HWND, at: POINT) -> Option<HWND> {
+    FRAME.with(|f| {
+        let f = f.try_borrow().ok()?;
+        let dpi = crate::theme::dpi(hwnd);
+        let ids = f.fields.iter().filter(|(_, area, _)| {
+            let r = rect(dpi, *area);
+            (r.left..r.right).contains(&at.x) && (r.top..r.bottom).contains(&at.y)
+        });
+        let mut children = ids.filter_map(|(id, ..)| {
+            let child = unsafe { GetDlgItem(Some(hwnd), i32::from(*id)) }.ok()?;
+            let ready = unsafe {
+                IsWindowVisible(child).as_bool()
+                    && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(child).as_bool()
+            };
+            ready.then_some(child)
+        });
+        children.next_back()
+    })
+}
 fn record_field(id: u16, bounds: [i32; 4], mark: &'static str) -> Option<[i32; 4]> {
     FRAME.with_borrow_mut(|f| {
         let field = (id, bounds, mark);
@@ -1587,6 +1607,15 @@ pub fn background(hwnd: HWND, dst: HDC) {
                 for &(id, v, glyph) in &fields {
                     let inside = panes.iter().any(|&(pane, _)| address(pane)[1] == v[1]);
                     field(dc, bounds(v), glyph, (inside, focus == id), t, dpi);
+                    // The text is lower than the ground of a part of a path.
+                    let child = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) };
+                    if let Ok(child) = child
+                        && let Some((mut part, fill)) = controls::address::lit(child)
+                    {
+                        let corners: &mut [POINT; 2] = unsafe { &mut *(&raw mut part).cast() };
+                        unsafe { MapWindowPoints(Some(child), Some(hwnd), corners) };
+                        controls::address::shine(dc, part, fill, dpi);
+                    }
                 }
             })
         })
@@ -2532,7 +2561,7 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
         Face::RecentRow => key.recent(),
         Face::Path => {
             key.sign(18, &b.glyph, 15, key.quiet(t.muted));
-            controls::trail(dc, key.part(37, -4), &b.label, t, dpi);
+            controls::address::trail(dc, key.part(37, -4), &b.label, t, dpi);
         }
         Face::Stage { large: true } => {
             let color = if s.disabled || marked { ink } else { t.accent };

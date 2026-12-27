@@ -447,6 +447,7 @@ impl Files {
             watch: watch::Watch::default(),
             operations: operations::Operations::default(),
             landing: transfer::Landing::new(win),
+            beside: None,
             search_job: None,
             thumbnails: gallery::Queue::default(),
             signs: gallery::Signs::default(),
@@ -521,6 +522,8 @@ enum Reply {
     CardPicture(Token, io::Result<local::image::Bitmap>),
     Free(u8, Option<u64>),
     Branch(PathBuf, io::Result<Vec<sidebar::Child>>),
+    /// The folders beside this one, for the menu of the address.
+    Beside(PathBuf, io::Result<Vec<String>>),
     DriveNames(std::collections::HashMap<u8, String>),
     Saved(saved::Outcome),
     /// Another window has changed the saved lists.
@@ -596,6 +599,7 @@ struct Files {
     watch: watch::Watch,
     operations: operations::Operations,
     landing: transfer::Landing,
+    beside: Option<navigation::Beside>,
     search_job: Option<Token>,
     thumbnails: gallery::Queue,
     signs: gallery::Signs,
@@ -830,6 +834,7 @@ impl Files {
             Reply::Free(drive, free) => self.free_ready(win, drive, free),
             Reply::DriveNames(names) => self.names_ready(win, names),
             Reply::Branch(path, children) => self.branch_ready(win, path, children),
+            Reply::Beside(folder, names) => self.beside_ready(win, folder, names),
             Reply::Phone(token, done) => self.phone_ready(win, &token, done),
             Reply::Phones(found) => self.phones_ready(win, found),
             Reply::PhoneMoved => self.phone_moved(),
@@ -1423,7 +1428,9 @@ impl Screen for Files {
             Event::Button(id @ (EMPTY_SEARCH..=EMPTY_RETRY | EMPTY_CREATE | EMPTY_INSIDE)) => {
                 self.empty_action(win, id);
             }
-            Event::Button(PATH_MENU) => self.path_menu(win)?,
+            Event::Button(PATH_MENU) => self.path_menu(win, None)?,
+            Event::Beside(None, at) => self.path_menu(win, Some(at))?,
+            Event::Beside(Some(folder), at) => self.ask_beside(win, folder, at),
             Event::Button(VIEW_LIST) => self.switch_view(win, false),
             Event::Crumb(path) if self.archive_shown() => self.browse_address(win, path),
             Event::Crumb(path) if self.phone_shown() => self.phone_crumb(win, path),
@@ -1776,7 +1783,7 @@ impl Screen for Files {
             VK_ESCAPE if self.tab().zoomed => self.action(win, ZOOM),
             VK_UP if alt => self.action(win, UP),
             VK_DOWN if alt && matches!(id, ADDRESS | PATH_MENU) => {
-                if let Err(error) = self.path_menu(win) {
+                if let Err(error) = self.path_menu(win, None) {
                     win.error(&win.why(&error.into()));
                 }
             }

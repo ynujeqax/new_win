@@ -167,6 +167,11 @@ impl Menu {
         self.popup(win, Place::Above(at))
     }
 
+    /// Below a place of the screen.
+    pub fn below(self, win: &Window, place: RECT) -> Result<u16> {
+        self.popup(win, Place::Below(place))
+    }
+
     /// Over a button that is near the bottom of the window.
     pub fn over(self, win: &Window, id: u16) -> Result<u16> {
         let mut r = RECT::default();

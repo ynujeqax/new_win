@@ -38,6 +38,8 @@ pub struct Look {
     /// Between two rows with a line in the middle.
     gap: i32,
     narrow: i32,
+    /// A menu with more than this scrolls. Zero leaves it the whole display.
+    most: i32,
     /// The diameter of the corners.
     corner: i32,
     /// Text of 12 pixels instead of 13.
@@ -105,6 +107,7 @@ pub const FILES: Look = Look {
     step: 33,
     gap: 13,
     narrow: 217,
+    most: 0,
     corner: 24,
     small: true,
     lit: false,
@@ -121,11 +124,18 @@ pub const CHOICE: Look = Look {
     step: 34,
     gap: 17,
     narrow: 217,
+    most: 0,
     corner: 22,
     small: false,
     lit: false,
     tone: DARK,
     head: FILE_TOP,
+};
+/// The folders of a folder, which may be hundreds.
+pub const FOLDERS: Look = Look {
+    // Twelve whole rows.
+    most: 427,
+    ..CHOICE
 };
 /// A title and coloured marks.
 pub const LABELS: Look = Look {
@@ -137,6 +147,7 @@ pub const LABELS: Look = Look {
     step: 34,
     gap: 13,
     narrow: 236,
+    most: 0,
     corner: 22,
     small: false,
     lit: false,
@@ -153,6 +164,7 @@ pub const PROCESS: Look = Look {
     step: 35,
     gap: 16,
     narrow: 217,
+    most: 0,
     corner: 26,
     small: false,
     lit: false,
@@ -169,6 +181,7 @@ pub const PRIORITY: Look = Look {
     step: 37,
     gap: 18,
     narrow: 266,
+    most: 0,
     corner: 24,
     small: false,
     lit: true,
@@ -185,6 +198,7 @@ pub const BAR: Look = Look {
     step: 34,
     gap: 15,
     narrow: 268,
+    most: 0,
     corner: 32,
     small: false,
     lit: false,
@@ -201,6 +215,7 @@ pub const START: Look = Look {
     step: 32,
     gap: 10,
     narrow: 220,
+    most: 0,
     corner: 26,
     small: false,
     lit: false,
@@ -628,7 +643,8 @@ fn styled(
             Place::Above(p) => p.y - work.top,
             _ => work.bottom - work.top,
         };
-        let height = content.min(room).max(px(look.step));
+        let most = if look.most > 0 { px(look.most) } else { room };
+        let height = content.min(room).min(most).max(px(look.step));
         let place = match place {
             // The first row stands beside the row that opened the menu.
             Place::Side(r) => Place::Side(RECT {
@@ -717,6 +733,12 @@ fn styled(
             leaving: Cell::new(false),
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &raw const state as isize);
+        // The row that is true now stands in the middle of a long menu.
+        let now = |(row, _): &&(Row, i32)| row.checked && !row.switches();
+        if let Some((_, top)) = state.rows.iter().find(now) {
+            let above = (height - px(look.pad)) / px(look.step) / 2;
+            state.scroll(hwnd, top - px(look.pad) - above * px(look.step));
+        }
         let halo = (surface::halo::Depth::Window, look.tone.rim());
         surface::halo::edged(hwnd, (width, height), px(look.corner), halo);
 

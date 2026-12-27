@@ -90,7 +90,7 @@ impl Facts {
 }
 
 /// "21 705 523" in Ukrainian and "21,705,523" in English.
-fn grouped(n: u64, uk: bool) -> String {
+pub(in crate::workspace::files) fn grouped(n: u64, uk: bool) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {

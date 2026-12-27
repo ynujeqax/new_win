@@ -18,6 +18,7 @@ use windows::{
     core::HSTRING,
 };
 
+pub(super) mod address;
 pub(super) mod chart;
 pub(super) mod drift;
 pub(super) mod gallery;
@@ -329,6 +330,8 @@ struct State {
     drives: HashMap<u8, String>,
     /// The address begins with the name of a phone.
     phone: bool,
+    /// Its folders are on that phone or in an archive.
+    inside: bool,
     /// What the rows of plain lists showed when they were last drawn.
     drawn: RefCell<HashMap<(u16, usize), u64>>,
     /// Focus marks stay hidden while the mouse is in use.
@@ -457,8 +460,8 @@ pub fn name_drives(names: HashMap<u8, String>) {
     STATE.with_borrow_mut(|s| s.drives = names);
 }
 /// The folders of a phone make no path of Windows, but look like one.
-pub fn address_of_phone(phone: bool) {
-    STATE.with_borrow_mut(|s| s.phone = phone);
+pub fn address_of(phone: bool, archive: bool) {
+    STATE.with_borrow_mut(|s| (s.phone, s.inside) = (phone, phone || archive));
 }
 pub fn high_contrast() -> bool {
     STATE.with_borrow(|s| s.theme.as_ref().is_some_and(|t| t.contrast))
@@ -778,8 +781,8 @@ fn draw_cue(hwnd: HWND, id: u16, into: Option<HDC>) {
         } else {
             crate::theme::rgb(0xb8b8b8)
         };
-        r.left += pixels(INSET, s.dpi);
-        r.right -= pixels(INSET, s.dpi);
+        r.left += pixels(address::INSET, s.dpi);
+        r.right -= pixels(address::INSET, s.dpi);
         let line = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
         unsafe {
             let dc = into.unwrap_or_else(|| GetDC(Some(hwnd)));
@@ -927,208 +930,6 @@ unsafe extern "system" fn edit_proc(
         }
     }
     result
-}
-
-// Keep the actual EDIT buffer, selection and accessibility value intact.
-// If subclass installation fails the plain editable path still works.
-pub fn path_edit(hwnd: HWND) {
-    unsafe {
-        let _ = windows::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(path_proc), 1, 0);
-    }
-}
-
-unsafe extern "system" fn path_proc(
-    hwnd: HWND,
-    msg: u32,
-    w: WPARAM,
-    l: LPARAM,
-    id: usize,
-    _: usize,
-) -> LRESULT {
-    use windows::Win32::UI::{
-        Input::KeyboardAndMouse::GetFocus,
-        Shell::{DefSubclassProc, RemoveWindowSubclass},
-    };
-    unsafe {
-        if msg == WM_NCDESTROY {
-            let _ = RemoveWindowSubclass(hwnd, Some(path_proc), id);
-        }
-        if matches!(msg, WM_PAINT | WM_PRINTCLIENT) && GetFocus() != hwnd {
-            let n = GetWindowTextLengthW(hwnd);
-            if (1..=32767).contains(&n) {
-                let mut text = vec![0; n as usize + 1];
-                let len = GetWindowTextW(hwnd, &mut text) as usize;
-                if len != 0 && msg == WM_PRINTCLIENT {
-                    draw_path(hwnd, HDC(w.0 as *mut _), &text[..len]);
-                    return LRESULT(0);
-                }
-                if len != 0 {
-                    let mut ps = PAINTSTRUCT::default();
-                    let dc = BeginPaint(hwnd, &mut ps);
-                    draw_path(hwnd, dc, &text[..len]);
-                    let _ = EndPaint(hwnd, &ps);
-                    return LRESULT(0);
-                }
-            }
-        }
-        if msg == WM_LBUTTONDOWN
-            && GetFocus() != hwnd
-            && let Some(folder) = crumb_at(hwnd, i32::from(l.0 as i16))
-        {
-            emit(Event::Crumb(folder));
-            return LRESULT(0);
-        }
-        let result = DefSubclassProc(hwnd, msg, w, l);
-        if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS | WM_SETTEXT | WM_SIZE) {
-            let _ = InvalidateRect(Some(hwnd), None, false);
-        }
-        result
-    }
-}
-
-/// From the edge of a field to its text.
-const INSET: i32 = 7;
-/// Between two folders of a path, and in place of the ones that do not fit.
-const STEP: i32 = 24;
-const CUT: i32 = 36;
-/// From the end of a name to the arrow after it.
-const ARROW: i32 = 6;
-
-struct Crumb {
-    path: std::path::PathBuf,
-    name: String,
-    left: i32,
-    right: i32,
-}
-
-/// Folders from the drive to the current one that fit in the field. The last
-/// one always stays. None for text that is not a full path or on a phone.
-fn crumbs(text: &str, width: i32, t: &Theme, dpi: u32) -> Option<(bool, Vec<Crumb>)> {
-    let path = std::path::Path::new(text);
-    if t.contrast || !path.is_absolute() && !STATE.with_borrow(|s| s.phone) {
-        return None;
-    }
-    let (gap, dots) = (pixels(STEP, dpi), pixels(CUT, dpi));
-    let mut room = width;
-    let mut found: Vec<Crumb> = Vec::new();
-    let mut cut = false;
-    let folders = path
-        .ancestors()
-        .filter(|folder| !folder.as_os_str().is_empty());
-    for (n, folder) in folders.enumerate() {
-        let name = match folder.file_name() {
-            Some(name) => name.to_string_lossy().into_owned(),
-            None => root_name(&folder.to_string_lossy()),
-        };
-        let font = if n == 0 { t.caption } else { t.note };
-        let size = crate::ink::measure(font, &name)?.0;
-        if n > 0 && size + gap + dots > room {
-            cut = true;
-            break;
-        }
-        room -= size + gap;
-        found.push(Crumb {
-            path: folder.to_owned(),
-            name,
-            left: 0,
-            right: size,
-        });
-    }
-    found.reverse();
-    let mut x = if cut { dots } else { 0 };
-    for crumb in &mut found {
-        (crumb.left, crumb.right) = (x, x + crumb.right);
-        x = crumb.right + gap;
-    }
-    Some((cut, found))
-}
-
-/// "Projects (D:)", or only the letter while the name is not known.
-fn root_name(root: &str) -> String {
-    let short = root.trim_end_matches('\\');
-    let letter = match short.as_bytes() {
-        [letter, b':'] => letter.to_ascii_uppercase(),
-        _ => 0,
-    };
-    STATE.with_borrow(|s| match s.drives.get(&letter) {
-        Some(name) => format!("{name} ({short})"),
-        None => short.to_owned(),
-    })
-}
-
-fn crumb_at(hwnd: HWND, x: i32) -> Option<std::path::PathBuf> {
-    let mut r = RECT::default();
-    let mut text = [0; 1024];
-    unsafe { GetClientRect(hwnd, &mut r).ok()? };
-    let len = unsafe { GetWindowTextW(hwnd, &mut text) } as usize;
-    STATE.with_borrow(|s| {
-        let inset = pixels(INSET, s.dpi);
-        let text = String::from_utf16_lossy(&text[..len]);
-        let (_, mut list) = crumbs(&text, r.right - 2 * inset, s.theme.as_ref()?, s.dpi)?;
-        // The current folder opens the field for typing instead.
-        list.pop();
-        let slack = pixels(4, s.dpi);
-        list.into_iter()
-            .find(|c| (c.left - slack..c.right + slack).contains(&(x - inset)))
-            .map(|c| c.path)
-    })
-}
-
-fn draw_path(hwnd: HWND, dc: HDC, text: &[u16]) {
-    let mut r = RECT::default();
-    if dc.is_invalid() || unsafe { GetClientRect(hwnd, &mut r) }.is_err() {
-        return;
-    }
-    themed(|theme, dpi, _| unsafe {
-        let state = SaveDC(dc);
-        if state == 0 {
-            return;
-        }
-        crate::ink::together(dc, r, || {
-            crate::ink::rounded(dc, r, 0, theme.field);
-            r.left += pixels(INSET, dpi);
-            r.right -= pixels(INSET, dpi);
-            trail(dc, r, &String::from_utf16_lossy(text), theme, dpi);
-        });
-        let _ = RestoreDC(dc, state);
-    });
-}
-
-/// The folders of a path with arrows between them.
-pub(super) fn trail(dc: HDC, r: RECT, text: &str, theme: &Theme, dpi: u32) {
-    let line = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
-    let Some((cut, list)) = crumbs(text, r.right - r.left, theme, dpi) else {
-        let align = line | DT_PATH_ELLIPSIS;
-        // The name of a page stands like the last folder of a path.
-        return crate::ink::text(dc, r, text, theme.caption, theme.text, align);
-    };
-    let arrow = |left| {
-        let left = left + pixels(ARROW, dpi);
-        let area = RECT { left, ..r };
-        let look = (theme.small_symbol, pixels(12, dpi));
-        crate::ink::mark(dc, area, "\u{e76c}", look, theme.faint, DT_LEFT);
-    };
-    if cut {
-        crate::ink::text(dc, r, "…", theme.note, theme.soft, line);
-        arrow(r.left + pixels(CUT - STEP, dpi));
-    }
-    let last = list.len() - 1;
-    for (n, crumb) in list.iter().enumerate() {
-        let area = RECT {
-            left: r.left + crumb.left,
-            right: (r.left + crumb.right).min(r.right),
-            ..r
-        };
-        let (font, color) = if n == last {
-            (theme.caption, theme.text)
-        } else {
-            (theme.note, theme.soft)
-        };
-        crate::ink::text(dc, area, &crumb.name, font, color, line);
-        if n != last {
-            arrow(area.right);
-        }
-    }
 }
 
 /// Whether the button looks different now.

@@ -88,7 +88,7 @@ pub fn create(win: &mut Window) -> Result<()> {
         ("Folder path   ·   Ctrl L", "Адреса папки   ·   Ctrl L"),
         false,
     )?;
-    crate::workspace::controls::path_edit(win.child(ADDRESS));
+    crate::workspace::controls::address::path_edit(win.child(ADDRESS));
     win.edit(
         FIND,
         ("Filter here   ·   Ctrl F", "Фільтр   ·   Ctrl F"),
@@ -259,7 +259,7 @@ impl Files {
         self.panel.reset();
         self.title(win);
         let p = self.pane();
-        controls::address_of_phone(self.phone_shown());
+        controls::address_of(self.phone_shown(), self.archive_shown());
         let address = if self.archive_shown() {
             self.archive_address().into()
         } else if self.phone_shown() {

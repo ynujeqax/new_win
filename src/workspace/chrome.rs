@@ -20,8 +20,8 @@ pub(super) use paint::{
     seen_button, seen_text, still, tab_line,
 };
 pub use paint::{
-    Pointed, background, button, clip, configure, position, reset, reshape, shade, stands,
-    static_text,
+    Pointed, background, button, clip, configure, field_at, position, reset, reshape, shade,
+    stands, static_text,
 };
 use windows::{
     Win32::{
@@ -453,7 +453,7 @@ pub fn hit(hwnd: HWND, point: LPARAM) -> LRESULT {
         }
         if pt.y < pixels(54, dpi) {
             let hit = ChildWindowFromPointEx(hwnd, pt, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
-            if hit == hwnd || hit.is_invalid() {
+            if (hit == hwnd || hit.is_invalid()) && field_at(hwnd, pt).is_none() {
                 return LRESULT(HTCAPTION as isize);
             }
         }

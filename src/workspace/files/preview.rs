@@ -33,7 +33,7 @@ pub(super) use links::Attributes;
 use links::LinkProperties;
 pub(super) use pages::Document;
 pub(super) use player::Opened;
-pub(super) use properties::View;
+pub(super) use properties::{View, grouped};
 pub(super) use sum::News;
 pub(super) use text::Sheet;
 
