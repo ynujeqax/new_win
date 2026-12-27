@@ -6,6 +6,35 @@
 
 Everything is compared with 2.2.1. The installer updates an installed new_win and keeps your settings.
 
+### New on the taskbar
+
+| New | How to use it |
+|---|---|
+| **Draw on a screenshot:** arrows, frames, a pencil, a marker, numbers, words, and a cover for what is private | The pencil on the card of a new screenshot, or *Draw on it* for a picture in the list of copies |
+| **A picture stays above all windows.** Move it, resize it with the wheel, copy or save it | *Keep above all windows* on the same card or in the list of copies |
+| **Any window stays above the others** | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd>, or *Keep on top* in the menu of its button |
+| **Any colour on the screen:** a magnifier shows the point, a click copies its colour | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> |
+| **Reminders:** once, every day, on weekdays or every week. A card comes at that minute and waits for you | *Reminders* in the calendar, or write it in Start |
+| **Several timers** with names, a pause and more minutes | Press the timer on the taskbar |
+| **The list of copies by kind,** and a page with the whole text, picture or list of files | The row under the search, then the eye on an entry or <kbd>Space</kbd> |
+| **Paste it another way:** in one line, in the other keyboard layout, a link without tracking | The page of the entry |
+| **Open a link on your phone** | The page of the link shows a code for the camera |
+| **The volume of one program** | The wheel over its button |
+| **Close windows with the mouse** in <kbd>Alt</kbd> <kbd>Tab</kbd> | The cross on a picture, or the middle button |
+| **Any month or year at once** in the calendar | Press the name of the month |
+| **The name of the keyboard layout** for a moment while the taskbar is hidden | Switch the layout |
+| **All keys on one page** | *Taskbar settings*, *Keys* |
+
+### New in Start
+
+| New | How to use it |
+|---|---|
+| **Dates:** which day it will be, or how many days are left | `in 45 days`, `until 1 September` |
+| **The time in other cities** | `time in Tokyo` |
+| **Colours:** a sample and the other ways to write one | `#8a7cff`, `rgb(138, 124, 255)` |
+| **Reminders** | `remind me tomorrow at 10 to call Ann` |
+| **Timers with a name** | `timer 10 tea` |
+
 ### New in Files
 
 | New | How to use it |
@@ -41,6 +70,20 @@ Everything is compared with 2.2.1. The installer updates an installed new_win an
 | Pictures that the *Gallery* reads while you scroll | Popped up | Come softly to their tile, and rise out of their folder |
 | An empty folder in several panes | Only one pane said so | Each one says so |
 | The window of all commands, <kbd>F1</kbd> | The first row was marked before you typed anything | Nothing is marked, and the field says what to type |
+| Previews of windows, small notices and the names of buttons | Were there at once and gone at once | Come and go softly |
+| A panel that gets higher or lower, for example the settings or the networks | Both pages were seen for a moment | One page turns into the other |
+| Quick settings, *Sound* and the mixer | Each had a width of its own | One width, and they take each other's place |
+| *Taskbar settings* | One long list | Groups with names |
+| The day under the mouse in the calendar | Its highlight was larger than the circle of today | Both have the same size |
+| <kbd>Win</kbd> <kbd>V</kbd> while the taskbar is hidden | The panel had two lower edges | It has one |
+| The installer | Did not say what it replaces | Names both versions, and shows what is new at the end |
+
+### Not tested yet
+
+- A reminder that falls into the sleep of the computer, and a window of a program that runs as administrator above the others.
+- The code of a link with the camera of a real phone. Another program read it correctly.
+- <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd> and <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> pressed on a real keyboard, and marks pasted into another program.
+- Everything that is listed below for 2.2.1.
 
 ## 2.2.1
 
@@ -107,7 +150,7 @@ The list stays in memory and is gone after a restart. Only pinned texts, links, 
 
 26 December 2026. Everything is compared with 2.0.0. The installer updates an installed new_win and keeps your settings.
 
-[Files](#files) &nbsp; [Quick look](#quick-look) &nbsp; [Task Manager](#task-manager) &nbsp; [Taskbar and Start](#taskbar-and-start) &nbsp; [Motion](#motion) &nbsp; [Fixed](#fixed) &nbsp; [Less work for the computer](#less-work-for-the-computer) &nbsp; [Not tested yet](#not-tested-yet-1)
+[Files](#files) &nbsp; [Quick look](#quick-look) &nbsp; [Task Manager](#task-manager) &nbsp; [Taskbar and Start](#taskbar-and-start) &nbsp; [Motion](#motion) &nbsp; [Fixed](#fixed) &nbsp; [Less work for the computer](#less-work-for-the-computer) &nbsp; [Not tested yet](#not-tested-yet-2)
 
 ### Files
 

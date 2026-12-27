@@ -77,7 +77,7 @@ The taskbar took over four more things from Windows: the list of what you copied
 </picture>
 </p>
 
-<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.2.1</b></a></p>
+<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.3.0</b></a></p>
 
 ## Start
 
@@ -105,7 +105,8 @@ Press the Windows key and type. Apps, files, settings and sums share one field, 
 - Pinned apps, folders and groups on as many pages as you need.
 - Of several apps that match, the one you open more often stands first. The count stays on this computer, and there is none when app launch tracking is off in the privacy settings of Windows.
 - File search only in the folders you allow. The list of names is kept in memory only.
-- Open windows are found by a word of their title, `github.com` opens the site, and `timer 10` counts down on the taskbar.
+- Open windows are found by a word of their title, `github.com` opens the site, and `timer 10 tea` counts down on the taskbar.
+- `remind me tomorrow at 10 to call Ann` makes a reminder. `in 45 days`, `time in Tokyo` and `#8a7cff` are answered at once.
 - A web search starts only when you press its button, in Google, Bing or DuckDuckGo.
 
 ## Files
@@ -138,6 +139,7 @@ Tabs, up to four folders side by side, colour labels and a gallery. Space opens 
 <summary><b>More about Files</b></summary>
 
 - **All commands** are in one window with <kbd>F1</kbd>: type a word or the keys, press <kbd>Enter</kbd>.
+- **What takes the room** in a folder is shown as a map with <kbd>Space</kbd>, and a Markdown file as a page.
 - **Copying** can be paused, shows the time left and goes on after a crash. A finished copy can be compared with its original. Moves, renames, labels and deletions can be taken back with <kbd>Ctrl</kbd> <kbd>Z</kbd>.
 - **Archives:** opens ZIP, 7Z, RAR and TAR (also GZ, BZ2, XZ and ZST), makes ZIP, 7Z and TAR, asks for the password of a protected ZIP and can test an archive for damage.
 - **Labels** (approved, review, draft, source) stay with a file when it is renamed or moved. The file itself is not changed.
@@ -213,7 +215,7 @@ Fourteen pages, and each answers one question: what is running, what starts with
 
 ## Taskbar
 
-Open windows, pinned apps, tray icons, language, network, sound and the calendar. It takes the place of the Windows taskbar while it runs. With it come the list of what you copied, large pictures of windows on <kbd>Alt</kbd> <kbd>Tab</kbd> and a card for a new screenshot. Each of the three can be left to Windows in the settings.
+Open windows, pinned apps, tray icons, language, network, sound and the calendar. It takes the place of the Windows taskbar while it runs. With it come the list of what you copied, large pictures of windows on <kbd>Alt</kbd> <kbd>Tab</kbd> and a card for a new screenshot. Each of the three can be left to Windows in the settings. You can draw on a screenshot, keep a picture or any window above the others, and be reminded once or every week.
 
 <p align="center"><img alt="The calendar, the sound panel and quick settings above the taskbar" src="docs/media/en/panels.webp" width="100%"></p>
 
@@ -237,6 +239,8 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 | <kbd>Win</kbd> <kbd>V</kbd> | What was copied: texts, links, colours, files and pictures |
 | <kbd>Alt</kbd> <kbd>Tab</kbd> | Large live pictures of all windows, with a search |
 | <kbd>Print Screen</kbd> | Choosing a part of the screen. The picture waits on a card above the taskbar |
+| <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> | A magnifier that copies the colour of any point on the screen |
+| <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd> | The window in front stays above the others, or no longer |
 | <kbd>Win</kbd> <kbd>1</kbd> to <kbd>9</kbd> | An app of the bar by its place |
 | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>1</kbd> to <kbd>9</kbd> | One more window of this app |
 | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Its last window, then the next one with each press |
@@ -317,14 +321,14 @@ Get-FileHash .\new_win-setup-x64.exe
 - *Show in folder* of some programs still opens Explorer.
 - HEIC, AVIF and JPEG XL pictures are listed without a preview. So is an SVG drawing with text, masks, patterns or filters in it: no picture is better than a wrong one.
 - A real phone, OneDrive folders and display scales between 125 and 175 % have not been tested by hand.
-- Some things that are new in 2.2.1 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
+- Some things that are new in 2.2.1 and 2.3.0 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
 - The interface has two languages: English, which it starts with, and Ukrainian. The gear in Start changes it later.
 
 Found something else? [Tell me about it](https://github.com/ynujeqax/new_win/issues/new). If new_win is useful to you, a star helps others find it.
 
 ## Privacy
 
-No account, no telemetry, and nothing is sent by itself. The program goes to the internet only when you press a button for it: *Check for updates* asks GitHub for the newest version, a web search or an address opens in your browser. The list of what you copied stays in memory, only what you pin is kept, encrypted. Your settings, pinned apps and the records of Task Manager stay in `%LOCALAPPDATA%\new_win`. The search history is off until you turn it on.
+No account, no telemetry, and nothing is sent by itself. The program goes to the internet only when you press a button for it: *Check for updates* asks GitHub for the newest version, a web search or an address opens in your browser. The list of what you copied stays in memory, only what you pin is kept, encrypted. Your settings, pinned apps, reminders and the records of Task Manager stay in `%LOCALAPPDATA%\new_win`. The search history is off until you turn it on.
 
 ## Build it yourself
 
