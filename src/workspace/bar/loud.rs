@@ -192,6 +192,51 @@ pub(super) mod tests {
     use super::*;
     use new_win::taskbar::audio::Target as Sound;
 
+    /// Silence opens a session of this program. Nobody hears it.
+    #[test]
+    #[ignore = "needs an output of sound"]
+    fn live_the_wheel_changes_only_the_sound_of_its_program() -> Result<()> {
+        use windows::Win32::{
+            Media::Audio::{
+                AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, IAudioClient,
+                IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia, eRender,
+            },
+            System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree},
+        };
+        let audio = Audio::connect()?;
+        let own = std::env::current_exe().unwrap();
+        let others = || {
+            let all = audio.snapshot(false, true, false).sessions;
+            let all = all.unwrap_or_default().into_iter();
+            let all = all.filter(|one| one.image.as_ref() != Some(&own));
+            all.map(|one| (one.name, one.level)).collect::<Vec<_>>()
+        };
+        let before = others();
+        unsafe {
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let output = all.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+            let client: IAudioClient = output.Activate(CLSCTX_ALL, None)?;
+            let format = client.GetMixFormat()?;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, format, None)?;
+            CoTaskMemFree(Some(format.cast()));
+            let (frames, sound) = (client.GetBufferSize()?, client.GetService());
+            let sound: IAudioRenderClient = sound?;
+            sound.GetBuffer(frames)?;
+            sound.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+            client.Start()?;
+            let app = AppKey::Image(own.clone());
+            let turn = |by| turn(&app, by, false).map(|now| now.level.percent);
+            let first = turn(0).expect("the session of this program");
+            assert_eq!(turn(-30), Some(first - 30));
+            assert_eq!(turn(30), Some(first));
+            client.Stop()?;
+        }
+        assert_eq!(others(), before);
+        let nobody = AppKey::Image(r"C:\nobody.exe".into());
+        assert!(turn(&nobody, -30, false).is_none());
+        Ok(())
+    }
+
     #[test]
     fn a_program_shows_its_volume_over_its_button() -> Result<()> {
         let mut win = Window::isolated(Surface::Bar)?;

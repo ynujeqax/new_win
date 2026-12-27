@@ -193,8 +193,19 @@ impl Volume {
         })
     }
 
-    #[cfg(not(any(test, feature = "test-profile")))]
+    /// Whether this process itself plays it.
+    fn own(&self) -> bool {
+        let Self::Session(v) = self else { return false };
+        let session = v.cast::<IAudioSessionControl2>();
+        let pid = session.and_then(|session| unsafe { session.GetProcessId() });
+        pid.is_ok_and(|pid| pid == std::process::id())
+    }
+
     fn set(&self, c: Change) -> bool {
+        // A test changes no sound but its own.
+        if cfg!(any(test, feature = "test-profile")) && !self.own() {
+            return false;
+        }
         let scalar = |n| f32::from(n) / 100.0;
         let event = std::ptr::null();
         unsafe {
@@ -208,10 +219,6 @@ impl Volume {
             }
             .is_ok()
         }
-    }
-    #[cfg(any(test, feature = "test-profile"))]
-    fn set(&self, _: Change) -> bool {
-        false
     }
 }
 
