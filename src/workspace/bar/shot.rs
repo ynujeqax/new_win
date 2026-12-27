@@ -227,7 +227,7 @@ impl Bar {
                     self.copies.list.remove(id);
                 }
                 // Something else can be there by now.
-                if !cfg!(any(test, feature = "test-profile")) && clipboard::sequence() == sequence {
+                if clipboard::sequence() == sequence {
                     clipboard::clear(win.handle);
                 }
                 self.hide_panel(win);

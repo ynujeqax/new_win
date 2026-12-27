@@ -18,6 +18,7 @@ use windows::{
             DataExchange::*,
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, ReleaseStgMedium},
+            StationsAndDesktops::{GetProcessWindowStation, GetUserObjectInformationW, UOI_NAME},
         },
         UI::Shell::{
             BHID_DataObject, CFSTR_DROPDESCRIPTION, DROPDESCRIPTION, DROPIMAGE_INVALID,
@@ -82,6 +83,22 @@ impl Drop for Block {
     }
 }
 
+/// A test has nothing to do with what the person copies. It only gets the
+/// clipboard of a window station of its own.
+pub fn allowed() -> bool {
+    if !cfg!(any(test, feature = "test-profile")) {
+        return true;
+    }
+    let mut name = [0u16; 64];
+    let size = size_of_val(&name) as u32;
+    let to = Some(name.as_mut_ptr().cast());
+    let known = unsafe {
+        GetProcessWindowStation()
+            .and_then(|s| GetUserObjectInformationW(HANDLE(s.0), UOI_NAME, to, size, None))
+    };
+    known.is_ok() && !words_of(&name).eq_ignore_ascii_case("WinSta0")
+}
+
 /// The clipboard, which nobody else can open until this is dropped.
 struct Opened;
 
@@ -89,6 +106,9 @@ impl Opened {
     /// Many programs look at every new thing in the clipboard and hold it for a
     /// moment.
     fn new(owner: HWND) -> Result<Self> {
+        if !allowed() {
+            return Err(Error::from_hresult(E_ACCESSDENIED));
+        }
         let mut tries = 0;
         loop {
             match unsafe { OpenClipboard(Some(owner)) } {
@@ -303,13 +323,13 @@ pub fn read_loose(owner: HWND) -> Result<Loose> {
 
 /// Up to the first U+0000, or all of it.
 fn words(text: &[u8]) -> String {
-    let units = text
-        .as_chunks()
-        .0
-        .iter()
-        .map(|&unit| u16::from_le_bytes(unit));
-    let units: Vec<u16> = units.take_while(|&unit| unit != 0).collect();
-    String::from_utf16_lossy(&units)
+    let units = text.as_chunks().0.iter();
+    words_of(&units.map(|&u| u16::from_le_bytes(u)).collect::<Vec<_>>())
+}
+
+fn words_of(units: &[u16]) -> String {
+    let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
 }
 
 /// A copy of what the open clipboard has in this format.

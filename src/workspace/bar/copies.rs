@@ -8,7 +8,10 @@ use super::{
     *,
 };
 use crate::{
-    clipboard::list::{self, Content, Copied, List, Picture, Pins, Store},
+    clipboard::{
+        self,
+        list::{self, Content, Copied, List, Picture, Pins, Store},
+    },
     theme::{self, size},
     workspace::{controls, window::Menu},
 };
@@ -596,8 +599,7 @@ impl Bar {
         if let Some(file) = std::env::var_os("NEW_WIN_TEST_COPIES") {
             self.copies.list = Pins::invented(file.as_ref());
         }
-        // A test has nothing to do with what the person copies.
-        if !win.primary() || cfg!(any(test, feature = "test-profile")) {
+        if !win.primary() || !clipboard::allowed() {
             return;
         }
         let options = win.bar_options();
@@ -965,7 +967,7 @@ impl Bar {
 
     fn paste_content(&mut self, win: &Window, content: Content, plain: bool) {
         self.hide_panel(win);
-        if cfg!(any(test, feature = "test-profile")) {
+        if !clipboard::allowed() {
             return;
         }
         let owner = win.handle.0 as usize;
@@ -977,7 +979,7 @@ impl Bar {
 
     /// Puts something into the clipboard and pastes it nowhere.
     pub(super) fn copy_content(&mut self, win: &Window, content: Content) {
-        if cfg!(any(test, feature = "test-profile")) {
+        if !clipboard::allowed() {
             return self.written(win, true);
         }
         let owner = win.handle.0 as usize;

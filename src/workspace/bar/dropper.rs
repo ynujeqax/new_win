@@ -421,7 +421,7 @@ impl Bar {
             return;
         };
         let content = Content::Text(hex(colour), Vec::new());
-        if cfg!(any(test, feature = "test-profile")) {
+        if !crate::clipboard::allowed() {
             return self.color_copied(win, colour, true);
         }
         let owner = win.handle.0 as usize;
