@@ -27,7 +27,7 @@ mod player;
 mod properties;
 mod sum;
 mod text;
-pub(super) use about::{About, Beside, FIRST, Found, Kind, Read};
+pub(super) use about::{About, Beside, FIRST, Found, Kind, Read, usual};
 pub(super) use links::Attributes;
 use links::LinkProperties;
 pub(super) use pages::Document;

@@ -146,8 +146,18 @@ fn a_folder_tells_what_was_measured_and_when() -> Result<()> {
     choose(&mut f, &win, "alpha");
     f.stop_size(&win);
     f.properties(&win);
-    assert!(fact(&win, "Measured").is_none() && fact(&win, "Application").is_none());
-    assert!(!win.value(PROPERTIES).contains('—'));
+    // The card has the places of what it reads from its first picture.
+    let titles = ["Size", "All files", "Size on disk", "Measured"];
+    assert!(titles.map(|title| fact(&win, title)) == titles.map(|_| Some("Reading…".into())));
+    assert!(fact(&win, "Application").is_none());
+    let before = f.facts.layout.get().unwrap();
+    f.stop_size(&win);
+    f.pane().begin_size();
+    f.pane_mut().finish_size(Measurement::Unavailable);
+    f.detail(&win);
+    assert_eq!(fact(&win, "Size").unwrap(), "Unavailable");
+    assert_eq!(fact(&win, "Measured").unwrap(), "—");
+    assert!(before.outline() == f.facts.layout.get().unwrap().outline());
     f.end_preview(&win);
     let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     let size = local::Size {
@@ -161,10 +171,9 @@ fn a_folder_tells_what_was_measured_and_when() -> Result<()> {
     f.pane_mut().finish_size(Measurement::Ready(size, time));
     f.properties(&win);
     let text = win.value(PROPERTIES);
-    assert_eq!(fact(&win, "All files").unwrap(), "3", "{text}");
+    assert_eq!(fact(&win, "All files").unwrap(), "3, skipped 2", "{text}");
     assert!(fact(&win, "Size").is_some() && fact(&win, "Size on disk").is_some());
     assert_eq!(fact(&win, "Measured"), local::full_date(time, false));
-    assert_eq!(fact(&win, "Skipped").unwrap(), "2");
     Ok(())
 }
 
@@ -176,7 +185,7 @@ fn the_card_of_a_folder_measures_it_also_when_only_commands_do() -> Result<()> {
     choose(&mut f, &win, "alpha");
     assert!(!f.size_requested());
     f.properties(&win);
-    assert!(fact(&win, "Size").is_some_and(|size| size.contains("Calculating")));
+    assert_eq!(fact(&win, "Size").unwrap(), "Reading…");
     until(&mut f, &win, |f| !f.size_requested());
     let text = win.value(PROPERTIES);
     assert_eq!(fact(&win, "Size").unwrap(), "700 bytes", "{text}");
@@ -265,7 +274,7 @@ fn the_content_of_a_file_comes_later_as_a_group() -> Result<()> {
     choose(&mut f, &win, "a.txt");
     f.properties(&win);
     let before = f.facts.layout.get().unwrap();
-    assert!(fact(&win, "Lines").is_none() && fact(&win, "Application").is_none());
+    assert!(fact(&win, "Lines") == Some("Reading…".into()));
     read(&mut f, &win);
     assert!(f.facts_shown());
     let after = f.facts.layout.get().unwrap();

@@ -342,6 +342,7 @@ const READ_TIMER: usize = 14;
 const CHOICE_TIMER: usize = 15;
 const COPIED_TIMER: usize = 16;
 const FILM_TIMER: usize = 17;
+const WAIT_TIMER: usize = 18;
 const COLUMNS: [Column; 6] = [
     Column::Name,
     Column::Kind,
@@ -405,6 +406,8 @@ fn open_window(path: PathBuf, select: Option<OsString>, expected: Option<Item>) 
 const OPENING: Duration = Duration::from_millis(120);
 /// How long the old page stays for the next folder.
 const READING: Duration = Duration::from_millis(100);
+/// Less than one picture of the display lasts.
+const FRAME: Duration = Duration::from_millis(12);
 /// How long the old page stays for the thumbnails of the next one.
 const TURNING: Duration = Duration::from_millis(60);
 /// A file chosen sooner than this after the last one was shown is passed by
@@ -717,6 +720,7 @@ impl Files {
                 // The native list has its final selection only then.
                 crate::workspace::window::emit(Event::Timer(CHOICE_TIMER));
             }
+            self.panel.keep_places(self.passing);
         }
         self.detail(win);
     }
@@ -1278,6 +1282,7 @@ impl Screen for Files {
                         | OFFER_TIMER
                         | READ_TIMER
                         | CHOICE_TIMER
+                        | WAIT_TIMER
                 )
         ) {
             self.hint.dismiss(win);
@@ -1338,6 +1343,7 @@ impl Screen for Files {
             Event::Timer(CHOICE_TIMER) => self.await_choice(win),
             Event::Timer(ABOUT_TIMER) => self.read_about(win),
             Event::Timer(OFFER_TIMER) => self.offer_timer(win),
+            Event::Timer(WAIT_TIMER) => self.wait_timer(win),
             Event::BeginDrag(SAVED, row) => self.start_saved_drag(win, row),
             Event::Timer(SAVED_SCROLL_TIMER) if self.dragging_pin() => self.scroll_pin_drag(win),
             Event::Timer(SAVED_SCROLL_TIMER) => self.scroll_saved_drag(win),

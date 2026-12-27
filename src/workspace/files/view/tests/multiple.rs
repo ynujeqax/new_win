@@ -345,8 +345,8 @@ fn details_and_properties_count_known_bytes_in_both_languages_without_io() -> Re
     f.select_all_rows(&win, LIST);
     assert_eq!(win.value(INFO + 1), "3 files · 1 folder");
     assert_eq!(win.value(INFO + 2), "9 B");
-    assert_eq!(win.value(INFO + 3), "Known for 3 of 4");
-    assert_eq!(win.value(INFO + 4), "Mixed");
+    assert_eq!(win.value(INFO + 3), "Mixed");
+    assert_eq!(win.value(INFO + 4), "3 of 4");
     assert!(win.value(STATUS).contains("4 of 4"));
     assert!(f.enter(&win, LIST, true));
     let text = win.value(PROPERTIES);
@@ -413,12 +413,12 @@ fn group_sums_ignore_partial_results_and_do_not_wrap() -> Result<()> {
         f.select(&win, LIST);
         assert!(!f.size_requested());
         if partial {
-            assert_eq!(win.value(INFO + 2), "Size unknown");
-            assert_eq!(win.value(INFO + 3), "Known for 0 of 2");
+            assert_eq!(win.value(INFO + 2), "Unknown");
+            assert_eq!(win.value(INFO + 4), "0 of 2");
         }
     }
     f.select_all_rows(&win, LIST);
-    assert_eq!(win.value(INFO + 3), "Known for 4 of 5");
+    assert_eq!(win.value(INFO + 4), "4 of 5");
     assert_eq!(
         f.pane().group_summary().unwrap().bytes,
         u128::from(u64::MAX) + 9

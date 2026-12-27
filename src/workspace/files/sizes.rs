@@ -49,7 +49,47 @@ pub(super) struct Auto {
     pub(super) store: Option<Store>,
 }
 
+/// What the details can tell about the size of the chosen folder.
+pub(super) enum Amount {
+    /// Measured at this time, and whether the folder has changed since.
+    Known(local::Size, SystemTime, bool),
+    Coming,
+    /// Why there is none.
+    Without(&'static str),
+    /// Nothing measures this folder without a command.
+    Never,
+}
+
 impl Files {
+    pub(super) fn chosen_size(&self, win: &Window) -> Amount {
+        Amount::Without(match self.pane().measurement() {
+            Some(Measurement::Ready(size, time)) => return Amount::Known(size, time, false),
+            Some(Measurement::Old(size, time)) => return Amount::Known(size, time, true),
+            _ if self.size_requested() => return Amount::Coming,
+            Some(Measurement::Stopped) => win.tr("Stopped", "Зупинено"),
+            Some(Measurement::Busy) => win.tr("Busy · try again", "Зайнято · повторіть пізніше"),
+            Some(Measurement::Unavailable) => win.tr("Unavailable", "Недоступно"),
+            None if self.sizes.later && self.queue.working() => {
+                win.tr("After copying", "Після копіювання")
+            }
+            None if self.sizes.later => return Amount::Coming,
+            None => return Amount::Never,
+        })
+    }
+
+    /// The chosen folders are measured by a command.
+    pub(super) fn measuring_group(&self) -> bool {
+        self.pane().grouped() && self.batch().is_some()
+    }
+
+    /// A person rests on this folder, so nothing is left to wait for.
+    pub(super) fn hurry_size(&mut self, win: &Window) {
+        if self.size_due.is_some() {
+            self.size_due = Some(Instant::now());
+            self.size_timer(win);
+        }
+    }
+
     pub(super) fn can_measure(&self) -> bool {
         let pane = self.pane();
         (self.preview.is_none() || self.facts_shown())
@@ -147,7 +187,12 @@ impl Files {
     pub(super) fn resume_size(&mut self, win: &Window) {
         if self.sizes.later && self.calm(win) {
             self.schedule_size(win);
+            self.panel.wake(win);
         }
+    }
+
+    pub(super) fn size_later(&self) -> bool {
+        self.sizes.later
     }
 
     pub(super) fn size_command(&mut self, win: &Window, id: u16) {

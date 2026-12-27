@@ -129,9 +129,10 @@ impl Pane {
         } else {
             format!("{} · {amount}", win.tr("Known size", "Відомий розмір"))
         };
-        if sum.known < total {
-            lines[3] = format!(
-                "{} {} {} {total}",
+        // The others can only be measured.
+        if folders > 0 {
+            lines[4] = format!(
+                "{} · {} {} {total}",
                 win.tr("Known for", "Відомо для"),
                 sum.known,
                 win.tr("of", "із")
@@ -145,8 +146,7 @@ impl Pane {
                 .map(|e| view::entry_type(win, e))
                 .unwrap_or_default()
         };
-        let type_line = format!("{} · {kind}", win.tr("Type", "Тип"));
-        lines[if sum.known == total { 3 } else { 4 }] = type_line;
+        lines[3] = format!("{} · {kind}", win.tr("Type", "Тип"));
         if sum.known > 0 && sum.bytes >= 1024 {
             let n = u64::try_from(sum.bytes).unwrap_or(u64::MAX);
             let unit = win.noun(n, ["byte", "bytes"], ["байт", "байти", "байтів"]);

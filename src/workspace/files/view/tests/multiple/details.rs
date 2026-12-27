@@ -68,7 +68,10 @@ fn a_split_keeps_the_chosen_file_in_the_lower_pane() -> Result<()> {
 
 use super::picture::choose;
 use new_win::start::settings::Language;
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, SystemTime},
+};
 
 // Drain only view notifications, like the window pump after a selection.
 pub(super) fn settle(win: &Window, f: &mut Files) -> Result<()> {
@@ -174,9 +177,12 @@ fn current_details_and_copyable_properties_share_original_fields() -> Result<()>
     assert!(!f.thumbnails.running());
     f.end_preview(&win);
     choose(&mut f, &win, "Dial.jpg");
-    assert!(win.value(DETAIL_PROFILE).is_empty() && win.value(DETAIL_DENSITY).is_empty());
-    assert_eq!(win.value(DETAIL_PIXELS), "Читаю…");
+    // Every row that a picture can have is there with a bar for its value.
+    for id in [DETAIL_PIXELS, DETAIL_PROFILE, DETAIL_DEPTH, DETAIL_DENSITY] {
+        assert!(win.value(id) == "Читаю…" && win.placed(id).is_some());
+    }
     settle(&win, &mut f)?;
+    assert!(win.value(DETAIL_PROFILE).is_empty() && win.value(DETAIL_DENSITY).is_empty());
     assert_eq!(win.value(DETAIL_PIXELS), "16 × 24 px, повернуто на 90°");
     assert_eq!(win.value(DETAIL_DEPTH), "8 біт/канал");
     f.event(&win, Event::Button(DETAIL_THUMB))?;
@@ -362,19 +368,129 @@ fn what_is_only_in_the_cloud_is_not_called_broken() -> Result<()> {
     Ok(())
 }
 
+/// The places of the values, of their names and of what is below them.
+fn places(win: &Window) -> Vec<(u16, Option<[i32; 4]>)> {
+    let ids = (INFO..TAB).chain(DETAIL_CLOSE..PICTURE);
+    ids.map(|id| (id, win.placed(id))).collect()
+}
+
 #[test]
-fn a_failed_measurement_is_told_first_in_the_strip_and_not_during_the_next() -> Result<()> {
+fn the_rows_of_a_folder_stay_where_they_are_while_it_is_measured() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("rows")?;
+    let folder = sample.0.join("folder");
+    for n in 0..8 {
+        fs::create_dir(folder.join(format!("sub {n}")))?;
+    }
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    let size = local::Size {
+        bytes: 2048,
+        on_disk: Some(4096),
+        files: 3,
+        skipped: 2,
+        partial: false,
+    };
+    // Beside the list, and along the bottom below two panes.
+    for (w, h, split) in [(1584, 960, false), (1184, 896, false), (1400, 896, true)] {
+        win.resize_hidden(w, h)?;
+        f.change(&win, if split { SPLIT } else { MERGE });
+        choose(&mut f, &win, "a.txt");
+        choose(&mut f, &win, "folder");
+        f.event(&win, Event::GalleryViewport)?;
+        f.event(&win, Event::Timer(ABOUT_TIMER))?;
+        read_until(&mut f, &win, || win.value(DETAIL_COUNTS) == "8 folders")?;
+        let waits = [INFO + 2, DETAIL_PROFILE, DETAIL_PIXELS, INFO + 4];
+        assert_eq!(waits.map(|id| win.value(id)), ["Calculating…"; 4], "{w}");
+        let before = places(&win);
+        for answer in [
+            None,
+            Some(Measurement::Ready(size, SystemTime::now())),
+            Some(Measurement::Unavailable),
+            Some(Measurement::Busy),
+        ] {
+            f.stop_size(&win);
+            f.pane().begin_size();
+            if let Some(answer) = answer {
+                f.pane_mut().finish_size(answer);
+            }
+            f.detail(&win);
+            assert!(
+                places(&win) == before,
+                "{w}, answer {}",
+                win.value(INFO + 2)
+            );
+        }
+        // While the folder is measured again the last answer stays.
+        f.pane_mut()
+            .finish_size(Measurement::Ready(size, SystemTime::now()));
+        let row = f.pane().selected();
+        f.pane().begin_size_of(row);
+        f.pane_mut()
+            .finish_size(Measurement::Old(size, SystemTime::now()));
+        f.pane().begin_size();
+        f.detail(&win);
+        assert!(places(&win) == before && win.value(INFO + 2) == "At least 2 KB");
+        f.stop_size(&win);
+        f.pane().begin_size();
+        f.pane_mut().finish_size(Measurement::Stopped);
+    }
+    Ok(())
+}
+
+/// A slow file has shown its empty places, so every row stays.
+#[test]
+fn the_rows_of_a_slow_file_stay_where_they_are() -> Result<()> {
+    let (sample, win, mut f) = sample("slow")?;
+    fs::write(sample.0.join("one.txt"), "one line")?;
+    fs::write(sample.0.join("empty.txt"), "")?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    for name in ["one.txt", "empty.txt", "Dial.jpg", "Broken.png", "b.pdf"] {
+        for kept in [true, false] {
+            choose(&mut f, &win, "folder");
+            f.about = None;
+            choose(&mut f, &win, name);
+            f.panel.keep_places(kept);
+            let before = places(&win);
+            settle(&win, &mut f)?;
+            f.event(&win, Event::Timer(ABOUT_TIMER))?;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while f.reads_about(&win) {
+                assert!(Instant::now() < deadline, "{name}");
+                f.ready(&win);
+                std::thread::yield_now();
+            }
+            let rows = |all: &[(u16, Option<[i32; 4]>)]| {
+                let keys = |id| (DETAIL_KEY..PICTURE).contains(&id);
+                let rows = all.iter().filter(|(id, at)| keys(*id) && at.is_some());
+                rows.map(|(id, _)| win.value(*id)).collect::<Vec<_>>()
+            };
+            let (first, last) = (rows(&before), rows(&places(&win)));
+            if kept {
+                assert_eq!(first, last, "{name}");
+                assert!(
+                    before.contains(&(DETAIL_THUMB, win.placed(DETAIL_THUMB))),
+                    "{name}"
+                );
+            }
+            assert!(kept || !last.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_measurement_keeps_the_rows_and_is_not_told_during_the_next() -> Result<()> {
     let (_sample, win, mut f) = Sample::open("measure-again")?;
     choose(&mut f, &win, "folder");
-    let failed = "Could not measure the folder";
+    f.stop_size(&win);
+    let failed = "Unavailable";
     let has = |title: &str| (DETAIL_KEY..PICTURE).any(|id| win.value(id) == title);
     f.pane().begin_size();
     f.pane_mut().finish_size(Measurement::Unavailable);
     f.detail(&win);
     assert_eq!(win.value(INFO + 2), failed);
-    // It does not break the column of values.
-    let bottom = |id| win.placed(id).map(|[_, y, _, h]| y + h).unwrap();
-    assert!(bottom(INFO + 2) > bottom(INFO + 3) && !has("Size"));
+    assert!(has("Size") && has("Measured") && win.value(INFO + 4) == "—");
     f.pane().begin_size();
     f.detail(&win);
     assert!(win.value(INFO + 2) == "Calculating…" && has("Size"));
@@ -409,7 +525,8 @@ fn a_chosen_folder_shows_its_first_rows_under_the_same_head_as_a_file() -> Resul
     choose(&mut f, &win, "folder");
     f.event(&win, Event::GalleryViewport)?;
     assert_eq!(win.value(DETAIL_COUNTS), "Reading…");
-    assert!(win.placed(DETAIL_ROW).is_none());
+    // Three bars stand where its rows will be.
+    assert!(win.placed(DETAIL_ROW + 2).is_some() && win.placed(DETAIL_ROW + 3).is_none());
     let read = |f: &mut Files| -> Result<()> {
         f.event(&win, Event::Timer(ABOUT_TIMER))?;
         let deadline = Instant::now() + Duration::from_secs(8);

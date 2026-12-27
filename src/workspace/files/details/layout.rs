@@ -13,6 +13,9 @@ const COUNTED: i32 = 48;
 const LINE: i32 = 18;
 const CARD: i32 = 24;
 
+/// The rows of a folder that is still read.
+pub(super) const LATE_ROWS: usize = 3;
+
 /// What is under the fields.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum End {
@@ -38,6 +41,8 @@ pub(super) enum Fill {
     },
     /// The first rows of a chosen folder, and how many it has.
     Inside { rows: usize, all: usize },
+    /// The same while the folder is read.
+    Late,
     /// The first lines of a text.
     Lines(usize),
 }
@@ -59,13 +64,14 @@ pub(super) struct Shape {
     /// The width of the label with its arrow.
     pub label: i32,
     pub uk: bool,
-    pub fields: [Option<(u16, &'static str)>; (PICTURE - DETAIL_KEY) as usize],
+    /// The last part says whether the value is still read.
+    pub fields: [Option<(u16, &'static str, bool)>; (PICTURE - DETAIL_KEY) as usize],
 }
 
 impl Shape {
     pub(super) fn of(fields: &[Field]) -> Self {
         let shape = Self {
-            fields: std::array::from_fn(|i| fields.get(i).map(|f| (f.id, f.title))),
+            fields: std::array::from_fn(|i| fields.get(i).map(|f| (f.id, f.title, f.waits))),
             ..Default::default()
         };
         debug_assert!(fields.len() <= shape.fields.len());
@@ -89,6 +95,9 @@ struct Layout<'a> {
     win: &'a Window,
     used: [bool; PICTURE as usize],
     shape: Shape,
+    /// The bars in the places of the values that are still read.
+    bars: Vec<(u16, Bar)>,
+    strength: u8,
 }
 
 impl Layout<'_> {
@@ -100,6 +109,22 @@ impl Layout<'_> {
     fn label(&mut self, id: u16, kind: Text, rect: [i32; 4]) {
         self.win.lettering(id, kind);
         self.put(id, rect);
+    }
+
+    fn late(&mut self, id: u16, bar: Bar, rect: [i32; 4]) {
+        self.bars.push((id, bar));
+        self.label(id, Text::Waits(bar, self.strength), rect);
+    }
+
+    /// A value, or a bar in its place. The bars are not all as wide, so they
+    /// look like values.
+    fn value(&mut self, field: &Field, kind: Text, bar: fn(i32) -> Bar, rect: [i32; 4]) {
+        if field.waits {
+            let wide = [58, 44, 66, 82][field.id as usize % 4];
+            self.late(field.id, bar(wide), rect);
+        } else {
+            self.label(field.id, kind, rect);
+        }
     }
 
     /// The label as a button. Its arrow ends in line with the values above it.
@@ -208,7 +233,7 @@ impl Layout<'_> {
             } else {
                 Text::SideValue
             };
-            self.label(field.id, style, [x + 119, y, w - 119, 25]);
+            self.value(field, style, Bar::End, [x + 119, y, w - 119, 25]);
         }
         let mut y = start + 29 * fields.len().min(capacity) as i32;
         if let Some(field) = label.first() {
@@ -257,6 +282,16 @@ impl Layout<'_> {
                     }
                 }
             }
+            Fill::Late if y + COUNTED <= end => {
+                self.label(DETAIL_INSIDE, Text::SideTitle, [x, y, w, 24]);
+                self.late(DETAIL_COUNTS, Bar::Start(72), [x, y + 24, w, 19]);
+                y += COUNTED;
+                let room = ((end - y) / ROW) as usize;
+                for (n, wide) in (0..room as i32).zip([96, 132, 84]) {
+                    self.late(DETAIL_ROW + n as u16, Bar::Row(wide), row(y + n * ROW, ROW));
+                }
+            }
+            Fill::Late => {}
             Fill::Inside { rows, all } => {
                 if y + COUNTED > end {
                     return;
@@ -321,7 +356,11 @@ impl Layout<'_> {
             let length = (a.width - 132 - wide).clamp(120, 260);
             let status = name + length + 12;
             self.label(INFO, Text::SideTitle, [name, y + 19, length, 22]);
-            self.label(line, Text::SideKind, [name, y + 41, length, 18]);
+            let place = [name, y + 41, length, 18];
+            match fields.iter().find(|f| f.id == line) {
+                Some(field) => self.value(field, Text::SideKind, Bar::Start, place),
+                None => self.label(line, Text::SideKind, place),
+            }
             win.place(STATUS, status, y + 13, end - status, 52);
             return;
         }
@@ -347,7 +386,7 @@ impl Layout<'_> {
             if field.id == DETAIL_LABEL {
                 self.put(field.id, [next - 6, y + 38, shape.label.min(150), 23]);
             } else {
-                self.label(field.id, Text::Fact, [next, y + 38, 144, 23]);
+                self.value(field, Text::Fact, Bar::Start, [next, y + 38, 144, 23]);
             }
             next += 152;
         }
@@ -366,10 +405,15 @@ impl Files {
         if old.is_some() {
             win.turn_page();
         }
+        // The bars that are there already go on as they are.
+        let since = self.panel.since.get().filter(|_| old.is_some());
+        self.panel.since.set(since);
         let mut layout = Layout {
             win,
             used: [false; PICTURE as usize],
             shape,
+            bars: Vec::new(),
+            strength: self.panel.strength(win.animations() && !self.size_later()),
         };
         let area = self.area(win);
         if let Some(side) = self.side_panel(win) {
@@ -381,6 +425,7 @@ impl Files {
         }
         shape.first = self.panel.first.get();
         self.panel.layout.set(Some(shape));
+        self.panel.waits(win, layout.bars);
         let focus = win.focused();
         for id in (INFO..TAB).chain(DETAIL_CLOSE..PICTURE) {
             if !layout.used[id as usize] {

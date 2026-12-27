@@ -155,6 +155,16 @@ pub struct Parts {
     pub status: bool,
 }
 
+/// Where the bar of a value that is still read lies, and how wide it is.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Bar {
+    /// At the right end, in the column of values.
+    End(i32),
+    Start(i32),
+    /// The sign and the name of a row.
+    Row(i32),
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Text {
     #[default]
@@ -212,6 +222,9 @@ pub enum Text {
     Hint,
     Fact,
     SideTitle,
+    /// A bar in the place of a value that is still read, which `Bar` says.
+    /// Its text is for a screen reader. The strength goes up to 255.
+    Waits(Bar, u8),
     /// The same row as `Face::Part` when it is no button.
     SidePart {
         glyph: &'static str,

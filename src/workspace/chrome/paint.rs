@@ -1161,6 +1161,7 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
         | Text::SideValue
         | Text::SidePart { .. }
         | Text::SideLines
+        | Text::Waits(..)
         | Text::Hint
         | Text::Fact => floor(dc, rc, corner, t, dpi, t.side),
         _ => floor(dc, rc, corner, t, dpi, t.panel),
@@ -1178,7 +1179,7 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
         | Text::SideFolder
         | Text::SideKind => (t.note, t.muted),
         Text::CenterNote | Text::Lead => (t.body, t.muted),
-        Text::SideKey => (t.note, t.faint),
+        Text::SideKey | Text::Waits(..) => (t.note, t.faint),
         Text::Hint => (t.hint, t.faint),
         Text::Fact => (t.strong, t.text),
         Text::Strip => (t.strong, pick(t, STRIP.mark, t.text)),
@@ -1218,6 +1219,36 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
             }
         }
         Text::StatusEnd => label(dc, rc, text, font, color, DT_RIGHT),
+        // High contrast has no quiet colours, so the word stands there.
+        Text::Waits(bar, _) if t.contrast => {
+            let align = match bar {
+                Bar::End(_) => DT_RIGHT,
+                _ => DT_LEFT,
+            };
+            label(dc, rc, text, font, color, align);
+        }
+        Text::Waits(bar, strength) => {
+            let middle = (rc.top + rc.bottom) / 2;
+            let color = crate::theme::rgba(0xffffff00 | (u32::from(strength) * 0x1c / 255));
+            let draw = |left: i32, wide: i32, high: i32| {
+                let top = middle - p(high) / 2;
+                let area = RECT {
+                    left,
+                    top,
+                    right: (left + p(wide)).min(rc.right),
+                    bottom: top + p(high),
+                };
+                crate::ink::rounded(dc, area, p(high.min(8)), color);
+            };
+            match bar {
+                Bar::End(wide) => draw(rc.right - p(wide), wide, 8),
+                Bar::Start(wide) => draw(rc.left, wide, 8),
+                Bar::Row(wide) => {
+                    draw(rc.left + p(8), 16, 16);
+                    draw(rc.left + p(32), wide, 8);
+                }
+            }
+        }
         Text::SidePart { glyph, tint, share } => {
             part(dc, rc, (glyph, tint), share, text, None, (t, dpi));
         }

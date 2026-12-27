@@ -2,12 +2,13 @@
 //! Unicode text even when only a shortened caption fits on the screen.
 use super::*;
 use crate::workspace::{
-    chrome::{Area, Face, Shown, Text},
-    controls::{self, Button},
+    chrome::{Area, Bar, Face, Shown, Text},
+    controls::{self, Button, picture::Fact},
 };
 use gallery::DetailImage;
 use new_win::{files, native::local::image::Depth};
-use preview::{About, Found, Kind};
+use preview::{About, Found, Kind, usual};
+use sizes::Amount;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -16,7 +17,7 @@ use std::{
 use windows::Win32::{Graphics::Gdi::ScreenToClient, UI::WindowsAndMessaging::MSG};
 mod layout;
 mod makeup;
-use layout::{End, Fill, Shape};
+use layout::{End, Fill, LATE_ROWS, Shape};
 pub(super) use makeup::{LARGEST, PARTS};
 
 pub(super) const DOCK_WIDTH: i32 = 640 + 318;
@@ -44,12 +45,66 @@ pub(super) struct Panel {
     language: Cell<Option<bool>>,
     layout: Cell<Option<Shape>>,
     makeup: RefCell<Option<makeup::Kept>>,
+    /// The empty places of this choice were on show, so its rows stay there,
+    /// and the place of its picture too.
+    kept: Cell<bool>,
+    pictured: Cell<bool>,
+    /// The places whose values are still read, and since when there are some.
+    waiting: RefCell<Vec<(u16, Bar)>>,
+    since: Cell<Option<Instant>>,
 }
+
+/// A value that comes sooner takes its place without a bar before it.
+const SOON: Duration = Duration::from_millis(160);
+/// The bars become visible in this time and then breathe slowly.
+const RISE: Duration = Duration::from_millis(240);
+const BREATH: Duration = Duration::from_millis(1800);
+const STEP: u32 = 60;
 
 impl Panel {
     pub(super) fn reset(&self) {
         self.first.set(0);
         self.wheel.set(0);
+        self.kept.set(false);
+        self.pictured.set(false);
+    }
+
+    pub(super) fn keep_places(&self, on: bool) {
+        self.kept.set(on);
+    }
+
+    /// How strong the bars are now.
+    fn strength(&self, moves: bool) -> u8 {
+        let shown = self.since.get().map_or(Duration::ZERO, |at| at.elapsed());
+        let shown = shown.saturating_sub(SOON);
+        let share = match moves {
+            _ if shown.is_zero() => 0.,
+            false => 1.,
+            true if shown < RISE => shown.as_secs_f32() / RISE.as_secs_f32(),
+            true => {
+                let turn = (shown - RISE).as_secs_f32() / BREATH.as_secs_f32();
+                0.75 + 0.25 * (turn * std::f32::consts::TAU).cos()
+            }
+        };
+        // Fewer steps than the eye can tell apart need less painting.
+        (share * 25.).round() as u8 * 10
+    }
+
+    pub(super) fn wake(&self, win: &Window) {
+        if !self.waiting.borrow().is_empty() {
+            win.timer(WAIT_TIMER, STEP);
+        }
+    }
+
+    fn waits(&self, win: &Window, waiting: Vec<(u16, Bar)>) {
+        if waiting.is_empty() {
+            self.since.set(None);
+            win.stop_timer(WAIT_TIMER);
+        } else if self.since.get().is_none() {
+            self.since.set(Some(Instant::now()));
+            win.timer(WAIT_TIMER, SOON.as_millis() as u32 + 1);
+        }
+        self.waiting.replace(waiting);
     }
 
     pub(super) fn invalidate(&self) {
@@ -103,12 +158,73 @@ pub(super) struct Field {
     id: u16,
     pub title: &'static str,
     pub value: String,
+    /// The value is still read. Its place is there, so nothing moves later.
+    pub waits: bool,
 }
 
 impl Field {
     fn new(id: u16, title: &'static str, value: String) -> Self {
-        Self { id, title, value }
+        Self {
+            id,
+            title,
+            value,
+            waits: false,
+        }
     }
+
+    fn late(win: &Window, id: u16, title: &'static str) -> Self {
+        Self {
+            waits: true,
+            ..Self::new(id, title, win.tr("Reading…", "Читаю…").into())
+        }
+    }
+}
+
+/// The value of a row that keeps its place without one.
+const NONE: &str = "—";
+
+/// What the content of a file tells, in this order.
+const TOLD: [u16; 7] = [
+    DETAIL_PIXELS,
+    DETAIL_PROFILE,
+    DETAIL_DEPTH,
+    DETAIL_DENSITY,
+    DETAIL_TAGS,
+    DETAIL_TAGS + 1,
+    DETAIL_TAGS + 2,
+];
+
+fn late(win: &Window, titles: &[&'static str]) -> Vec<Field> {
+    let ids = TOLD.into_iter();
+    ids.zip(titles)
+        .map(|(id, title)| Field::late(win, id, title))
+        .collect()
+}
+
+/// The rows of a file after their empty places were on show: each one stays
+/// where it was, also without an answer.
+fn in_place(win: &Window, titles: &[&'static str], mut fields: Vec<Field>) -> Vec<Field> {
+    let why = fields.pop_if(|f| f.title.is_empty() && !titles.is_empty());
+    let mut rows = Vec::new();
+    for title in titles {
+        let told = fields.iter().position(|f| f.title == *title);
+        rows.push(match told {
+            Some(n) => fields.remove(n),
+            None => Field::new(0, title, NONE.into()),
+        });
+    }
+    if let (Some(why), Some(first)) = (why, rows.first_mut()) {
+        // The whole sentence has no room in the column of values.
+        first.value = match why.value == unread(win) {
+            true => win.tr("Unavailable", "Недоступно").into(),
+            false => why.value,
+        };
+    }
+    rows.append(&mut fields);
+    for (row, id) in rows.iter_mut().zip(TOLD) {
+        row.id = id;
+    }
+    rows
 }
 
 fn common_text(win: &Window, common: labels::Common) -> (&'static str, Option<u32>) {
@@ -125,16 +241,21 @@ fn pixels_title(win: &Window) -> &'static str {
     win.tr("Dimensions", "Ширина × висота")
 }
 
+fn image_titles(win: &Window) -> [&'static str; 4] {
+    [
+        pixels_title(win),
+        win.tr("Color space", "Простір кольорів"),
+        win.tr("Bit depth", "Бітність"),
+        win.tr("Resolution", "Роздільність"),
+    ]
+}
+
 fn image_fields(win: &Window, image: &DetailImage) -> Vec<Field> {
     let mut fields = Vec::new();
-    let pixels = pixels_title(win);
+    let [pixels, space, bits, density] = image_titles(win);
     match image {
         DetailImage::None => {}
-        DetailImage::Reading => fields.push(Field::new(
-            DETAIL_PIXELS,
-            pixels,
-            win.tr("Reading…", "Читаю…").into(),
-        )),
+        DetailImage::Reading => fields = late(win, &image_titles(win)),
         DetailImage::Done(Err(kind)) => {
             let message = match kind {
                 io::ErrorKind::PermissionDenied => {
@@ -160,11 +281,7 @@ fn image_fields(win: &Window, image: &DetailImage) -> Vec<Field> {
                 format!("{w} × {h} px{turned}"),
             ));
             if tile.encoding.srgb {
-                fields.push(Field::new(
-                    DETAIL_PROFILE,
-                    win.tr("Color space", "Простір кольорів"),
-                    "sRGB".into(),
-                ));
+                fields.push(Field::new(DETAIL_PROFILE, space, "sRGB".into()));
             }
             if let Some(depth) = tile.encoding.depth {
                 let (n, unit) = match depth {
@@ -177,18 +294,11 @@ fn image_fields(win: &Window, image: &DetailImage) -> Vec<Field> {
                 } else {
                     ""
                 };
-                fields.push(Field::new(
-                    DETAIL_DEPTH,
-                    win.tr("Bit depth", "Бітність"),
-                    format!("{n} {unit}{alpha}"),
-                ));
+                let value = format!("{n} {unit}{alpha}");
+                fields.push(Field::new(DETAIL_DEPTH, bits, value));
             }
             if let Some(ppi) = tile.encoding.ppi {
-                fields.push(Field::new(
-                    DETAIL_DENSITY,
-                    win.tr("Resolution", "Роздільність"),
-                    format!("{ppi} ppi"),
-                ));
+                fields.push(Field::new(DETAIL_DENSITY, density, format!("{ppi} ppi")));
             }
         }
     }
@@ -203,74 +313,70 @@ fn cloud(win: &Window) -> &'static str {
     win.tr("Only in the cloud", "Лише в хмарі")
 }
 
-/// The size of a folder and the number of files at all its levels, which is
-/// not the number of files directly inside.
-pub(super) fn folder_size(
-    win: &Window,
-    line: &str,
-    measurement: Option<Measurement>,
-) -> Vec<Field> {
-    let title = win.tr("Size", "Розмір");
-    match measurement {
-        Some(Measurement::Unavailable) => {
-            let text = win.tr(
-                "Could not measure the folder",
-                "Не вдалося обчислити розмір",
-            );
-            vec![Field::new(INFO + 2, "", text.into())]
+/// The size of a folder, the number of files at all its levels, which is not
+/// the number of files directly inside, the space on the disk and the time of
+/// the measurement. All four are there from the first moment.
+pub(super) fn folder_size(win: &Window, line: &str, sized: &Amount) -> Vec<Field> {
+    let old = matches!(sized, Amount::Known(_, _, true));
+    let rows = [
+        (INFO + 2, win.tr("Size", "Розмір")),
+        (DETAIL_PROFILE, win.tr("All files", "Усіх файлів")),
+        (DETAIL_PIXELS, win.tr("Size on disk", "На диску")),
+        match old {
+            true => (INFO + 4, win.tr("Out of date", "Застаріло")),
+            false => (INFO + 4, win.tr("Measured", "Обчислено")),
+        },
+    ];
+    let values = match sized {
+        Amount::Never => return Vec::new(),
+        Amount::Coming => {
+            let late = rows.map(|(id, title)| Field {
+                value: line.into(),
+                ..Field::late(win, id, title)
+            });
+            return late.into();
         }
-        Some(Measurement::Ready(size, _) | Measurement::Old(size, _)) => {
+        Amount::Without(why) => [why, NONE, NONE, NONE].map(String::from),
+        Amount::Known(size, time, _) => {
             let amount = line.split_once("  ·  ").map_or(line, |(amount, _)| amount);
-            vec![
-                Field::new(INFO + 2, title, amount.into()),
-                Field::new(
-                    DETAIL_PROFILE,
-                    win.tr("All files", "Усіх файлів"),
-                    size.files.to_string(),
+            let mut files = size.files.to_string();
+            if size.skipped > 0 {
+                let skipped = win.tr("skipped", "пропущено");
+                files = format!("{files}, {skipped} {}", size.skipped);
+            }
+            let taken = match (size.on_disk, size.exact_bytes()) {
+                (None, _) => NONE.into(),
+                (Some(taken), Some(_)) => bytes(taken, win.uk()),
+                (Some(taken), None) => format!(
+                    "{} {}",
+                    win.tr("At least", "Щонайменше"),
+                    lower_bound(taken, win.uk())
                 ),
-            ]
+            };
+            let date = local::short_date(*time, win.uk()).unwrap_or_else(|| NONE.into());
+            [amount.into(), files, taken, date]
         }
-        _ => vec![Field::new(INFO + 2, title, line.into())],
-    }
+    };
+    let rows = rows.into_iter().zip(values);
+    rows.map(|((id, title), value)| Field::new(id, title, value))
+        .collect()
 }
 
-/// The space a measured folder takes, apart from the size of its files.
-pub(super) fn disk_field(win: &Window, measurement: Option<Measurement>) -> Option<Field> {
-    let (Measurement::Ready(size, _) | Measurement::Old(size, _)) = measurement? else {
-        return None;
-    };
-    let taken = size.on_disk?;
-    let value = if size.exact_bytes().is_some() {
-        bytes(taken, win.uk())
-    } else {
-        format!(
-            "{} {}",
-            win.tr("At least", "Щонайменше"),
-            lower_bound(taken, win.uk())
-        )
-    };
-    Some(Field::new(
-        DETAIL_PIXELS,
-        win.tr("Size on disk", "На диску"),
-        value,
-    ))
+/// The names of what such a file usually tells.
+fn usual_titles(win: &Window, entry: &files::Entry) -> Vec<&'static str> {
+    let usual = usual(Path::new(&entry.name), entry.size);
+    usual.iter().map(|title| told_title(win, title)).collect()
+}
+
+fn told_title(win: &Window, title: &(&'static str, &'static str)) -> &'static str {
+    match title.0 {
+        "Dimensions" => pixels_title(win),
+        _ => win.tr(title.0, title.1),
+    }
 }
 
 /// What a document, a sound or a video says about itself.
-fn about_fields(win: &Window, entry: &new_win::files::Entry, about: Option<&About>) -> Vec<Field> {
-    const IDS: [u16; 7] = [
-        DETAIL_PIXELS,
-        DETAIL_PROFILE,
-        DETAIL_DEPTH,
-        DETAIL_DENSITY,
-        DETAIL_TAGS,
-        DETAIL_TAGS + 1,
-        DETAIL_TAGS + 2,
-    ];
-    // Its name can end like that of an archive.
-    if entry.folder {
-        return Vec::new();
-    }
+fn about_fields(win: &Window, entry: &files::Entry, about: Option<&About>) -> Vec<Field> {
     let path = Path::new(&entry.name);
     let title = Kind::of(path).map(|kind| match kind {
         Kind::Document => win.tr("Pages", "Сторінок"),
@@ -285,8 +391,7 @@ fn about_fields(win: &Window, entry: &new_win::files::Entry, about: Option<&Abou
         Vec::from_iter(field)
     };
     match about.map(|a| &a.found) {
-        None => Vec::new(),
-        Some(Found::Reading) => one(win.tr("Reading…", "Читаю…")),
+        None | Some(Found::Reading) => late(win, &usual_titles(win, entry)),
         Some(Found::Failed { away: true, .. }) => {
             vec![Field::new(DETAIL_PIXELS, "", cloud(win).into())]
         }
@@ -297,44 +402,13 @@ fn about_fields(win: &Window, entry: &new_win::files::Entry, about: Option<&Abou
             vec![Field::new(DETAIL_PIXELS, "", unread(win).into())]
         }
         Some(Found::Failed { .. }) => Vec::new(),
-        Some(Found::Rows(rows)) => IDS
-            .into_iter()
-            .zip(rows)
-            .map(|(id, row)| {
-                let value = &row.1[usize::from(win.uk())];
-                let title = match row.0.0 {
-                    "Dimensions" => pixels_title(win),
-                    _ => win.tr(row.0.0, row.0.1),
-                };
-                Field::new(id, title, value.clone())
-            })
-            .collect(),
+        Some(Found::Rows(rows)) => {
+            let value = |row: &Fact| row.1[usize::from(win.uk())].clone();
+            let rows = TOLD.into_iter().zip(rows);
+            rows.map(|(id, row)| Field::new(id, told_title(win, &row.0), value(row)))
+                .collect()
+        }
     }
-}
-
-/// What the picture and the content of a file say about it.
-fn told_fields(
-    win: &Window,
-    entry: &files::Entry,
-    image: &DetailImage,
-    about: Option<&About>,
-) -> Vec<Field> {
-    // A picture that is only in the cloud could not be read either.
-    let mut fields = match about.map(|a| &a.found) {
-        Some(Found::Failed { away: true, .. }) => Vec::new(),
-        _ => image_fields(win, image),
-    };
-    fields.extend(about_fields(win, entry, about));
-    fields
-}
-
-fn app_field(win: &Window, about: Option<&About>) -> Option<Field> {
-    let app = about?.app.clone()?;
-    Some(Field::new(
-        DETAIL_APP,
-        win.tr("Application", "Програма"),
-        app,
-    ))
 }
 
 /// The name of a folder, or the whole path of a drive.
@@ -357,9 +431,8 @@ impl Files {
     /// What the content of the chosen file says about itself.
     pub(super) fn content_fields(&self, win: &Window) -> Vec<Field> {
         let image = self.detail_image(win);
-        self.pane().entry().map_or_else(Vec::new, |entry| {
-            told_fields(win, entry, &image, self.about(win))
-        })
+        let entry = self.pane().entry();
+        entry.map_or_else(Vec::new, |entry| self.told_fields(win, entry, &image))
     }
 
     /// The picture of the chosen file or the first page of a document.
@@ -405,25 +478,62 @@ impl Files {
         })
     }
 
+    /// What the picture and the content of the chosen file say about it.
+    fn told_fields(&self, win: &Window, entry: &files::Entry, image: &DetailImage) -> Vec<Field> {
+        let about = self.about(win);
+        // Its name can end like that of an archive.
+        if entry.folder || about.is_none() && !self.reads_about(win) {
+            return Vec::new();
+        }
+        // A picture that is only in the cloud could not be read either.
+        let away = matches!(about, Some(a) if matches!(a.found, Found::Failed { away: true, .. }));
+        let pictured = !matches!(image, DetailImage::None);
+        let fields = match pictured && !away {
+            true => image_fields(win, image),
+            false => about_fields(win, entry, about),
+        };
+        match pictured {
+            _ if !self.panel.kept.get() => fields,
+            true => in_place(win, &image_titles(win), fields),
+            false => in_place(win, &usual_titles(win, entry), fields),
+        }
+    }
+
+    /// The program that opens the chosen file.
+    pub(super) fn app_field(&self, win: &Window) -> Option<Field> {
+        let title = win.tr("Application", "Програма");
+        let value = |app: &str| Field::new(DETAIL_APP, title, app.into());
+        // An archive opens here, whatever program Windows has for it.
+        let archive = matches!(
+            self.pane().entry().map(|e| Kind::of(Path::new(&e.name))),
+            Some(Some(Kind::Archive))
+        );
+        match self.about(win).and_then(|about| about.app.as_deref()) {
+            Some(app) => Some(value(app)),
+            None if archive => None,
+            None if self.reads_about(win) => Some(Field::late(win, DETAIL_APP, title)),
+            None => (self.panel.kept.get() && self.about(win).is_some()).then(|| value(NONE)),
+        }
+    }
+
     fn fields(&self, win: &Window, lines: &[String; 6], image: &DetailImage) -> Vec<Field> {
         let p = self.pane();
-        let row = |n: usize, title| Field::new(INFO + n as u16, title, lines[n].clone());
+        let row = |n: usize, title| {
+            let field = Field::new(INFO + n as u16, title, lines[n].clone());
+            Some(field).filter(|f| !f.value.is_empty() && f.value != NONE)
+        };
         // Along the bottom the name of a value has little room.
         let narrow = self.side_panel(win).is_none();
         let mut fields = Vec::new();
         if let Some(entry) = p.entry() {
-            let about = self.about(win);
+            let mut measured = None;
             if entry.folder {
-                // The line tells about a new scan, not about the failed one.
-                let failed = |m: &Measurement| matches!(m, Measurement::Unavailable);
-                let known = p.measurement();
-                let known = known.filter(|m| !(p.measuring_selected() && failed(m)));
-                fields.extend(folder_size(win, &lines[2], known));
+                fields = folder_size(win, &lines[2], &self.chosen_size(win));
+                measured = fields.pop();
             } else {
-                fields.push(row(2, win.tr("Size", "Розмір")));
+                fields.extend(row(2, win.tr("Size", "Розмір")));
             }
-            fields.extend(told_fields(win, entry, image, about));
-            fields.extend(disk_field(win, p.measurement()));
+            fields.extend(self.told_fields(win, entry, image));
             // The address already tells the folder on screen.
             let path = p.path();
             let folder = path.as_deref().and_then(Path::parent);
@@ -445,19 +555,12 @@ impl Files {
                     created,
                 ));
             }
-            dates.push(row(3, win.tr("Modified", "Змінено")));
-            if entry.folder {
-                let measured = match p.measurement() {
-                    Some(Measurement::Old(..)) => win.tr("Out of date", "Застаріло"),
-                    _ => win.tr("Measured", "Обчислено"),
-                };
-                dates.extend([row(4, measured), row(5, win.tr("Skipped", "Пропущено"))]);
-            }
-            fields.extend(dates);
+            dates.extend(row(3, win.tr("Modified", "Змінено")));
+            fields.extend(dates.into_iter().chain(measured));
             // It comes after the others, so nothing moves when it is known.
             let reading = matches!(image, DetailImage::Reading);
-            if !reading && fields.len() < USUAL {
-                fields.extend(app_field(win, about));
+            if !reading && !entry.folder && fields.len() < USUAL {
+                fields.extend(self.app_field(win));
             }
         } else if let Some(sum) = p.group_summary() {
             let value = |n: usize, title| {
@@ -467,15 +570,20 @@ impl Files {
             };
             let whole = sum.known == p.selection.rows.len();
             fields.push(match sum.known {
-                0 => row(2, ""),
+                0 if self.measuring_group() => Field::late(win, INFO + 2, win.tr("Total", "Разом")),
+                // Without the name beside it one word would say too little.
+                0 if narrow => Field::new(INFO + 2, "", lines[2].clone()),
+                0 => Field {
+                    value: win.tr("Unknown", "Невідомий").into(),
+                    ..value(2, win.tr("Size", "Розмір"))
+                },
                 _ if whole => value(2, win.tr("Total", "Разом")),
                 _ => value(2, win.tr("Known size", "Відомий розмір")),
             });
-            let kind = win.tr("Type", "Тип");
-            if whole {
-                fields.push(value(3, kind));
-            } else {
-                fields.extend([row(3, ""), value(4, kind)]);
+            fields.push(value(3, win.tr("Type", "Тип")));
+            // Below a group of files there is nothing to measure.
+            if sum.folders > 0 {
+                fields.push(value(4, win.tr("Known for", "Відомо для")));
             }
         } else if narrow {
             fields.extend(self.folder_fields(win));
@@ -494,7 +602,6 @@ impl Files {
             let (value, _) = common_text(win, common);
             fields.push(Field::new(DETAIL_LABEL, title, value.into()));
         }
-        fields.retain(|f| !f.value.is_empty() && f.value != "—");
         fields
     }
 
@@ -528,8 +635,16 @@ impl Files {
 
     /// What a chosen folder has directly inside.
     fn show_inside(&self, win: &Window) -> Fill {
-        let Some(about) = self.about(win) else {
-            return Fill::None;
+        let reads = self.reads_about(win);
+        let Some(about) = self.about(win).filter(|_| !reads) else {
+            for id in DETAIL_ROW..DETAIL_ROW + LATE_ROWS as u16 {
+                win.text(id, "");
+            }
+            win.text(DETAIL_COUNTS, win.tr("Reading…", "Читаю…"));
+            return match reads {
+                true => Fill::Late,
+                false => Fill::None,
+            };
         };
         let (counts, rows, all) = match (&about.inside, &about.found) {
             (Some(inside), _) => {
@@ -553,7 +668,7 @@ impl Files {
                 };
                 (text.into(), 0, 0)
             }
-            _ => (win.tr("Reading…", "Читаю…").into(), 0, 0),
+            _ => (String::new(), 0, 0),
         };
         win.text(DETAIL_COUNTS, &counts);
         Fill::Inside { rows, all }
@@ -577,11 +692,17 @@ impl Files {
         let chosen = p.grouped() || p.entry().is_some();
         let folder = p.entry().is_some_and(|e| e.folder);
         let bottom = self.side_panel(win).is_none();
+        // The word for a screen reader would be seen before its bar.
+        if fields.iter().any(|f| f.waits) && self.panel.waiting.borrow().is_empty() {
+            win.turn_page();
+        }
         let cover = self.cover(win, &image);
         // Its place is there before the picture, so nothing moves later.
         let pictured = cover.strong_count() > 0
             || matches!(image, DetailImage::Reading)
-            || self.awaits_cover(win);
+            || self.awaits_cover(win)
+            || self.panel.kept.get() && self.panel.pictured.get();
+        self.panel.pictured.set(pictured);
         let (shown, thumbnail) = self.sign(cover, folder || !chosen);
         let (glyph, tint) = p.entry().map_or(("\u{f413}", 0xdfdfdf), model::entry_icon);
         let preview = self.can_preview_selection();
@@ -693,6 +814,24 @@ impl Files {
             ..Shape::of(&fields)
         };
         self.place_details(win, &fields, shape);
+    }
+
+    /// The bars of the values that are still read.
+    pub(super) fn wait_timer(&self, win: &Window) {
+        let waiting = self.panel.waiting.borrow();
+        if waiting.is_empty() || !self.metadata_visible(win) {
+            return win.stop_timer(WAIT_TIMER);
+        }
+        // Nothing is read while the size waits for its turn, so nothing moves.
+        let moves = win.animations() && !self.size_later();
+        let strength = self.panel.strength(moves);
+        for &(id, bar) in waiting.iter() {
+            win.lettering(id, Text::Waits(bar, strength));
+        }
+        match moves {
+            true => win.timer(WAIT_TIMER, STEP),
+            false => win.stop_timer(WAIT_TIMER),
+        }
     }
 
     fn scroll_details(&self, win: &Window, by: i32) {

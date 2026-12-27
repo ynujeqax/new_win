@@ -2,6 +2,7 @@
 //! list knows comes from the list, the rest from the reads of the details.
 use super::*;
 use crate::theme::size::{BUTTON, INNER};
+use crate::workspace::files::sizes::Amount;
 use crate::workspace::{
     chrome::{Face, Shown},
     controls::{
@@ -77,7 +78,10 @@ impl Facts {
         for (name, value) in self.head.iter().chain(facts) {
             if name.is_empty() {
                 lines.push(value.clone());
-            } else if !value.is_empty() {
+            } else if value.is_empty() {
+                // On the card it is a bar in the place of the value.
+                lines.push(format!("{name}    {}", reading(win)));
+            } else {
                 lines.push(format!("{name}    {value}"));
             }
         }
@@ -114,6 +118,15 @@ fn size_title(win: &Window) -> &'static str {
 
 fn reading(win: &Window) -> String {
     win.tr("Reading…", "Читаю…").into()
+}
+
+/// A value that is still read has only its place.
+fn told(fields: Vec<details::Field>) -> Vec<Fact> {
+    let value = |f: &details::Field| match f.waits {
+        true => String::new(),
+        false => f.value.clone(),
+    };
+    fields.iter().map(|f| (f.title, value(f))).collect()
 }
 
 fn location(win: &Window, folder: &Path) -> Fact {
@@ -212,7 +225,7 @@ impl Files {
         self.facts_shown() || self.facts.aside
     }
 
-    /// How much is in a folder. It is known late, so nothing may stand below.
+    /// How much is in a folder.
     fn folder_size(&self, win: &Window, lines: &[String; 6], groups: &mut Vec<Group>) {
         let facts = self.measured(win, lines);
         if !facts.is_empty() {
@@ -222,30 +235,15 @@ impl Files {
     }
 
     fn measured(&self, win: &Window, lines: &[String; 6]) -> Vec<Fact> {
-        // The old failure does not matter while the folder is measured again.
-        let pane = self.pane();
-        let measurement = pane
-            .measurement()
-            .filter(|m| !(pane.measuring_selected() && matches!(m, Measurement::Unavailable)));
-        let mut fields = details::folder_size(win, &lines[2], measurement);
-        fields.extend(details::disk_field(win, measurement));
-        fields.retain(|field| field.value != "—");
-        let mut facts: Vec<_> = fields.into_iter().map(|f| (f.title, f.value)).collect();
-        let Some(Measurement::Ready(size, time) | Measurement::Old(size, time)) = measurement
-        else {
-            return facts;
-        };
-        if let (Some(n), Some(fact)) = (size.exact_bytes(), facts.first_mut()) {
-            fact.1 = exact(win, n);
-        }
-        let title = match measurement {
-            Some(Measurement::Old(..)) => win.tr("Out of date", "Застаріло"),
-            _ => win.tr("Measured", "Обчислено"),
-        };
-        facts.extend(local::full_date(time, win.uk()).map(|date| (title, date)));
-        if size.skipped > 0 {
-            let skipped = grouped(size.skipped as u64, win.uk());
-            facts.push((win.tr("Skipped", "Пропущено"), skipped));
+        let sized = self.chosen_size(win);
+        let mut facts = told(details::folder_size(win, &lines[2], &sized));
+        if let (Amount::Known(size, time, _), [amount, .., date]) = (sized, facts.as_mut_slice()) {
+            if let Some(n) = size.exact_bytes() {
+                amount.1 = exact(win, n);
+            }
+            if let Some(full) = local::full_date(time, win.uk()) {
+                date.1 = full;
+            }
         }
         facts
     }
@@ -253,15 +251,14 @@ impl Files {
     /// What the file says about itself, and at the end the program that opens
     /// it. Both are known later, so nothing may stand below them.
     fn content(&self, win: &Window, entry: &Entry, groups: &mut Vec<Group>) {
-        let fields = self.content_fields(win);
-        let facts: Vec<_> = fields.into_iter().map(|f| (f.title, f.value)).collect();
+        let facts = told(self.content_fields(win));
         if !facts.is_empty() {
             let title = content_title(win, entry);
             groups.push(Group { title, facts });
         }
         let reading = matches!(self.detail_image(win), gallery::DetailImage::Reading);
-        let app = self.about(win).and_then(|about| about.app.clone());
-        let app = app.map(|app| (win.tr("Application", "Програма"), app));
+        let app = self.app_field(win).filter(|_| !entry.folder);
+        let app = told(Vec::from_iter(app));
         let origin = self.about(win).and_then(|about| about.origin.clone());
         let origin = origin.map(|site| {
             let site = match site.is_empty() {
@@ -387,14 +384,11 @@ impl Files {
                 let meta = result.as_ref().and_then(|result| result.as_ref().ok());
                 if !folder {
                     let size = meta.map(|meta| exact(win, meta.len()));
-                    facts.push((size_title(win), size.unwrap_or_else(|| reading(win))));
+                    facts.push((size_title(win), size.unwrap_or_default()));
                 }
                 facts.push(place);
                 let dates = meta.map(|meta| [meta.created().ok(), meta.modified().ok()]);
-                let mut dates = times(win, dates);
-                if folder && meta.is_none() {
-                    dates.facts[0].1 = reading(win);
-                }
+                let dates = times(win, dates);
                 let flags = meta.map(|meta| meta.file_attributes());
                 groups = vec![dates, attributes(win, flags, folder)];
                 if let Some(entry) = listed {

@@ -83,6 +83,55 @@ impl Kind {
     }
 }
 
+/// What a file of this kind usually tells, in the order of its answer.
+pub(in crate::workspace::files) fn usual(path: &Path, size: Option<u64>) -> &'static [Caption] {
+    const TEXT: [Caption; 5] = [
+        ("Lines", "Рядків"),
+        ("Words", "Слів"),
+        ("Characters", "Символів"),
+        ("Encoding", "Кодування"),
+        ("Line endings", "Кінці рядків"),
+    ];
+    const LONG: [Caption; 3] = [("Shown", "Показано"), TEXT[3], TEXT[4]];
+    const SOUND: [Caption; 7] = [
+        ("Duration", "Тривалість"),
+        ("Sample rate", "Частота"),
+        ("Bit depth", "Розрядність"),
+        ("Channels", "Канали"),
+        ("Title", "Назва"),
+        ("Artist", "Виконавець"),
+        ("Album", "Альбом"),
+    ];
+    match Kind::of(path) {
+        None => &[],
+        Some(Kind::Document) => &[
+            ("Pages", "Сторінок"),
+            ("Page size", "Розмір сторінки"),
+            ("Version", "Версія"),
+        ],
+        Some(Kind::Archive) => &[("Files", "Файлів"), ("Unpacked size", "Розпаковано")],
+        Some(Kind::Text) if local::contents::is_document(path) => &TEXT[1..3],
+        Some(Kind::Text) if size.is_some_and(|n| n > new_win::files::PREVIEW as u64) => &LONG,
+        Some(Kind::Text) => &TEXT,
+        Some(Kind::Media) if media::kind(path) == Some(media::Kind::Video) => &[
+            ("Dimensions", "Розміри"),
+            ("Duration", "Тривалість"),
+            ("Frame rate", "Частота кадрів"),
+            ("Codec", "Кодек"),
+            ("Sound", "Звук"),
+        ],
+        // Only a recording has no names.
+        Some(Kind::Media)
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("wav")) =>
+        {
+            &SOUND[..4]
+        }
+        Some(Kind::Media) => &SOUND,
+    }
+}
+
 /// What is known about a file even when its contents cannot be read.
 #[derive(Default)]
 pub(in crate::workspace::files) struct Beside {
@@ -289,6 +338,12 @@ impl Files {
         self.about.as_ref().filter(|a| a.item == item)
     }
 
+    /// The content of the chosen object is read, or will be in a moment.
+    pub(in crate::workspace::files) fn reads_about(&self, win: &Window) -> bool {
+        self.about_item(win).is_some()
+            && (self.about(win)).is_none_or(|a| matches!(a.found, Found::Reading))
+    }
+
     /// The first page of a document or a picture of a video is still read.
     pub(in crate::workspace::files) fn awaits_cover(&self, win: &Window) -> bool {
         let Some((item, _)) = self.about_item(win) else {
@@ -382,17 +437,24 @@ impl Files {
     /// they are read within a moment. Nothing waits in a hidden window.
     pub(in crate::workspace::files) fn await_choice(&mut self, win: &Window) {
         win.stop_timer(CHOICE_TIMER);
-        self.passing = false;
+        let passed = std::mem::take(&mut self.passing);
         win.turn_page();
         self.refresh_about(win);
         self.read_about(win);
-        self.settle(win, READING, |f, win| {
+        self.hurry_size(win);
+        let reads = |f: &mut Self, win: &Window| {
             f.refresh_thumbnails(win);
             matches!(f.detail_image(win), gallery::DetailImage::Reading)
                 || f.about
                     .as_ref()
                     .is_some_and(|a| matches!(a.found, Found::Reading))
-        });
+        };
+        self.settle(win, READING, reads);
+        // Most folders are measured by now, or before the next picture of the
+        // display.
+        self.settle(win, FRAME, |f, _| f.pane().measuring_selected());
+        let kept = passed || reads(self, win);
+        self.panel.keep_places(kept);
         self.chosen = Some(Instant::now());
     }
 

@@ -7,6 +7,7 @@ use crate::{
     },
 };
 use new_win::files::Entry;
+use sizes::Amount;
 
 /// The list, the gallery and the panes, side by side.
 const VIEWS: [i32; 3] = [37; 3];
@@ -355,47 +356,36 @@ impl Files {
         } else if let Some(entry) = p.entry() {
             lines[0] = entry.name.to_string_lossy().into_owned();
             lines[1] = entry_type(win, entry);
-            lines[2] = if p.measuring_selected() {
-                win.tr("Calculating…", "Обчислюю…").into()
-            } else if let Some(measurement) = p.measurement() {
-                match measurement {
-                    Measurement::Stopped => win.tr("Stopped", "Зупинено").into(),
-                    Measurement::Busy => win
-                        .tr("Busy · try again", "Зайнято · повторіть пізніше")
-                        .into(),
-                    Measurement::Unavailable => win.tr("Unavailable", "Недоступно").into(),
-                    Measurement::Ready(size, time) | Measurement::Old(size, time) => {
-                        if let Some(date) = local::short_date(time, win.uk()) {
-                            lines[4] = date;
-                        }
-                        if size.skipped > 0 {
-                            lines[5] = size.skipped.to_string();
-                        }
-                        let amount = if let Some(n) = size.exact_bytes() {
-                            bytes(n, win.uk())
-                        } else {
-                            format!(
-                                "{} {}",
-                                win.tr("At least", "Щонайменше"),
-                                lower_bound(size.bytes, win.uk())
-                            )
-                        };
-                        format!(
-                            "{amount}  ·  {} {}",
-                            size.files,
-                            win.noun(
-                                size.files as u64,
-                                ["file", "files"],
-                                ["файл", "файли", "файлів"],
-                            )
-                        )
+            lines[2] = match self.chosen_size(win) {
+                Amount::Coming => win.tr("Calculating…", "Обчислюю…").into(),
+                Amount::Without(why) => why.into(),
+                Amount::Known(size, time, _) => {
+                    if let Some(date) = local::short_date(time, win.uk()) {
+                        lines[4] = date;
                     }
+                    let amount = if let Some(n) = size.exact_bytes() {
+                        bytes(n, win.uk())
+                    } else {
+                        format!(
+                            "{} {}",
+                            win.tr("At least", "Щонайменше"),
+                            lower_bound(size.bytes, win.uk())
+                        )
+                    };
+                    format!(
+                        "{amount}  ·  {} {}",
+                        size.files,
+                        win.noun(
+                            size.files as u64,
+                            ["file", "files"],
+                            ["файл", "файли", "файлів"],
+                        )
+                    )
                 }
-            } else {
-                entry
+                Amount::Never => entry
                     .size
                     .map(|n| bytes(n, win.uk()))
-                    .unwrap_or_else(|| "—".to_string())
+                    .unwrap_or_else(|| "—".to_string()),
             };
             lines[3] = entry
                 .modified

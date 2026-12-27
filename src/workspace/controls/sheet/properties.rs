@@ -2,7 +2,7 @@
 //! look of the quick look, but only as much height as its facts need.
 use super::*;
 use crate::{
-    theme::{corner, shade, size},
+    theme::{corner, rgba, shade, size},
     workspace::{
         chrome::{Shown, emblem, file_caption},
         controls::picture::{self, Layout, TOP},
@@ -262,7 +262,14 @@ impl Card {
                         true => (EDGE, t.muted),
                         false => (VALUE, t.text),
                     };
-                    if *lines > 1 {
+                    if value.is_empty() && t.contrast {
+                        pen.text(area(left, y, right, STEP), "…", t.small, ink, DT_LEFT);
+                    } else if value.is_empty() {
+                        // It is still read. The bars are not all as wide.
+                        let wide = 64 + name.len() as i32 % 5 * 14;
+                        let bar = l.rect(left, HEAD + 1 + y + (STEP - 8) / 2, wide, 8);
+                        ink::rounded(pen.dc, bar, pen.px(8), rgba(0xffffff1c));
+                    } else if *lines > 1 {
                         let top = y + (STEP - LINE + 1) / 2;
                         let r = area(left, top, right, lines * LINE);
                         ink::paragraph(pen.dc, r, value, t.small, ink, pen.px(LINE), 0);
