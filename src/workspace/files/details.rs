@@ -705,7 +705,11 @@ impl Files {
         self.panel.pictured.set(pictured);
         let (shown, thumbnail) = self.sign(cover, folder || !chosen);
         let mark = p.entry().and_then(|_| p.view.icon(p.selected()?));
-        let (glyph, tint) = mark.unwrap_or(("\u{f413}", 0xdfdfdf));
+        let (glyph, tint) = mark.unwrap_or_else(|| match p.location.folder() {
+            _ if chosen => ("\u{f413}", 0xdfdfdf),
+            Some(here) => model::folder_mark(here),
+            None => ("\u{e8b7}", 0xffae38),
+        });
         let preview = self.can_preview_selection();
         let map = self.maps_selection();
         let name = if preview {

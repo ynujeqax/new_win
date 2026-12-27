@@ -1641,8 +1641,8 @@ pub fn signed_folder(dc: HDC, r: RECT, active: bool, glyph: &str, font: HFONT) {
         bottom: r.top + side * 206 / 240,
         ..r
     };
-    let ink = crate::theme::rgb(if active { 0x9a5300 } else { 0x4c4c4c });
-    mark(dc, front, glyph, (font, side * 11 / 24), ink, DT_CENTER);
+    let ink = crate::theme::rgb(if active { 0xa35a05 } else { 0x4c4c4c });
+    mark(dc, front, glyph, (font, side * 10 / 24 + 1), ink, DT_CENTER);
 }
 
 /// The circle behind the first letter of a user, in the accent.

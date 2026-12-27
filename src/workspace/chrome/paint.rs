@@ -680,6 +680,8 @@ const NAME_EDGE: i32 = 11;
 pub(crate) enum Beside {
     Thumbnail(Rc<surface::Surface>),
     Icon(Rc<surface::Surface>),
+    /// The sign belongs on the picture of a folder.
+    Folder,
     Sign(u32),
 }
 
@@ -715,8 +717,12 @@ fn row_hint(dc: HDC, r: RECT, dpi: u32, t: &Theme, text: &str, beside: &Beside) 
             image.blend_rounded(dc, icon, p(16));
         }
         Beside::Icon(image) => image.icon(dc, rect(dpi, [29, 29, 48, 48])),
-        Beside::Sign(_) if glyph == "\u{e8b7}" && !t.contrast => {
-            crate::ink::folder(dc, rect(dpi, [31, 31, 44, 44]), true);
+        Beside::Folder if !t.contrast => {
+            let area = rect(dpi, [31, 31, 44, 44]);
+            crate::ink::signed_folder(dc, area, true, glyph, t.symbol);
+        }
+        Beside::Folder => {
+            crate::ink::mark(dc, icon, glyph, (t.large_symbol, p(28)), t.text, DT_CENTER);
         }
         Beside::Sign(color) => {
             let ink = if t.contrast { t.text } else { rgb(*color) };
@@ -762,8 +768,12 @@ fn files_card(dc: HDC, r: RECT, dpi: u32, t: &Theme, text: &str, beside: &Beside
             image.blend_rounded(dc, tile, p(10));
         }
         Beside::Icon(image) => image.icon(dc, rect(dpi, [13, 12, 33, 33])),
-        Beside::Sign(_) if glyph == "\u{e8b7}" && !t.contrast => {
-            crate::ink::folder(dc, rect(dpi, [13, 12, 33, 33]), true);
+        Beside::Folder if !t.contrast => {
+            let area = rect(dpi, [13, 12, 33, 33]);
+            crate::ink::signed_folder(dc, area, true, glyph, t.symbol);
+        }
+        Beside::Folder => {
+            crate::ink::mark(dc, tile, glyph, (t.large_symbol, p(24)), t.text, DT_CENTER);
         }
         Beside::Sign(color) => {
             let ink = if t.contrast { t.text } else { rgb(*color) };

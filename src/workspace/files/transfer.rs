@@ -551,8 +551,7 @@ impl Files {
             "—" | "" => view::entry_type(win, entry),
             _ => note,
         };
-        let (glyph, _) = model::entry_icon(entry);
-        let glyph = if entry.folder { "\u{e8b7}" } else { glyph };
+        let (glyph, _) = pane.view.icon(row)?;
         let text = [glyph, &title, &note].map(|part| part.replace(char::is_control, " "));
         Some(Own {
             paths: paths.iter().map(|path| path.to_path_buf()).collect(),

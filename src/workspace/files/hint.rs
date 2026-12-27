@@ -116,10 +116,8 @@ fn description(win: &Window, view: &Directory, row: usize) -> Option<String> {
     let entry = view.entry(row)?;
     let glyph = if entry.link {
         "\u{e71b}"
-    } else if entry.folder {
-        "\u{e8b7}"
     } else {
-        model::entry_icon(entry).0
+        view.icon(row)?.0
     };
     // The native caption holds the icon and four single-line fields.
     let clean = |s: String| s.replace(char::is_control, " ");
@@ -259,8 +257,10 @@ impl Pane {
             Beside::Thumbnail(image)
         } else if let Some(icon) = self.view.sign(row, true) {
             Beside::Icon(icon)
+        } else if self.view.is_folder(row) {
+            Beside::Folder
         } else {
-            Beside::Sign(model::entry_icon(self.view.entry(row)?).1)
+            Beside::Sign(self.view.icon(row)?.1)
         })
     }
 }

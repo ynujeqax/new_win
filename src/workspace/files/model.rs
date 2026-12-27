@@ -111,6 +111,12 @@ pub(super) fn know(places: &[super::Place]) {
     KNOWN.set(known.collect());
 }
 
+/// The mark of a folder, its own when it is a known one.
+pub(super) fn folder_mark(folder: &Path) -> (&'static str, u32) {
+    let own = KNOWN.with_borrow(|known| known.iter().find(|(path, _)| path == folder).map(|k| k.1));
+    (own.unwrap_or("\u{e8b7}"), 0xffae38)
+}
+
 /// The names of those that lie in this folder.
 fn known_in(folder: &Path) -> Vec<(OsString, &'static str)> {
     KNOWN.with_borrow(|known| {
@@ -1258,6 +1264,37 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_folder_that_windows_keeps_has_a_mark_of_its_own() -> std::io::Result<()> {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("new_win-known-{}", std::process::id()));
+        fs::create_dir_all(root.join("music"))?;
+        fs::create_dir_all(root.join("Other").join("Music"))?;
+        fs::write(root.join("Downloads"), "a file with the name of a folder")?;
+        let place = |name, path| (name, "", "", path);
+        know(&[
+            place("Music", root.join("Music")),
+            place("Downloads", root.join("Downloads")),
+        ]);
+        let marks = |folder: PathBuf| -> std::io::Result<Vec<_>> {
+            let mut p = Pane::new(folder.clone(), "Folder");
+            let listing = Listing::read(&folder, || false)?;
+            assert!(p.location.commit(Move::Refresh, folder, listing));
+            p.rebuild();
+            let row = |n| Some((p.view.value(n, 0), p.view.icon(n)?.0));
+            Ok((0..p.view.len()).filter_map(row).collect())
+        };
+        let (here, inside) = (marks(root.clone())?, marks(root.join("Other"))?);
+        let of = |name: &str| here.iter().find(|row| row.0 == name).map(|row| row.1);
+        assert_eq!(of("music"), Some("\u{e8d6}"));
+        assert_eq!(of("Other"), Some("\u{e8b7}"));
+        assert_ne!(of("Downloads"), Some("\u{e896}"));
+        assert_eq!(inside, [("Music".into(), "\u{e8b7}")]);
+        assert_eq!(folder_mark(&root.join("Music")).0, "\u{e8d6}");
+        assert_eq!(folder_mark(&root).0, "\u{e8b7}");
+        fs::remove_dir_all(root)
+    }
 
     #[test]
     fn deferred_size_updates_follow_selection_and_partial_results_are_not_sorted_as_exact()
