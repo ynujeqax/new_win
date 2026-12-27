@@ -6,7 +6,8 @@ use super::*;
 use crate::surface::Surface;
 use new_win::{
     files::FolderOrigin,
-    native::local::{Listed, image},
+    native::local::{Listed, image, media},
+    start::paths::Item,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -333,10 +334,10 @@ impl Files {
             }
             let mut visible = HashSet::new();
             let mut restored = false;
-            // The covers of folders come after the pictures themselves.
+            // The covers of folders and albums come after the pictures themselves.
             let picture = |row: &usize| p.view.entry(*row).is_some_and(image::supported);
-            let folder = |row: &usize| p.gallery && p.view.takes_cover(*row);
-            for row in range.clone().filter(picture).chain(range.filter(folder)) {
+            let covered = |row: &usize| p.gallery && p.view.takes_cover(*row);
+            for row in range.clone().filter(picture).chain(range.filter(covered)) {
                 if visible.len() >= quota {
                     break;
                 }
@@ -397,8 +398,13 @@ impl Files {
         let listing = p.location.listing.clone();
         let found = p.found(source).cloned();
         let entry = p.view.listing().entries.get(source);
+        let sound = entry.is_some_and(model::is_sound);
         // The cover stands in a folder that takes half of the tile.
-        let (cover, inside) = (entry.is_some_and(|e| e.folder), edge / 2);
+        let cover = sound || entry.is_some_and(|e| e.folder);
+        let read = move |item: &Item, stop: &dyn Fn() -> bool| match sound {
+            true => media::cover(item, edge, stop),
+            false => image::cover(item, edge / 2, stop),
+        };
         let token = Token::default();
         let job = Job {
             owner: Rc::downgrade(&p.view),
@@ -409,12 +415,12 @@ impl Files {
         if self.jobs.submit(move || {
             let stop = || cancelled(&token);
             let result = match found {
-                Some(item) if cover => image::cover(&item, inside, stop),
+                Some(item) if cover => read(&item, &stop),
                 Some(item) => image::thumbnail_item(&item, edge, stop),
                 None if cover => Listed::new(&folder, &listing, source)
                     .and_then(|listed| listed.item())
                     .ok_or(io::ErrorKind::Unsupported.into())
-                    .and_then(|item| image::cover(&item, inside, stop)),
+                    .and_then(|item| read(&item, &stop)),
                 None => image::thumbnail_with_info(&folder, &listing, source, edge, stop),
             };
             Reply::Thumbnail(token, result)

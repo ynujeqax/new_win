@@ -104,6 +104,43 @@ fn a_sound_names_its_title_artist_and_album() -> io::Result<()> {
 }
 
 #[test]
+fn a_sound_gives_the_picture_of_its_album_also_to_its_folder() -> io::Result<()> {
+    let root = folder("art")?;
+    let path = root.join("song.mp3");
+    let write = |picture: &[u8]| fs::write(&path, samples::album(&[(b"TIT2", "Night")], picture));
+    write(&samples::square(200, [255, 0, 0]))?;
+    let mut media = open(&item(&path), || false, || {})?;
+    assert_eq!(media.details.tags.title.as_deref(), Some("Night"));
+    let art = media.art(64).unwrap();
+    assert_eq!((art.source, art.width, art.height), ((200, 200), 64, 64));
+    assert_eq!(art.pixels[..4], [255, 0, 0, 255]);
+    assert!(media.art(64).is_none());
+    drop(media);
+    assert_eq!(cover(&item(&path), 32, || false)?.bitmap.width, 32);
+    let stopped = cover(&item(&path), 32, || true).unwrap_err();
+    assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
+    // A picture of the folder itself goes before the one of a sound.
+    let first = || Ok::<_, io::Error>(image::cover(&item(&root), 32, || false)?.bitmap.pixels);
+    assert_eq!(first()?[..4], [255, 0, 0, 255]);
+    fs::write(root.join("z.bmp"), samples::square(200, [0, 0, 255]))?;
+    assert_eq!(first()?[..4], [0, 0, 255, 255]);
+    // What is no picture is as good as none.
+    for nothing in [&b"BM and no more"[..], b"text", b""] {
+        write(nothing)?;
+        assert!(cover(&item(&path), 32, || false).is_err());
+        assert!(open(&item(&path), || false, || {})?.art(32).is_none());
+    }
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn artists_that_windows_repeats_are_named_once() {
+    assert_eq!(tags::each_once("Orbit; Orbit"), "Orbit");
+    assert_eq!(tags::each_once("Orbit; Tone; Orbit"), "Orbit; Tone");
+    assert_eq!(tags::each_once("Orbit"), "Orbit");
+}
+
+#[test]
 fn a_video_shows_its_first_picture_and_the_one_it_moved_to() -> io::Result<()> {
     let root = folder("video")?;
     let path = root.join("colors.avi");

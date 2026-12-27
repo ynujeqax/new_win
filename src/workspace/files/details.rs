@@ -6,10 +6,7 @@ use crate::workspace::{
     controls::{self, Button, picture::Fact},
 };
 use gallery::DetailImage;
-use new_win::{
-    files,
-    native::local::{image::Depth, media},
-};
+use new_win::{files, native::local::image::Depth};
 use preview::{About, Found, Kind, usual};
 use sizes::Amount;
 use std::{
@@ -705,8 +702,7 @@ impl Files {
         let cover = self.cover(win, &image);
         // Its place is there before the picture, so nothing moves later. Only
         // some sounds have one, and it takes the place of the sign.
-        let sound = |e: &files::Entry| media::kind(Path::new(&e.name)) == Some(media::Kind::Audio);
-        let pictured = !p.entry().is_some_and(sound)
+        let pictured = !p.entry().is_some_and(model::is_sound)
             && (cover.strong_count() > 0
                 || matches!(image, DetailImage::Reading)
                 || self.awaits_cover(win)

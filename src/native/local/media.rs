@@ -137,6 +137,26 @@ fn refused() -> io::Error {
     io::ErrorKind::Unsupported.into()
 }
 
+pub fn is_sound(path: &Path) -> bool {
+    kind(path) == Some(Kind::Audio)
+}
+
+/// The picture of the album that a sound carries, without playing it.
+pub fn cover(item: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Result<image::Thumbnail> {
+    image::check_cancelled(&cancelled)?;
+    let (_, mime) = format(item.path()).ok_or_else(refused)?;
+    let bitmap = read_item(item, |file| {
+        apartment()?;
+        let (_, art) = tags::read(file, mime)?;
+        image::check_cancelled(&cancelled)?;
+        guarded(|| image::carried(&art, edge))
+    })?;
+    Ok(image::Thumbnail {
+        bitmap,
+        encoding: image::Encoding::default(),
+    })
+}
+
 /// Opens the file and stays paused at its start. `notify` is called from
 /// other threads when a picture, the end or a failure has to be shown.
 pub fn open(

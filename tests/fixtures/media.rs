@@ -40,7 +40,31 @@ pub fn wav(seconds: u32) -> Vec<u8> {
 
 /// Silence of about a second as MP3, with the given ID3 texts in UTF-16.
 pub fn mp3(texts: &[(&[u8; 4], &str)]) -> Vec<u8> {
+    album(texts, &[])
+}
+
+/// A square picture of one colour as BMP: blue, green, red.
+pub fn square(side: u32, colour: [u8; 3]) -> Vec<u8> {
+    assert!(side.is_multiple_of(4));
+    let size = side * side * 3;
+    let mut out = b"BM".to_vec();
+    out.extend(words(&[54 + size, 0, 54, 40, side, side, 0x0018_0001]));
+    out.extend(words(&[0, size, 0, 0, 0, 0]));
+    out.extend(colour.repeat((side * side) as usize));
+    out
+}
+
+/// The same with a picture of the album, if there is one.
+pub fn album(texts: &[(&[u8; 4], &str)], picture: &[u8]) -> Vec<u8> {
     let mut frames = Vec::new();
+    if !picture.is_empty() {
+        let head = b"\0image/bmp\0\x03\0";
+        frames.extend(b"APIC");
+        frames.extend(((head.len() + picture.len()) as u32).to_be_bytes());
+        frames.extend([0, 0]);
+        frames.extend(head);
+        frames.extend(picture);
+    }
     for (name, text) in texts {
         let mut body = vec![1, 0xff, 0xfe];
         body.extend(text.encode_utf16().flat_map(u16::to_le_bytes));

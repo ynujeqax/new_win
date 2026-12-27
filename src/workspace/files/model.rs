@@ -174,11 +174,11 @@ impl Directory {
     }
 
     /// A usual folder shows its first picture in the gallery. One with a sign
-    /// of its own keeps the sign.
+    /// of its own keeps the sign. A sound shows the picture of its album.
     pub(super) fn takes_cover(&self, row: usize) -> bool {
         self.entry(row).is_some_and(|e| {
             let same = |known: &(OsString, _)| known.0.eq_ignore_ascii_case(&e.name);
-            e.folder && !e.link && !self.known.iter().any(same)
+            e.folder && !e.link && !self.known.iter().any(same) || is_sound(e)
         })
     }
 
@@ -217,6 +217,10 @@ impl Directory {
 
 /// The name in a list. Like Windows, it never shows the ending of a shortcut.
 /// Everything else needs the real name.
+pub(super) fn is_sound(entry: &Entry) -> bool {
+    !entry.folder && !entry.link && local::media::is_sound(Path::new(&entry.name))
+}
+
 pub(super) fn listed_name(entry: &Entry) -> String {
     let name = entry.name.to_string_lossy();
     match name.rsplit_once('.') {

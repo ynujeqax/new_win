@@ -207,7 +207,7 @@ fn thumbnail_from_previous_listing_cannot_appear_after_refresh_or_toggle() -> Re
     Ok(())
 }
 
-fn drain(f: &mut Files, win: &Window) {
+pub(super) fn drain(f: &mut Files, win: &Window) {
     f.refresh_thumbnails(win);
     while f.thumbnails.running() {
         let (token, value) = result(f);

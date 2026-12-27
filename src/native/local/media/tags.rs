@@ -52,6 +52,17 @@ fn tidy(text: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.to_owned())
 }
 
+/// Windows names every artist of a FLAC file twice.
+pub(super) fn each_once(artists: &str) -> String {
+    let mut seen = Vec::new();
+    for artist in artists.split("; ") {
+        if !seen.contains(&artist) {
+            seen.push(artist);
+        }
+    }
+    seen.join("; ")
+}
+
 /// The readers that Windows itself has. The registry could name a foreign one,
 /// which would then run inside this program.
 fn reader(mime: &str) -> Option<GUID> {
@@ -114,7 +125,7 @@ pub(super) fn read(file: &File, mime: &str) -> io::Result<(Tags, Vec<u8>)> {
         });
         let tags = Tags {
             title: text(&TITLE),
-            artist: text(&ARTIST),
+            artist: text(&ARTIST).as_deref().map(each_once),
             album: text(&ALBUM),
         };
         Ok((tags, picture.unwrap_or_default()))

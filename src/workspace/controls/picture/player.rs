@@ -51,7 +51,7 @@ pub(in crate::workspace) struct Stage {
     /// The mark, the name and the format of a sound, when they have room.
     texts: Option<i32>,
     /// The picture of its album in place of the mark, in a higher window.
-    art: Option<[i32; 4]>,
+    pub art: Option<[i32; 4]>,
 }
 
 /// The largest side of the picture of an album.
