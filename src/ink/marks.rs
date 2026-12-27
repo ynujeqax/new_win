@@ -322,7 +322,8 @@ unsafe fn ink(
                     Y: (r.top + r.bottom - about.height) / 2.0,
                 };
                 brush.SetColor(&tone(contrast(mark.color), 1.0));
-                target.DrawTextLayout(place, layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                let colors = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+                target.DrawTextLayout(place, layout, brush, colors);
                 if caret {
                     let half = mark.letters() * 0.58;
                     let middle = (r.top + r.bottom) / 2.0;
@@ -475,6 +476,15 @@ mod tests {
             assert_ne!(at(on), 0xffffff, "{kind:?}");
             assert_eq!(at(off), 0xffffff, "{kind:?}");
         }
+        // An emoji has its own colours.
+        let mut words = mark(Kind::Words, &two);
+        (words.text, words.color) = ("😀".into(), 0xffffff);
+        let smile = drawn(white, &[words]);
+        let yellow = |x, y| {
+            let pixel = smile.sample(x, y);
+            (pixel >> 16 & 255) > (pixel & 255) + 100
+        };
+        assert!((0..200).any(|x| (0..120).any(|y| yellow(x, y))));
         // Letters stay readable below a marker.
         let black = drawn(|_, _| 0xff00_0000, &[mark(Kind::Marker, &two)]);
         let light = drawn(white, &[mark(Kind::Marker, &two)]);
