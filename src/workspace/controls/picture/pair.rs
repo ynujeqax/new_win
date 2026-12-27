@@ -150,14 +150,20 @@ impl Canvas {
         };
         let plate = if t.contrast { t.bg } else { rgb(paint::CARD) };
         crate::ink::framed(dc, knob, 2 * half, plate, ink);
-        crate::ink::mark(dc, knob, MARK, (t.symbol, p(14)), ink, DT_CENTER);
+        crate::ink::mark(dc, knob, BOTH_WAYS, (t.symbol, p(16)), ink, DT_CENTER);
         // Each name on its own side, over the pictures.
-        let width = (l.stage_width() - 2 * 24) * 9 / 20;
-        for (side, x, align) in [
-            (&pair.sides[0], 24, DT_LEFT),
-            (&pair.sides[1], l.stage_width() - 24 - width, DT_RIGHT),
+        let room = l.viewport();
+        let width = (room.right - room.left) * 9 / 20;
+        for (side, left, align) in [
+            (&pair.sides[0], room.left, DT_LEFT),
+            (&pair.sides[1], room.right - width, DT_RIGHT),
         ] {
-            let area = l.rect(x, TOP + 1, width, 22);
+            let area = RECT {
+                left,
+                top: shown.top - p(24),
+                right: left + width,
+                bottom: shown.top - p(2),
+            };
             label(dc, area, &side.name, t.small, t.soft, align);
         }
         true
@@ -216,8 +222,9 @@ impl Canvas {
     }
 }
 
-/// The sign of a comparison, also on the line.
-pub(in crate::workspace) const MARK: &str = "\u{e8ab}";
+/// The sign of a comparison, and the one on the line.
+pub(in crate::workspace) const MARK: &str = "\u{f014}";
+const BOTH_WAYS: &str = "\u{f015}";
 const KNOB: i32 = size::BUTTON;
 const ROW: i32 = super::panel::ROW;
 
