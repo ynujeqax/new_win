@@ -14,6 +14,9 @@ const LEFT: u16 = NEXT_PANE - 1;
 const RIGHT: u16 = LEFT - 1;
 const INVERT: u16 = 19_990;
 const SIDE: u16 = INVERT + 1;
+const DUPLICATE: u16 = SIDE + 1;
+const OTHERS: u16 = DUPLICATE + 1;
+const BEHIND: u16 = OTHERS + 1;
 
 /// The menu that has a command.
 #[derive(Clone, Copy, PartialEq)]
@@ -165,7 +168,7 @@ impl Files {
                 LEFT,
                 win.tr(
                     "Move tab left\tCtrl+Shift+PgUp",
-                    "Пересунути вкладку ліворуч\tCtrl+Shift+PgUp",
+                    "Перемістити вкладку ліворуч\tCtrl+Shift+PgUp",
                 ),
                 "\u{e72b}",
                 at > 0,
@@ -174,9 +177,27 @@ impl Files {
                 RIGHT,
                 win.tr(
                     "Move tab right\tCtrl+Shift+PgDn",
-                    "Пересунути вкладку праворуч\tCtrl+Shift+PgDn",
+                    "Перемістити вкладку праворуч\tCtrl+Shift+PgDn",
                 ),
                 "\u{e72a}",
+                at + 1 < tabs,
+            ),
+            (
+                DUPLICATE,
+                win.tr("Duplicate tab", "Дублювати вкладку"),
+                "\u{e8c8}",
+                self.can_duplicate(at),
+            ),
+            (
+                OTHERS,
+                win.tr("Close other tabs", "Закрити інші вкладки"),
+                "\u{f2d3}",
+                tabs > 1,
+            ),
+            (
+                BEHIND,
+                win.tr("Close tabs to the right", "Закрити вкладки праворуч"),
+                "\u{f2d4}",
                 at + 1 < tabs,
             ),
             (
@@ -212,6 +233,8 @@ impl Files {
             SIDE => self.toggle_navigation(win)?,
             REOPEN => self.reopen_tab(win),
             LEFT | RIGHT => self.shift_tab(win, self.active, id == RIGHT),
+            DUPLICATE => self.duplicate_tab(win, self.active),
+            OTHERS | BEHIND => self.close_others(win, self.active, id == BEHIND),
             NEXT_PANE => self.next_pane(win),
             WINDOW => self.duplicate_window(win),
             commands::CUSTOMIZE => self.customize(win),

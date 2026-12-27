@@ -37,6 +37,12 @@ impl Files {
         self.show_tab(win);
     }
 
+    /// Not while a folder is being read, or the copy would stay empty.
+    pub(super) fn can_duplicate(&self, index: usize) -> bool {
+        let mut panes = self.tabs[index].panes.iter();
+        panes.all(|p| p.pending.is_none() && !p.depth.waiting())
+    }
+
     /// The same folders once more, next to them.
     pub(super) fn duplicate_tab(&mut self, win: &Window, index: usize) {
         self.leave_tab(win);
@@ -196,24 +202,35 @@ impl Files {
             return Ok(());
         };
         let more = index + 1 < self.tabs.len();
+        // The keys are for the tab on screen, not for the one of the menu.
+        let keys = |name: &'static str| {
+            let own = name.split('\t').next().unwrap_or_default();
+            if index == self.active { name } else { own }
+        };
         let mut menu = Menu::default();
         menu.option(
             DUPLICATE,
             win.tr("Duplicate tab", "Дублювати вкладку"),
             false,
-            self.tabs[index].panes.iter().all(|p| p.pending.is_none()),
+            self.can_duplicate(index),
         )
         .mark("\u{e8c8}");
         menu.option(
             LEFT,
-            win.tr("Move tab left", "Перемістити вкладку ліворуч"),
+            keys(win.tr(
+                "Move tab left\tCtrl+Shift+PgUp",
+                "Перемістити вкладку ліворуч\tCtrl+Shift+PgUp",
+            )),
             false,
             index > 0,
         )
         .mark("\u{e72b}");
         menu.option(
             RIGHT,
-            win.tr("Move tab right", "Перемістити вкладку праворуч"),
+            keys(win.tr(
+                "Move tab right\tCtrl+Shift+PgDn",
+                "Перемістити вкладку праворуч\tCtrl+Shift+PgDn",
+            )),
             false,
             more,
         )
@@ -228,12 +245,7 @@ impl Files {
         )
         .mark("\u{e8a7}");
         menu.separator();
-        // The key closes the tab on screen, not the one of the menu.
-        let close = if index == self.active {
-            win.tr("Close tab\tCtrl+W", "Закрити вкладку\tCtrl+W")
-        } else {
-            win.tr("Close tab", "Закрити вкладку")
-        };
+        let close = keys(win.tr("Close tab\tCtrl+W", "Закрити вкладку\tCtrl+W"));
         menu.action(CLOSE, close).mark("\u{e711}");
         menu.option(
             OTHERS,
