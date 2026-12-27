@@ -6,7 +6,7 @@ use crate::workspace::{
     chrome::Face,
     controls::{
         self, Button,
-        picture::{Canvas, Fact, Facts, Known, Layout, Map, TOP, Version, Zoom, contains},
+        picture::{Canvas, Fact, Facts, Known, Layout, Map, OPENING, TOP, Version, Zoom, contains},
     },
 };
 use local::image::{Depth, Picture};
@@ -229,9 +229,7 @@ impl Files {
             None => self.known(path, size),
         };
         let canvas = Canvas::new(None, None, version, known, layout, win.uk());
-        canvas
-            .notice
-            .set(Some(("Loading preview…", "Відкриваю перегляд…")));
+        canvas.notice.set(Some(OPENING));
         let mut state = State::new(canvas, item);
         state.loading = Some(token);
         Preview::Picture(Box::new(state))

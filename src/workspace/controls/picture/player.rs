@@ -7,7 +7,7 @@ use crate::{
     workspace::chrome::{block, empty_tile, fills, label},
 };
 use new_win::native::local::image::Bitmap;
-use new_win::native::local::media::{BARS, Media};
+use new_win::native::local::media::{self, BARS, Media};
 use std::time::Duration;
 use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
 
@@ -297,10 +297,7 @@ impl Canvas {
 
     pub(super) fn paint_stage(&self, dc: HDC, t: &Theme, player: &Player) {
         let l = self.layout.get();
-        let r = |x, y, w, h| l.rect(x, y, w, h);
         let p = |v| pixels(v, l.dpi);
-        let width = l.width - l.side;
-        let stage = l.stage(player.video().is_some());
         let color = |hex| if t.contrast { t.bg } else { rgb(hex) };
         if let (Some(size), Some(area)) = (player.video(), self.video_area()) {
             let whole = l.picture(size);
@@ -325,39 +322,16 @@ impl Canvas {
                 let mark = (t.symbol, p(27).min(half));
                 crate::ink::mark(dc, circle, "\u{e768}", mark, t.text, DT_CENTER);
             }
-        } else if let Some(top) = stage.texts {
-            let line = |y, h| r(24, top + y, width - 48, h);
-            let mark = match stage.art {
-                Some([x, y, w, h]) => {
-                    let (area, round) = (r(x, y, w, h), p(corner::PANE));
-                    let shown = player.art.as_ref().is_some_and(|art| {
-                        fills(dc, area, round, art) || {
-                            empty_tile(dc, area, round, t);
-                            art.blend_rounded(dc, area, round)
-                        }
-                    });
-                    (!shown).then(|| {
-                        empty_tile(dc, area, round, t);
-                        area
-                    })
-                }
-                None => Some(line(136, 41)),
-            };
-            if let Some(area) = mark {
-                label(dc, area, "\u{e995}", t.huge_symbol, t.accent, DT_CENTER);
-            }
-            let name = std::path::Path::new(&self.name).file_stem();
-            let name = name.unwrap_or_default().to_string_lossy();
+        } else {
             let tags = &player.media.details.tags;
-            let title = tags.title.as_deref().unwrap_or(&name);
             let from = [&tags.artist, &tags.album].map(|t| t.as_deref());
             let from: Vec<_> = from.into_iter().flatten().collect();
             let below = match from.is_empty() {
                 true => self.brief(),
                 false => from.join("   ·   "),
             };
-            label(dc, line(200, 34), title, t.title, t.text, DT_CENTER);
-            label(dc, line(241, 20), &below, t.body, t.muted, DT_CENTER);
+            let title = tags.title.as_deref();
+            self.album(dc, t, (player.art.as_ref(), t.accent), title, &below);
         }
         if l.full && player.controls.get() {
             block(dc, self.strip(), 0, color(STAGE));
@@ -372,6 +346,83 @@ impl Canvas {
                 label(dc, area, &end, t.small, t.muted, DT_RIGHT);
             }
         }
+    }
+
+    /// The picture of the album or a mark in its place, and the names below.
+    fn album(
+        &self,
+        dc: HDC,
+        t: &Theme,
+        (art, tint): (Option<&Surface>, COLORREF),
+        title: Option<&str>,
+        below: &str,
+    ) {
+        let l = self.layout.get();
+        let stage = l.stage(false);
+        let Some(top) = stage.texts else { return };
+        let line = |y, h| l.rect(24, top + y, l.stage_width() - 48, h);
+        let mark = match stage.art {
+            Some([x, y, w, h]) => {
+                let (area, round) = (l.rect(x, y, w, h), pixels(corner::PANE, l.dpi));
+                let shown = art.is_some_and(|art| {
+                    fills(dc, area, round, art) || {
+                        empty_tile(dc, area, round, t);
+                        art.blend_rounded(dc, area, round)
+                    }
+                });
+                (!shown).then(|| {
+                    empty_tile(dc, area, round, t);
+                    area
+                })
+            }
+            None => Some(line(136, 41)),
+        };
+        if let Some(area) = mark {
+            label(dc, area, "\u{e995}", t.huge_symbol, tint, DT_CENTER);
+        }
+        let name = std::path::Path::new(&self.name).file_stem();
+        let name = name.unwrap_or_default().to_string_lossy();
+        let title = title.unwrap_or(&name);
+        label(dc, line(200, 34), title, t.title, t.text, DT_CENTER);
+        label(dc, line(241, 20), below, t.body, t.muted, DT_CENTER);
+    }
+
+    /// The player of a sound that is still opened: every part has its place,
+    /// so nothing moves when the sound is there.
+    pub(super) fn paint_opening(&self, dc: HDC, t: &Theme, below: &str) -> bool {
+        let l = self.layout.get();
+        let stage = l.stage(false);
+        if stage.texts.is_none() || !media::is_sound(&self.known.path) {
+            return false;
+        }
+        let ink = t.disabled(rgb(0x7a7a7a));
+        self.album(dc, t, (None, ink), None, below);
+        let [x, y, w, h] = stage.track;
+        let track = if t.contrast {
+            t.muted
+        } else {
+            rgba(0xffffff1a)
+        };
+        let line = l.rect(x + EDGE, y + h / 2 - 2, w - 2 * EDGE, 4);
+        block(dc, line, pixels(4, l.dpi), track);
+        let middle = l.stage_width() / 2;
+        for (at, glyph, side) in [
+            (middle - 72, "\u{e892}", 20),
+            (middle, "\u{e768}", 28),
+            (middle + 72, "\u{e893}", 20),
+            (x + w - 9, "\u{e767}", 15),
+        ] {
+            let area = l.rect(at - 23, stage.row - 23, 46, 46);
+            crate::ink::mark(
+                dc,
+                area,
+                glyph,
+                (t.symbol, pixels(side, l.dpi)),
+                ink,
+                DT_CENTER,
+            );
+        }
+        true
     }
 
     /// Bars for a sound that has been read, a line for everything else.

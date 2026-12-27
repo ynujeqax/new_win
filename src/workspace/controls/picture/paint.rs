@@ -109,6 +109,8 @@ pub(super) fn round(dc: HDC, r: RECT, diameter: i32, ground: COLORREF) {
     crate::ink::ring(dc, around, diameter + 2 * width, width, ground);
 }
 
+/// What a card says until the content of the file is there.
+pub(in crate::workspace) const OPENING: (&str, &str) = ("Loading preview…", "Відкриваю перегляд…");
 pub(in crate::workspace::controls) const CARD: u32 = 0x1b1b1b;
 pub(super) const STAGE: u32 = 0x0f0f0f;
 
@@ -306,7 +308,11 @@ impl Canvas {
                 label(dc, layout.viewport(), text, t.body, t.text, DT_CENTER);
             }
         } else if !self.text() {
-            self.absent(dc, layout.viewport(), t);
+            let opening = self.notice.get() == Some(OPENING)
+                && self.paint_opening(dc, t, self.tr(OPENING.0, OPENING.1));
+            if !opening {
+                self.absent(dc, layout.viewport(), t);
+            }
             return;
         }
         let top = layout.height - TOOLS;
