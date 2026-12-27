@@ -137,9 +137,14 @@ pub(in crate::workspace) fn art(media: &mut Media, layout: Layout) -> Option<Bit
     media.art(pixels(ART, layout.dpi) as u32)
 }
 
+/// The nearest whole second. The player and the details count alike.
+pub(in crate::workspace) fn seconds(time: Duration) -> u64 {
+    (time + Duration::from_millis(500)).as_secs()
+}
+
 /// "0:09" and "1:02:09".
-pub(in crate::workspace) fn clock(time: Duration) -> String {
-    let all = time.as_secs();
+fn clock(time: Duration) -> String {
+    let all = seconds(time);
     let (h, min, s) = (all / 3600, all / 60 % 60, all % 60);
     if h > 0 {
         format!("{h}:{min:02}:{s:02}")
@@ -205,7 +210,7 @@ impl Player {
 
     /// All that changes in the time and the track while the file plays.
     pub fn look(&self, width: i32, dpi: u32) -> (u64, i32) {
-        (self.media.position().as_secs(), self.reach(width, dpi))
+        (seconds(self.media.position()), self.reach(width, dpi))
     }
 
     /// The time on show and the whole one.

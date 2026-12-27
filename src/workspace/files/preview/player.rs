@@ -5,7 +5,7 @@ use crate::surface::Surface;
 use crate::theme::size;
 use crate::workspace::{
     chrome::Face,
-    controls::picture::{Fact, Facts, Layout, Player, Version, art, fit},
+    controls::picture::{Fact, Facts, Layout, Player, Version, art, fit, seconds},
 };
 use local::{
     image::Bitmap,
@@ -51,7 +51,7 @@ impl Opened {
 }
 
 fn length(time: Duration) -> [String; 2] {
-    let all = time.as_secs_f64().round() as u64;
+    let all = seconds(time);
     let (h, min, s) = (all / 3600, all / 60 % 60, all % 60);
     [["h", "min", "sec"], ["год", "хв", "с"]].map(|units| {
         let parts = [(h, units[0]), (min, units[1]), (s, units[2])];

@@ -14,6 +14,7 @@ use windows::Win32::UI::{
 
 mod changes;
 mod code;
+mod keys;
 mod page;
 pub use code::Language;
 use page::Page;
@@ -79,7 +80,8 @@ pub fn show(hwnd: HWND, text: &str, look: Look) {
         marks: Vec::new(),
         page,
     };
-    SHOWN.with_borrow_mut(|s| s.insert(hwnd.0 as isize, shown));
+    let before = SHOWN.with_borrow_mut(|s| s.insert(hwnd.0 as isize, shown));
+    keys::turned(hwnd, before.map(|shown| shown.look));
 }
 
 /// New colours for the text that is already there. It stays where it was read.
@@ -700,6 +702,13 @@ unsafe extern "system" fn reader_proc(
                 copy(hwnd);
                 return LRESULT(0);
             }
+            WM_KEYDOWN => {
+                let native = || DefSubclassProc(hwnd, msg, w, l);
+                if let Some(result) = keys::press(hwnd, w, native) {
+                    keys::hide_caret(hwnd);
+                    return result;
+                }
+            }
             // The same key as a character.
             WM_CHAR if w.0 == 3 => return LRESULT(0),
             WM_SETCURSOR if l.0 as u16 == HTCLIENT as u16 => {
@@ -715,6 +724,7 @@ unsafe extern "system" fn reader_proc(
             // A drag over a link chooses text and opens nothing.
             WM_LBUTTONUP => {
                 let result = DefSubclassProc(hwnd, msg, w, l);
+                keys::hide_caret(hwnd);
                 let mut at = POINT {
                     x: i32::from(l.0 as i16),
                     y: i32::from((l.0 >> 16) as i16),
@@ -742,6 +752,12 @@ unsafe extern "system" fn reader_proc(
             _ => {}
         }
         let result = DefSubclassProc(hwnd, msg, w, l);
+        if matches!(
+            msg,
+            WM_SETFOCUS | WM_KEYDOWN | WM_LBUTTONDOWN | WM_PAINT | WM_SIZE
+        ) {
+            keys::hide_caret(hwnd);
+        }
         // Drawing makes the field count its lines, and a timer of its own counts
         // the rest of a long text. A new page is printed first, and the bar has
         // to be in that picture.

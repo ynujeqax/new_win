@@ -20,7 +20,7 @@ pub(in crate::workspace) use map::{Map, Step};
 pub(in crate::workspace) use paint::OPENING;
 pub(in crate::workspace::controls) use paint::{CARD, around, outline};
 pub(in crate::workspace) use pair::{MARK as COMPARE_MARK, Pair, Side};
-pub(in crate::workspace) use player::{Player, art, fit};
+pub(in crate::workspace) use player::{Player, art, fit, seconds};
 
 type Caption = (&'static str, &'static str);
 
