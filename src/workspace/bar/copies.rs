@@ -1,5 +1,7 @@
 //! The panel of Win + V: everything that was copied, with a search. A click
 //! puts a thing into the window that was in front.
+mod qr;
+mod ways;
 mod whole;
 use super::{
     flyout::{self, Art, Item, Panel, Style},

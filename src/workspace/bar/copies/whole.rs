@@ -1,6 +1,7 @@
 //! One copied thing as a whole, on a page of its own in the panel.
 use super::*;
 use std::path::PathBuf;
+use windows::Win32::Graphics::Gdi::HFONT;
 
 pub(super) const BACK: u16 = flyout::FIRST_ID + 200;
 pub(super) const PASTE: u16 = BACK + 1;
@@ -26,6 +27,8 @@ const MAT: i32 = 8;
 const ROW: i32 = 34;
 /// The letters that are shown. Nobody reads more in a panel.
 const LETTERS: usize = 10_000;
+/// How large the code of a link may be. A long one has more squares.
+const CODES: [i32; 2] = [200, 264];
 /// The longer side of a picture, enough for a large scale.
 const EDGE: u32 = 1200;
 
@@ -36,13 +39,17 @@ enum Body {
     /// A picture and its size in pixels. The small one of the list stands in
     /// for it until a worker has read it.
     Picture(Option<Art>, (u32, u32)),
-    /// A color and the ways to write it.
-    Color(Option<Art>, [(&'static str, String); 3]),
+    /// A color, with the ways to write it below.
+    Color(Option<Art>),
 }
 
 pub(super) struct Whole {
     pub id: u32,
     body: Body,
+    /// A color or a text as other programs may want it.
+    ways: Vec<(&'static str, String)>,
+    /// A link for the camera of a phone, and its side.
+    code: Option<(Art, i32)>,
     detail: String,
     /// How far the words are scrolled, and how far they can be.
     offset: i32,
@@ -64,7 +71,26 @@ impl Source {
     }
 }
 
-/// The same color as other programs want it.
+/// The code of a link, black on white with its edge, in whole pixels.
+fn code(win: &Window, link: &str) -> Option<(Art, i32)> {
+    let code = qr::Code::new(link)?;
+    let count = code.side as i32 + 8;
+    let side = *CODES.iter().find(|&&side| win.px(side) / count > 2)?;
+    let all = win.px(side);
+    let square = all / count;
+    let from = (all - square * code.side as i32) / 2;
+    let mut picture = crate::surface::Surface::new(all, all)?;
+    for (n, pixel) in (0..).zip(picture.pixels_mut()) {
+        let at = |v: i32| usize::try_from((v - from).div_euclid(square)).ok();
+        let dark = match (at(n % all), at(n / all)) {
+            (Some(x), Some(y)) if x < code.side && y < code.side => code.dark(x, y),
+            _ => false,
+        };
+        *pixel = if dark { 0xff10_1010 } else { 0xffff_ffff };
+    }
+    Some((Art(Rc::new(picture)), side))
+}
+
 /// What stands above the page.
 fn title(win: &Window, copied: &Copied) -> String {
     match &copied.content {
@@ -81,6 +107,27 @@ fn title(win: &Window, copied: &Copied) -> String {
             _ => win.tr("Files", "Файли").into(),
         },
     }
+}
+
+/// How wide a text is, in the measure of the items.
+fn width(font: impl Fn(&theme::Theme) -> HFONT, text: &str) -> i32 {
+    controls::themed(|t, dpi, _| {
+        let wide = crate::ink::measure(font(t), text).map_or(0, |(w, _)| w);
+        (wide * 96 + dpi as i32 - 1) / dpi as i32
+    })
+}
+
+/// The beginning of a text that stands on one line with its name.
+fn brief(name: &str, text: &str) -> String {
+    let free = WIDE - 36 - 12 - 10 - 4 - width(|t| t.body, name);
+    let fits = |text: &str| width(|t| t.note, text) <= free;
+    let text = line(text);
+    if fits(&text) {
+        return text;
+    }
+    let ends: Vec<_> = text.char_indices().map(|(at, _)| at).collect();
+    let count = ends.partition_point(|&end| fits(&format!("{}…", &text[..end])));
+    format!("{}…", text[..ends[count.saturating_sub(1)]].trim_end())
 }
 
 /// Without the letters that nobody reads here, and whether some are missing.
@@ -129,12 +176,18 @@ impl Whole {
             (Body::Words(text, high.unwrap_or(win.px(LINE))), cut)
         };
         let size = |(w, h): (u32, u32)| format!("{w} × {h}");
+        let (ways, code) = match &copied.content {
+            Content::Text(text, _) if let Some(known) = color(text) => (ways(known).into(), None),
+            Content::Text(text, _) => {
+                let link = site(text).and_then(|_| code(win, text.trim()));
+                (ways::of(win, text), link)
+            }
+            _ => Default::default(),
+        };
         let (body, detail, source) = match &copied.content {
-            Content::Text(text, _) if let Some(known) = color(text) => (
-                Body::Color(small, ways(known)),
-                win.tr("Color", "Колір").into(),
-                None,
-            ),
+            Content::Text(text, _) if color(text).is_some() => {
+                (Body::Color(small), win.tr("Color", "Колір").into(), None)
+            }
             Content::Text(text, _) => {
                 let (body, cut) = words(text);
                 (body, measure(win, text, cut), None)
@@ -166,6 +219,8 @@ impl Whole {
         let page = Self {
             id: copied.id,
             body,
+            ways,
+            code,
             detail,
             offset: 0,
             most: 0,
@@ -200,12 +255,9 @@ impl Whole {
         })
     }
 
-    /// The color in one of its ways.
+    /// The color or the text in one of its ways.
     pub fn way(&self, id: u16) -> Option<&str> {
-        match &self.body {
-            Body::Color(_, ways) => Some(&ways.get(usize::from(id.checked_sub(WAY)?))?.1),
-            _ => None,
-        }
+        Some(&self.ways.get(usize::from(id.checked_sub(WAY)?))?.1)
     }
 
     /// As high as the list before it, or higher when there is more to show.
@@ -220,7 +272,7 @@ impl Whole {
     ) -> Result<()> {
         let back = win.tr("Back · Esc", "Назад · Esc");
         // A long name of a file ends before what is opposite to it.
-        let wide = controls::small_width(&self.detail).unwrap_or(100) + 4;
+        let wide = width(|t| t.small, &self.detail) + 4;
         let end = WIDTH - 20 - wide;
         let mut v = vec![
             Item::label([8, 12, 32, 32], Style::Glyph(17), "\u{e76b}").button(BACK, back),
@@ -232,8 +284,10 @@ impl Whole {
             Item::label([end, 19, wide, 18], Style::Hint(true), &self.detail),
         ];
         let logical = |px: i32| (px * 96 + win.dpi() as i32 - 1) / win.dpi() as i32;
+        // The code has its name below it.
+        let below = self.code.as_ref().map_or(0, |(_, side)| 24 + side + 28);
         let need = match &self.body {
-            Body::Words(_, high) => logical(*high) + 2 * INNER,
+            Body::Words(_, high) => logical(*high) + 2 * INNER + below,
             Body::Picture(_, (w, h)) => {
                 // Not larger than it is on the screen.
                 let wide = i64::from(WIDE - 2 * MAT).min(i64::from(logical(*w as i32)).max(1));
@@ -242,28 +296,39 @@ impl Whole {
             }
             Body::Color(..) => 0,
         };
-        let height = (FROM + need + BELOW).clamp(least, highest);
-        let room = height - FROM - BELOW;
+        let rows = match self.ways.len() as i32 {
+            0 => 0,
+            count => ROW * count + 8,
+        };
+        let height = (FROM + need + rows + BELOW).clamp(least, highest);
+        let room = height - FROM - BELOW - rows;
         if !matches!(self.body, Body::Color(..)) {
             v.push(Item::label([12, FROM, WIDE, room], Style::Plate, ""));
         }
         match &self.body {
-            Body::Color(art, ways) => {
-                let rows = ROW * ways.len() as i32;
-                let mut whole = Item::label([12, FROM, WIDE, room - rows - 8], Style::Shot, "");
+            Body::Color(art) => {
+                let mut whole = Item::label([12, FROM, WIDE, room], Style::Shot, "");
                 whole.art = art.clone();
                 v.push(whole);
-                let from = FROM + room - rows;
-                for (n, (name, value)) in (0..).zip(ways) {
-                    let place = [12, from + ROW * i32::from(n), WIDE, ROW - 2];
-                    let mut row = Item::label(place, Style::Listed("\u{e77f}"), *name);
-                    row.detail = value.clone();
-                    let paste = win.tr("Paste", "Вставити");
-                    v.push(row.button(WAY + n, format!("{paste} {value}")));
-                }
             }
             Body::Words(text, high) => {
-                let inside = room - 2 * INNER;
+                let inside = room - 2 * INNER - below;
+                if let Some((art, side)) = &self.code {
+                    let name = win.tr(
+                        "Point a phone at it to open the link",
+                        "Наведіть телефон, щоб відкрити посилання",
+                    );
+                    let wide = width(|t| t.small, name) + 4;
+                    // In the middle of what the address leaves free.
+                    let top = FROM + INNER + logical(*high).min(inside);
+                    let free = FROM + room - INNER - top - side - 28;
+                    let place = [12 + (WIDE - side) / 2, top + free / 2, *side, *side];
+                    let mut code = Item::label(place, Style::Shot, "");
+                    code.art = Some(art.clone());
+                    v.push(code);
+                    let place = [12 + (WIDE - wide) / 2, place[1] + side + 10, wide, 18];
+                    v.push(Item::label(place, Style::Hint(false), name));
+                }
                 self.most = (logical(*high) - inside).max(0);
                 self.offset = self.offset.min(self.most);
                 let place = [12 + INNER, FROM + INNER, WIDE - 2 * INNER, inside];
@@ -290,6 +355,15 @@ impl Whole {
                 picture.art = art.clone();
                 v.push(picture);
             }
+        }
+        for (n, (name, value)) in (0..).zip(&self.ways) {
+            let y = FROM + room + 8 + ROW * i32::from(n);
+            let icon = Style::Listed("\u{e77f}");
+            let mut row = Item::label([12, y, WIDE, ROW - 2], icon, *name);
+            row.detail = brief(name, value);
+            let paste = win.tr("Paste", "Вставити");
+            let spoken = format!("{paste} · {name} · {}", row.detail);
+            v.push(row.button(WAY + n, spoken));
         }
         let y = height - 44;
         let mut x = 12;
