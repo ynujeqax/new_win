@@ -2170,6 +2170,15 @@ mod tests {
             .unwrap();
         }
         assert!(cut > 20 && own > 2, "{cut} {own}");
+        // Words of two directions, many times by turns.
+        let mixed: Vec<u16> = "name שם. ".repeat(40).encode_utf16().collect();
+        for width in [60.0, 500.0, 900.0] {
+            with(|e| {
+                let layout = e.layout(&mixed, style, (width, 20.0), DT_END_ELLIPSIS);
+                layout.map(|_| ())
+            })
+            .unwrap();
+        }
     }
 
     #[test]
