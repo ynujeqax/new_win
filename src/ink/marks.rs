@@ -1,6 +1,7 @@
 //! What somebody draws on a picture: arrows, frames, lines, numbers, words and
 //! covered parts. The same description is drawn on the screen and into the file.
 use super::*;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -11,6 +12,27 @@ pub enum Kind {
     Number,
     Words,
     Cover,
+    /// Only what is inside of the last one goes into the file.
+    Crop,
+}
+
+/// What of a mark somebody holds: all of it, or the points of its path that
+/// give its left or right and its upper or lower edge.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hold {
+    All,
+    Edge(Option<usize>, Option<usize>),
+}
+
+/// What is drawn on the screen and never into the file.
+#[derive(Clone, Copy, Default)]
+pub struct Aids {
+    /// Somebody types the words of the last mark.
+    pub caret: bool,
+    /// The mark that can be moved now.
+    pub chosen: Option<usize>,
+    /// Show what is cut off.
+    pub crop: bool,
 }
 
 /// All places and sizes are in pixels of the picture.
@@ -46,9 +68,130 @@ impl Mark {
         (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
     }
 
+    /// A mark with two corners or two ends, which can be taken one by one.
+    pub fn ends(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Arrow | Kind::Frame | Kind::Cover | Kind::Crop
+        )
+    }
+
+    /// The part that a mark takes, with the plate of its words.
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        let (x, y) = self.path[0];
+        match self.kind {
+            Kind::Words => {
+                let plate = with(|e| match e.shaped(self)? {
+                    Shape::Plate(_, r) => Ok((r.left, r.top, r.right, r.bottom)),
+                    _ => Err(Error::empty()),
+                });
+                plate.unwrap_or((x, y, x, y))
+            }
+            Kind::Number => {
+                let r = self.radius();
+                (x - r, y - r, x + r, y + r)
+            }
+            _ => {
+                let (l, t, r, b) = self.span(usize::MAX);
+                let half = match self.kind {
+                    Kind::Marker => self.size * 1.5 + 4.0 * self.unit,
+                    Kind::Cover | Kind::Crop => 0.0,
+                    _ => self.size / 2.0,
+                };
+                (l - half, t - half, r + half, b + half)
+            }
+        }
+    }
+
+    /// What of this mark is at a point, or as near to it as `slack`. The inside
+    /// of a frame is free for the marks below it.
+    pub fn hold(&self, (x, y): (f32, f32), slack: f32) -> Option<Hold> {
+        let near = |a: f32, b: f32| (a - b).abs() <= slack;
+        if self.kind == Kind::Arrow {
+            let end = (0..2).find(|&n| {
+                let (ax, ay) = self.path[n];
+                (x - ax).hypot(y - ay) <= slack
+            });
+            if end.is_some() {
+                return Some(Hold::Edge(end, end));
+            }
+        } else if self.ends() {
+            let ((ax, ay), (bx, by)) = (self.path[0], self.path[1]);
+            let (l, t, r, b) = self.area();
+            let of = |v, a, b| match () {
+                _ if near(v, a) => Some(0),
+                _ if near(v, b) => Some(1),
+                _ => None,
+            };
+            let within =
+                (l - slack..=r + slack).contains(&x) && (t - slack..=b + slack).contains(&y);
+            let (across, down) = (of(x, ax, bx), of(y, ay, by));
+            let both = across.is_some() && down.is_some();
+            // The sides of a frame move it, the sides of a cut make it smaller.
+            if within && (both || self.kind == Kind::Crop && (across.is_some() || down.is_some())) {
+                return Some(Hold::Edge(across, down));
+            }
+        }
+        let (l, t, r, b) = self.bounds();
+        let inside = (l - slack..=r + slack).contains(&x) && (t - slack..=b + slack).contains(&y);
+        let on = inside
+            && match self.kind {
+                Kind::Arrow | Kind::Pen | Kind::Marker => {
+                    let half = (r - self.span(usize::MAX).2).max(self.size);
+                    let dot = [self.path[0], self.path[0]];
+                    let lines = self.path.windows(2).chain([&dot[..]]);
+                    lines
+                        .into_iter()
+                        .any(|two| away((x, y), two[0], two[1]) <= half + slack)
+                }
+                Kind::Frame => {
+                    let (l, t, r, b) = self.area();
+                    [l, r].iter().any(|&v| near(x, v)) || [t, b].iter().any(|&v| near(y, v))
+                }
+                _ => true,
+            };
+        on.then_some(Hold::All)
+    }
+
+    /// The same mark with what is held moved so far, inside of the picture.
+    pub fn moved(&self, hold: Hold, (dx, dy): (f32, f32), (w, h): (i32, i32)) -> Self {
+        let mut mark = self.clone();
+        match hold {
+            Hold::All => {
+                let (l, t, r, b) = self.span(usize::MAX);
+                // Something as large as the picture stays where it is.
+                let fit = |by: f32, from: f32, to: f32, all: f32| by.min(all - to).max(-from);
+                let (dx, dy) = (fit(dx, l, r, w as f32), fit(dy, t, b, h as f32));
+                for (x, y) in &mut mark.path {
+                    (*x, *y) = (*x + dx, *y + dy);
+                }
+            }
+            Hold::Edge(across, down) => {
+                if let Some(n) = across {
+                    mark.path[n].0 = (mark.path[n].0 + dx).clamp(0.0, w as f32);
+                }
+                if let Some(n) = down {
+                    mark.path[n].1 = (mark.path[n].1 + dy).clamp(0.0, h as f32);
+                }
+            }
+        }
+        mark
+    }
+
+    fn span(&self, last: usize) -> (f32, f32, f32, f32) {
+        let points = &self.path[self.path.len().saturating_sub(last)..];
+        let start = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        points.iter().fold(start, |(l, t, r, b), &(x, y)| {
+            (l.min(x), t.min(y), r.max(x), b.max(y))
+        })
+    }
+
     /// Nothing of the end of a mark is drawn outside of this: of all of it, or
     /// only of its last points.
     pub fn reach(&self, last: usize) -> (f32, f32, f32, f32) {
+        if self.kind == Kind::Crop {
+            return (0.0, 0.0, f32::MAX, f32::MAX);
+        }
         let around = match self.kind {
             Kind::Arrow => self.size * 3.0 + 5.0 * self.unit,
             Kind::Marker => self.size * 1.5 + 5.0 * self.unit,
@@ -56,11 +199,7 @@ impl Mark {
             Kind::Words => self.letters() + 2.0 * self.unit,
             _ => self.size + 3.0 * self.unit,
         };
-        let points = &self.path[self.path.len().saturating_sub(last)..];
-        let start = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        let (l, t, r, b) = points.iter().fold(start, |(l, t, r, b), &(x, y)| {
-            (l.min(x), t.min(y), r.max(x), b.max(y))
-        });
+        let (l, t, r, b) = self.span(last);
         // Nobody knows how long the words are.
         let right = if self.kind == Kind::Words {
             f32::MAX
@@ -129,6 +268,14 @@ impl Mark {
             })
         })
     }
+}
+
+/// How far a point is from a line between two others.
+fn away((x, y): (f32, f32), (ax, ay): (f32, f32), (bx, by): (f32, f32)) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let long = (dx * dx + dy * dy).max(1e-6);
+    let part = (((x - ax) * dx + (y - ay) * dy) / long).clamp(0.0, 1.0);
+    (x - ax - dx * part).hypot(y - ay - dy * part)
 }
 
 /// The colour a little lighter or darker, by the place alone.
@@ -228,7 +375,7 @@ impl Engine {
                 };
                 Shape::Plate(layout, plate)
             }
-            Kind::Frame | Kind::Cover => Shape::Plain,
+            Kind::Frame | Kind::Cover | Kind::Crop => Shape::Plain,
         })
     }
 }
@@ -341,10 +488,115 @@ unsafe fn ink(
     }
 }
 
+/// What is cut off is dark, and the edge of the rest has corners to take.
+/// `one` is a pixel of the design on the screen, in pixels of the picture.
+unsafe fn cut(
+    target: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    (l, t, r, b): (f32, f32, f32, f32),
+    one: f32,
+) {
+    const FAR: f32 = 1e5;
+    let part = |left, top, right, bottom| D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    unsafe {
+        brush.SetColor(&tone(0, 0.62));
+        for dark in [
+            part(-FAR, -FAR, FAR, t),
+            part(-FAR, b, FAR, FAR),
+            part(-FAR, t, l, b),
+            part(r, t, FAR, b),
+        ] {
+            target.FillRectangle(&dark, brush);
+        }
+        brush.SetColor(&tone(0xffffff, 0.8));
+        target.DrawRectangle(&part(l, t, r, b), brush, one, None);
+        brush.SetColor(&tone(0xffffff, 1.0));
+        let (thick, long) = (3.0 * one, 16.0 * one);
+        let (wide, high) = (long.min((r - l) / 2.0), long.min((b - t) / 2.0));
+        for (x, inward) in [(l, 1.0), (r, -1.0)] {
+            for (y, down) in [(t, 1.0), (b, -1.0)] {
+                // On the inside: an edge of the picture has nothing outside.
+                let (ix, iy) = (x + thick * inward, y + thick * down);
+                let (ex, ey) = (x + wide * inward, y + high * down);
+                let bars = [(x, y, ex, iy), (x, y, ix, ey)];
+                for (ax, ay, bx, by) in bars {
+                    let bar = part(ax.min(bx), ay.min(by), ax.max(bx), ay.max(by));
+                    target.FillRectangle(&bar, brush);
+                }
+            }
+        }
+    }
+}
+
+/// A thin line around the chosen mark, and dots on what can be taken alone.
+unsafe fn choice(
+    target: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    mark: &Mark,
+    (l, t, r, b): (f32, f32, f32, f32),
+    one: f32,
+) {
+    let ring = |x: f32, y: f32, radius: f32| D2D1_ELLIPSE {
+        point: Vector2 { X: x, Y: y },
+        radiusX: radius,
+        radiusY: radius,
+    };
+    unsafe {
+        if !mark.ends() {
+            let by = 4.0 * one;
+            let shape = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: l - by,
+                    top: t - by,
+                    right: r + by,
+                    bottom: b + by,
+                },
+                radiusX: 6.0 * one,
+                radiusY: 6.0 * one,
+            };
+            brush.SetColor(&tone(0, 0.5));
+            target.DrawRoundedRectangle(&shape, brush, 3.0 * one, None);
+            brush.SetColor(&tone(0xffffff, 1.0));
+            target.DrawRoundedRectangle(&shape, brush, 1.5 * one, None);
+            return;
+        }
+        let ((ax, ay), (bx, by)) = (mark.path[0], mark.path[1]);
+        let mut dots = vec![(ax, ay), (bx, by)];
+        if mark.kind != Kind::Arrow {
+            dots.extend([(ax, by), (bx, ay)]);
+        }
+        for (x, y) in dots {
+            brush.SetColor(&tone(0, 0.5));
+            target.FillEllipse(&ring(x, y, 6.0 * one), brush);
+            brush.SetColor(&tone(0xffffff, 1.0));
+            target.FillEllipse(&ring(x, y, 5.0 * one), brush);
+        }
+    }
+}
+
+/// The part that stays when the picture is cut.
+pub fn cropped(marks: &[Rc<Mark>]) -> Option<(f32, f32, f32, f32)> {
+    let last = marks.iter().rfind(|mark| mark.kind == Kind::Crop);
+    // A press without a movement has cut nothing yet.
+    let seen = |&(l, t, r, b): &(f32, f32, f32, f32)| r - l >= 1.0 && b - t >= 1.0;
+    last.map(|mark| mark.area()).filter(seen)
+}
+
 /// Draws the marks on a picture whose corner is `at`, and only inside of `part`.
-/// One pixel of the picture is `scale` pixels here. The last one is being typed
-/// when `caret` is set.
-pub fn draw(dc: HDC, at: (i32, i32), part: RECT, scale: f32, marks: &[Mark], caret: bool) -> bool {
+/// One pixel of the picture is `scale` pixels here.
+pub fn draw(
+    dc: HDC,
+    at: (i32, i32),
+    part: RECT,
+    scale: f32,
+    marks: &[Rc<Mark>],
+    aids: Aids,
+) -> bool {
     let (x, y) = ((at.0 - part.left) as f32, (at.1 - part.top) as f32);
     let (w, h) = (part.right - part.left, part.bottom - part.top);
     let seen = |mark: &Mark| {
@@ -358,6 +610,11 @@ pub fn draw(dc: HDC, at: (i32, i32), part: RECT, scale: f32, marks: &[Mark], car
     if all.is_empty() || empty(&part) {
         return true;
     }
+    let chosen = aids.chosen.and_then(|n| marks.get(n));
+    let chosen = chosen.filter(|mark| mark.kind != Kind::Crop);
+    let chosen = chosen.map(|mark| (mark, mark.bounds()));
+    let typed = marks.last().filter(|_| aids.caret);
+    let rest = cropped(marks).filter(|_| aids.crop);
     with(|e| {
         let shapes: Result<Vec<_>> = all.iter().map(|mark| e.shaped(mark)).collect();
         let shapes = shapes?;
@@ -365,8 +622,17 @@ pub fn draw(dc: HDC, at: (i32, i32), part: RECT, scale: f32, marks: &[Mark], car
         e.paint(dc, part, |target, brush| {
             place(target, scale, x, y);
             for (mark, shape) in all.iter().zip(&shapes) {
-                let caret = caret && std::ptr::eq(*mark, &marks[marks.len() - 1]);
+                let caret = typed.is_some_and(|last| Rc::ptr_eq(last, mark));
                 unsafe { ink(target, brush, &round, mark, shape, caret) };
+            }
+            let one = all[0].unit / scale;
+            unsafe {
+                if let Some(rest) = rest {
+                    cut(target, brush, rest, one);
+                }
+                if let Some((mark, around)) = chosen {
+                    choice(target, brush, mark, around, one);
+                }
             }
             Ok(())
         })
@@ -389,6 +655,10 @@ mod tests {
         }
     }
 
+    fn shared(marks: &[Mark]) -> Vec<Rc<Mark>> {
+        marks.iter().cloned().map(Rc::new).collect()
+    }
+
     fn drawn(ground: impl Fn(i32, i32) -> u32, marks: &[Mark]) -> Surface {
         let mut picture = Surface::new(200, 120).unwrap();
         for (n, pixel) in (0..).zip(picture.pixels_mut()) {
@@ -404,10 +674,84 @@ mod tests {
             (0, 0),
             whole,
             1.0,
-            marks,
-            false
+            &shared(marks),
+            Aids::default()
         ));
         picture
+    }
+
+    #[test]
+    fn a_mark_is_held_where_it_is_seen_and_moves_inside_of_the_picture() {
+        let two = [(40.0, 30.0), (140.0, 90.0)];
+        let (all, none) = (Some(Hold::All), None);
+        let end = |n| Some(Hold::Edge(Some(n), Some(n)));
+        for (kind, at, hold) in [
+            (Kind::Arrow, (90.0, 60.0), all),
+            (Kind::Arrow, (139.0, 91.0), end(1)),
+            (Kind::Arrow, (60.0, 80.0), none),
+            (Kind::Frame, (90.0, 31.0), all),
+            (Kind::Frame, (90.0, 60.0), none),
+            (
+                Kind::Frame,
+                (41.0, 89.0),
+                Some(Hold::Edge(Some(0), Some(1))),
+            ),
+            (Kind::Pen, (90.0, 62.0), all),
+            (Kind::Pen, (60.0, 80.0), none),
+            (Kind::Cover, (90.0, 60.0), all),
+            (Kind::Number, (30.0, 30.0), all),
+            (Kind::Number, (70.0, 30.0), none),
+            (Kind::Words, (46.0, 30.0), all),
+            (Kind::Words, (120.0, 30.0), none),
+            (Kind::Crop, (139.0, 60.0), Some(Hold::Edge(Some(1), None))),
+            (Kind::Crop, (90.0, 60.0), all),
+            (Kind::Crop, (20.0, 60.0), none),
+        ] {
+            assert_eq!(mark(kind, &two).hold(at, 3.0), hold, "{kind:?} {at:?}");
+        }
+        let frame = mark(Kind::Frame, &two);
+        let moved = |hold, by| frame.moved(hold, by, (200, 120)).path;
+        assert_eq!(
+            moved(Hold::All, (500.0, -9.0)),
+            [(100.0, 21.0), (200.0, 81.0)]
+        );
+        let corner = Hold::Edge(Some(0), Some(1));
+        assert_eq!(moved(corner, (-90.0, 5.0)), [(0.0, 30.0), (140.0, 95.0)]);
+    }
+
+    #[test]
+    fn what_is_cut_off_is_dark_on_the_screen_only() {
+        let marks = shared(&[mark(Kind::Crop, &[(140.0, 90.0), (40.0, 30.0)])]);
+        assert_eq!(cropped(&marks), Some((40.0, 30.0, 140.0, 90.0)));
+        let seen = |aids| {
+            let mut picture = Surface::new(200, 120).unwrap();
+            picture.pixels_mut().fill(0xffff_ffff);
+            let whole = RECT {
+                right: 200,
+                bottom: 120,
+                ..Default::default()
+            };
+            assert!(draw(
+                picture.destination(),
+                (0, 0),
+                whole,
+                1.0,
+                &marks,
+                aids
+            ));
+            [(20, 60), (90, 10), (90, 60)].map(|(x, y)| picture.sample(x, y) & 255)
+        };
+        let crop = Aids {
+            crop: true,
+            ..Aids::default()
+        };
+        let [left, above, inside] = seen(crop);
+        assert!(left < 120 && above < 120 && inside == 255);
+        assert_eq!(seen(Aids::default()), [255; 3]);
+        assert_eq!(
+            cropped(&shared(&[mark(Kind::Crop, &[(9.0, 9.0); 2])])),
+            None
+        );
     }
 
     #[test]
@@ -448,7 +792,9 @@ mod tests {
                     *pixel = 0xffff_ffff;
                 }
             }
-            assert!(draw(again.destination(), (0, 0), part, 1.0, &marks, false));
+            let marks = shared(&marks);
+            let dc = again.destination();
+            assert!(draw(dc, (0, 0), part, 1.0, &marks, Aids::default()));
             for y in 21..84 {
                 for x in 35..97 {
                     let (a, b) = (picture.sample(x, y), again.sample(x, y));

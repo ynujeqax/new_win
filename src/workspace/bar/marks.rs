@@ -10,16 +10,16 @@ use crate::{
         self, Loose,
         list::{Content, Picture},
     },
-    ink::marks::{Kind, Mark},
+    ink::marks::{Aids, Hold, Kind, Mark, cropped},
     surface::Surface as Pixels,
     theme::size,
     workspace::controls,
 };
 use new_win::native::local::image::{self, Bitmap};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use windows::{
     Win32::{Graphics::Gdi::*, UI::Controls::WM_MOUSELEAVE},
-    core::Error,
+    core::{Error, PCWSTR},
 };
 
 /// The sign for it on the buttons that open it.
@@ -40,19 +40,27 @@ pub(super) const CLOSE: u16 = FIRST + 36;
 const STAY: u16 = FIRST + 37;
 const LEAVE: u16 = FIRST + 38;
 
-const TOOLS: [(Kind, &str, &str, &str); 7] = [
-    (Kind::Arrow, "\u{f00d}", "Arrow", "Стрілка"),
-    (Kind::Frame, "\u{e739}", "Frame", "Рамка"),
-    (Kind::Pen, SIGN, "Pencil", "Олівець"),
-    (Kind::Marker, "\u{e7e6}", "Marker", "Маркер"),
+/// The last one draws nothing. It moves and changes what is there.
+const TOOLS: [(Option<Kind>, &str, &str, &str); 9] = [
+    (Some(Kind::Arrow), "\u{f00d}", "Arrow", "Стрілка"),
+    (Some(Kind::Frame), "\u{e739}", "Frame", "Рамка"),
+    (Some(Kind::Pen), SIGN, "Pencil", "Олівець"),
+    (Some(Kind::Marker), "\u{e7e6}", "Marker", "Маркер"),
     (
-        Kind::Number,
+        Some(Kind::Number),
         "\u{f00c}",
         "Numbers in order",
         "Номери по черзі",
     ),
-    (Kind::Words, "\u{e8d2}", "Words", "Напис"),
-    (Kind::Cover, "\u{ed1a}", "Cover a part", "Приховати частину"),
+    (Some(Kind::Words), "\u{e8d2}", "Words", "Напис"),
+    (
+        Some(Kind::Cover),
+        "\u{ed1a}",
+        "Cover a part",
+        "Приховати частину",
+    ),
+    (Some(Kind::Crop), "\u{e7a8}", "Crop", "Обрізати"),
+    (None, "\u{e8b0}", "Move and change", "Пересунути чи змінити"),
 ];
 const COLORS: [(u32, &str, &str); 6] = [
     (0xf0504f, "Red", "Червоний"),
@@ -78,6 +86,8 @@ const CELL: i32 = size::MARKS - size::APART;
 const GROUPS: i32 = 14;
 /// Something shorter was only a click.
 const SHORT: f32 = 4.0;
+/// So near to a mark is on it.
+const NEAR: f32 = 7.0;
 
 /// What is chosen, also for the next picture.
 #[derive(Clone, Copy)]
@@ -99,11 +109,11 @@ impl Default for Look {
 }
 
 impl Look {
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> Option<Kind> {
         TOOLS[self.tool].0
     }
     fn slot(&self) -> usize {
-        usize::from(self.kind() != Kind::Marker)
+        usize::from(self.kind() != Some(Kind::Marker))
     }
     fn color(&self) -> u32 {
         COLORS[self.colors[self.slot()]].0
@@ -115,10 +125,15 @@ pub(super) struct Sheet {
     full: Pixels,
     /// As large as on the screen.
     shown: Pixels,
-    marks: Vec<Mark>,
+    marks: Marks,
     /// Somebody types the words of the last mark.
     types: bool,
+    /// The mark that was taken last, while the tool for it is on.
+    chosen: Option<usize>,
 }
+
+/// Every change keeps the list before it, so the marks themselves are shared.
+type Marks = Vec<Rc<Mark>>;
 
 #[derive(Clone)]
 pub(super) struct Page(Rc<RefCell<Sheet>>);
@@ -147,7 +162,12 @@ impl Page {
             let _ = BitBlt(dc, part.left, part.top, w, h, from, x, y, SRCCOPY);
         }
         let at = (r.left, r.top);
-        crate::ink::marks::draw(dc, at, part, scale, &sheet.marks, sheet.types);
+        let aids = Aids {
+            caret: sheet.types,
+            chosen: sheet.chosen,
+            crop: true,
+        };
+        crate::ink::marks::draw(dc, at, part, scale, &sheet.marks, aids);
     }
 }
 
@@ -175,7 +195,14 @@ impl Sheet {
         r << 16 | g << 8 | b
     }
 
-    /// The picture in its own size with all marks in it.
+    /// What somebody holds at a point: the mark on top of the others.
+    fn hold(&self, at: (f32, f32), slack: f32, cut: bool) -> Option<(usize, Hold)> {
+        let all = self.marks.iter().enumerate().rev();
+        let mut all = all.filter(|(_, mark)| (mark.kind == Kind::Crop) == cut);
+        all.find_map(|(n, mark)| Some((n, mark.hold(at, slack)?)))
+    }
+
+    /// The picture in its own size with all marks in it, or what is left of it.
     fn finished(&self) -> Option<Bitmap> {
         let (w, h) = self.full.size();
         let mut whole = Pixels::new(w, h)?;
@@ -188,16 +215,27 @@ impl Sheet {
             bottom: h,
         };
         let dc = whole.destination();
-        if !crate::ink::marks::draw(dc, (0, 0), area, 1.0, &self.marks, false) {
+        if !crate::ink::marks::draw(dc, (0, 0), area, 1.0, &self.marks, Aids::default()) {
             return None;
         }
         let solid = source.iter().all(|pixel| pixel >> 24 == 255);
         let opaque = if solid { 0xff00_0000 } else { 0 };
-        let pixels = whole.pixels().0.iter();
+        let (left, top, right, bottom) = match cropped(&self.marks) {
+            Some((l, t, r, b)) => {
+                let on = |v: f32, most: i32| (v.round() as i32).clamp(0, most) as usize;
+                (on(l, w - 1), on(t, h - 1), on(r, w), on(b, h))
+            }
+            None => (0, 0, w as usize, h as usize),
+        };
+        let (right, bottom) = (right.max(left + 1), bottom.max(top + 1));
+        let rows = whole.pixels().0.chunks_exact(w as usize);
+        let rows = rows.take(bottom).skip(top);
+        let pixels = rows.flat_map(|row| &row[left..right]);
+        let (width, height) = ((right - left) as u32, (bottom - top) as u32);
         Some(Bitmap {
-            source: (w as u32, h as u32),
-            width: w as u32,
-            height: h as u32,
+            source: (width, height),
+            width,
+            height,
             pixels: pixels.flat_map(|p| (p | opaque).to_le_bytes()).collect(),
         })
     }
@@ -231,7 +269,13 @@ pub(super) struct View {
     look: Look,
     /// The last mark follows the pointer.
     draws: bool,
-    undone: Vec<Mark>,
+    /// A mark that follows the pointer as it was, and where it was taken.
+    moves: Option<(usize, Hold, Mark, (f32, f32))>,
+    /// The marks before what is being drawn, typed or moved now.
+    before: Option<Marks>,
+    /// The marks before every change, and those that were taken back.
+    past: Vec<Marks>,
+    undone: Vec<Marks>,
     /// There are marks that are neither copied nor saved.
     fresh: bool,
     /// The buttons ask whether these marks can go.
@@ -257,19 +301,30 @@ fn client(msg: &MSG) -> (i32, i32) {
     (i32::from(l as i16), i32::from((l >> 16) as i16))
 }
 
-/// A cross in the place of the arrow while the pointer is on the picture.
+thread_local! {
+    /// How the pointer looks on the picture.
+    static POINTER: Cell<PCWSTR> = const { Cell::new(IDC_CROSS) };
+}
+
+/// Its own pointer in the place of the arrow while it is on the picture.
 pub(super) fn aims(child: HWND) -> bool {
     let sheet = unsafe { GetDlgCtrlID(child) } == i32::from(SHEET);
-    if sheet && let Ok(cross) = unsafe { LoadCursorW(None, IDC_CROSS) } {
-        unsafe { SetCursor(Some(cross)) };
+    if sheet {
+        aim();
     }
     sheet
+}
+
+fn aim() {
+    if let Ok(pointer) = unsafe { LoadCursorW(None, POINTER.get()) } {
+        unsafe { SetCursor(Some(pointer)) };
+    }
 }
 
 /// The nearest of eight directions, or a square.
 fn straight(from: (f32, f32), to: (f32, f32), kind: Kind) -> (f32, f32) {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    if matches!(kind, Kind::Frame | Kind::Cover) {
+    if matches!(kind, Kind::Frame | Kind::Cover | Kind::Crop) {
         let side = dx.abs().max(dy.abs());
         return (from.0 + side.copysign(dx), from.1 + side.copysign(dy));
     }
@@ -280,7 +335,12 @@ fn straight(from: (f32, f32), to: (f32, f32), kind: Kind) -> (f32, f32) {
 }
 
 impl View {
-    fn new(win: &Window, opened: Opened, look: Look) -> Result<Self> {
+    fn new(win: &Window, opened: Opened, mut look: Look) -> Result<Self> {
+        // There is nothing to move on a new picture.
+        if look.kind().is_none() {
+            look.tool = 0;
+        }
+        POINTER.set(IDC_CROSS);
         let image = opened.image.as_ref().ok_or_else(Error::empty)?;
         let full = Pixels::from_image(image).ok_or_else(Error::empty)?;
         let area = win.bounds.get();
@@ -311,6 +371,7 @@ impl View {
             full,
             marks: Vec::new(),
             types: false,
+            chosen: None,
         };
         let title = win.tr("Drawing on a picture", "Малювання на зображенні");
         let mut panel = Panel::new(win, flyout::MIDDLE, title)?;
@@ -325,6 +386,9 @@ impl View {
             shown,
             look,
             draws: false,
+            moves: None,
+            before: None,
+            past: Vec::new(),
             undone: Vec::new(),
             fresh: false,
             asks: false,
@@ -385,12 +449,11 @@ impl View {
             x += size::MARKS;
         }
         x += GROUPS;
-        let ink = self.look.color();
-        let covers = self.look.kind() == Kind::Cover;
+        let ink = self.color();
         for (n, (color, en, uk)) in COLORS.iter().enumerate() {
             let style = Style::Paint {
                 color: *color,
-                on: *color == ink && !covers,
+                on: Some(*color) == ink,
             };
             let place = [x, top, CELL, CELL];
             v.push(Item::label(place, style, "").button(COLOR + n as u16, win.tr(en, uk)));
@@ -401,10 +464,7 @@ impl View {
         let style = Style::Stroke(thick);
         v.push(Item::label([x, top, CELL, CELL], style, "").button(SIZE, win.tr(en, uk)));
         x += size::MARKS + GROUPS;
-        let (none, back) = (
-            self.page.0.borrow().marks.is_empty(),
-            self.undone.is_empty(),
-        );
+        let (none, back) = (self.past.is_empty(), self.undone.is_empty());
         let undo = win.tr("Undo · Ctrl+Z", "Скасувати · Ctrl+Z");
         let redo = win.tr("Redo · Ctrl+Y", "Повторити · Ctrl+Y");
         v.push(cell(x, false, none, "\u{e7a7}").button(UNDO, undo));
@@ -478,7 +538,7 @@ impl View {
             _ => usize::MAX,
         };
         let (left, top, right, bottom) = mark.reach(last);
-        let scale = win.px(self.shown.0) as f32 / sheet.full.size().0 as f32;
+        let scale = self.scale(win, &sheet);
         // Nothing beyond this can be on the screen, and more would overflow.
         let near = |v: f32, by: f32| ((v * scale).round() + by).clamp(-9.0, 32e3) as i32;
         let part = RECT {
@@ -494,6 +554,75 @@ impl View {
         win.dpi() as f32 / 96.0
     }
 
+    /// The size of one pixel of the picture on the screen.
+    fn scale(&self, win: &Window, sheet: &Sheet) -> f32 {
+        win.px(self.shown.0) as f32 / sheet.full.size().0 as f32
+    }
+
+    /// The colour of the chosen mark, or of the next one. A cut and a covered
+    /// part have none.
+    fn color(&self) -> Option<u32> {
+        let sheet = self.page.0.borrow();
+        match self.look.kind() {
+            Some(Kind::Cover | Kind::Crop) => None,
+            Some(_) => Some(self.look.color()),
+            None => {
+                let mark = sheet.marks.get(sheet.chosen?)?;
+                let own = !matches!(mark.kind, Kind::Cover | Kind::Crop);
+                own.then_some(mark.color)
+            }
+        }
+    }
+
+    /// What of the marks is at a point. The tool for a cut takes nothing else,
+    /// and it moves only what is smaller than the picture.
+    fn found(&self, win: &Window, at: (f32, f32)) -> Option<(usize, Hold)> {
+        let sheet = self.page.0.borrow();
+        let slack = NEAR * self.unit(win) / self.scale(win, &sheet);
+        match self.look.kind() {
+            Some(Kind::Crop) => sheet.hold(at, slack, true),
+            Some(Kind::Words) => sheet
+                .hold(at, 0.0, false)
+                .filter(|&(n, _)| sheet.marks[n].kind == Kind::Words),
+            Some(_) => None,
+            None => {
+                let edge = |hold: &(usize, Hold)| hold.1 != Hold::All;
+                let mark = sheet.hold(at, slack, false);
+                mark.or_else(|| sheet.hold(at, slack, true).filter(edge))
+            }
+        }
+    }
+
+    /// The pointer shows what a press would do here.
+    fn point(&self, win: &Window, at: (f32, f32)) {
+        let shape = match (self.look.kind(), self.found(win, at)) {
+            (Some(Kind::Words), Some(_)) => IDC_IBEAM,
+            (_, Some((_, Hold::All))) => IDC_SIZEALL,
+            (_, Some((n, Hold::Edge(across, down)))) => {
+                let sheet = self.page.0.borrow();
+                let mark = &sheet.marks[n];
+                match (across, down) {
+                    _ if mark.kind == Kind::Arrow => IDC_SIZEALL,
+                    (Some(_), None) => IDC_SIZEWE,
+                    (None, _) => IDC_SIZENS,
+                    (Some(a), Some(b)) => {
+                        let (l, t, _, _) = mark.area();
+                        let (left, up) = (mark.path[a].0 == l, mark.path[b].1 == t);
+                        if left == up {
+                            IDC_SIZENWSE
+                        } else {
+                            IDC_SIZENESW
+                        }
+                    }
+                }
+            }
+            (None, None) => IDC_ARROW,
+            (Some(_), None) => IDC_CROSS,
+        };
+        POINTER.set(shape);
+        aim();
+    }
+
     /// The point of the picture below a point of its place in the panel.
     fn spot(&self, win: &Window, (x, y): (i32, i32)) -> (f32, f32) {
         let (w, h) = self.page.0.borrow().full.size();
@@ -504,8 +633,7 @@ impl View {
         (on(x, self.shown.0, w), on(y, self.shown.1, h))
     }
 
-    fn mark(&self, win: &Window, path: Vec<(f32, f32)>) -> Mark {
-        let kind = self.look.kind();
+    fn mark(&self, win: &Window, kind: Kind, path: Vec<(f32, f32)>) -> Mark {
         let unit = self.unit(win);
         let sheet = self.page.0.borrow();
         let numbers = sheet.marks.iter().filter(|m| m.kind == Kind::Number);
@@ -524,27 +652,77 @@ impl View {
 
     fn begin(&mut self, win: &Window, at: (f32, f32)) {
         self.settle(win);
-        let path = match self.look.kind() {
-            Kind::Arrow | Kind::Frame | Kind::Cover => vec![at, at],
+        let found = self.found(win, at);
+        let mut sheet = self.page.0.borrow_mut();
+        let before = sheet.marks.clone();
+        let Some(kind) = self.look.kind().filter(|_| found.is_none()) else {
+            let old = std::mem::replace(&mut sheet.chosen, found.map(|(n, _)| n));
+            if let Some((n, hold)) = found {
+                self.before = Some(before);
+                if self.look.kind() == Some(Kind::Words) {
+                    // Words that were finished are typed again.
+                    let mark = sheet.marks.remove(n);
+                    sheet.marks.push(mark);
+                    (sheet.types, sheet.chosen) = (true, None);
+                } else {
+                    let mark = Mark::clone(&sheet.marks[n]);
+                    self.moves = Some((n, hold, mark, at));
+                }
+            }
+            let other = old != sheet.chosen;
+            drop(sheet);
+            self.repaint();
+            if other {
+                self.renew(win);
+            }
+            return;
+        };
+        self.before = Some(before);
+        // Only one cut counts, so a new one takes the place of the old one.
+        sheet
+            .marks
+            .retain(|mark| kind != Kind::Crop || mark.kind != Kind::Crop);
+        drop(sheet);
+        let path = match kind {
+            Kind::Arrow | Kind::Frame | Kind::Cover | Kind::Crop => vec![at, at],
             _ => vec![at],
         };
-        let mark = self.mark(win, path);
-        let types = mark.kind == Kind::Words;
+        let mark = self.mark(win, kind, path);
+        let types = kind == Kind::Words;
         let mut sheet = self.page.0.borrow_mut();
-        sheet.marks.push(mark);
+        // A new cut can go again at once, with Delete.
+        sheet.chosen = (kind == Kind::Crop).then_some(sheet.marks.len());
+        sheet.marks.push(Rc::new(mark));
         sheet.types = types;
         drop(sheet);
         self.draws = !types;
         self.repaint_end(win);
     }
 
+    /// The mark that somebody holds goes with the pointer.
+    fn carry(&mut self, at: (f32, f32)) {
+        let Some((n, hold, was, from)) = &self.moves else {
+            return;
+        };
+        let mut sheet = self.page.0.borrow_mut();
+        let by = (at.0 - from.0, at.1 - from.1);
+        let mut mark = was.moved(*hold, by, sheet.full.size());
+        if mark.kind == Kind::Cover {
+            mark.color = sheet.tone(mark.area());
+        }
+        sheet.marks[*n] = Rc::new(mark);
+        drop(sheet);
+        self.repaint();
+    }
+
     fn go(&mut self, win: &Window, at: (f32, f32), shift: bool) {
         // Where it was, and where it is then.
         self.repaint_end(win);
         let mut sheet = self.page.0.borrow_mut();
-        let Some(mut mark) = sheet.marks.pop() else {
+        let Some(mark) = sheet.marks.pop() else {
             return;
         };
+        let mut mark = Rc::unwrap_or_clone(mark);
         let from = mark.path[0];
         match mark.kind {
             Kind::Number => mark.path = vec![at],
@@ -565,50 +743,63 @@ impl View {
                 }
             }
         }
-        sheet.marks.push(mark);
+        sheet.marks.push(Rc::new(mark));
         drop(sheet);
         self.repaint_end(win);
     }
 
-    /// The pointer or the keyboard has finished the last mark.
+    /// The pointer or the keyboard has finished what it did.
     fn settle(&mut self, win: &Window) {
-        let mut sheet = self.page.0.borrow_mut();
-        let typed = std::mem::take(&mut sheet.types);
-        if !std::mem::take(&mut self.draws) && !typed {
+        let Some(before) = self.before.take() else {
             return;
-        }
-        drop(sheet);
+        };
         self.repaint_end(win);
         let mut sheet = self.page.0.borrow_mut();
-        let empty = sheet.marks.last().is_some_and(|mark| {
-            let (left, top, right, bottom) = mark.area();
-            match mark.kind {
-                Kind::Arrow => (right - left).hypot(bottom - top) < SHORT * mark.unit,
-                Kind::Frame | Kind::Cover => (right - left).min(bottom - top) < SHORT * mark.unit,
-                Kind::Words => mark.text.trim().is_empty(),
-                _ => false,
-            }
-        });
-        if empty {
-            sheet.marks.pop();
+        sheet.types = false;
+        let moved = self.moves.take().map(|(n, ..)| n);
+        let changed = match moved {
+            Some(n) => sheet.marks.get(n),
+            None => sheet.marks.last(),
+        };
+        let empty = changed.map(|mark| (mark.kind, empty(mark)));
+        match empty {
+            // Without a word left there is nothing to see.
+            Some((Kind::Words, true)) => _ = sheet.marks.pop(),
+            Some((_, true)) => (sheet.marks, sheet.chosen) = (before.clone(), None),
+            _ => {}
         }
         drop(sheet);
-        if !empty {
+        self.draws = false;
+        self.changed(before);
+        self.renew(win);
+    }
+
+    /// Keeps the marks before a change, if it was one.
+    fn changed(&mut self, before: Marks) {
+        let sheet = self.page.0.borrow();
+        let same = sheet.marks.len() == before.len()
+            && sheet
+                .marks
+                .iter()
+                .zip(&before)
+                .all(|(a, b)| Rc::ptr_eq(a, b));
+        drop(sheet);
+        if !same {
+            self.past.push(before);
             self.undone.clear();
             self.fresh = true;
         }
-        self.renew(win);
     }
 
     /// Takes back what is drawn or typed just now.
     fn cancel(&mut self, win: &Window) -> bool {
-        let mut sheet = self.page.0.borrow_mut();
-        let typed = std::mem::take(&mut sheet.types);
-        if !std::mem::take(&mut self.draws) && !typed {
+        let Some(before) = self.before.take() else {
             return false;
-        }
-        sheet.marks.pop();
+        };
+        let mut sheet = self.page.0.borrow_mut();
+        (sheet.marks, sheet.types, sheet.chosen) = (before, false, None);
         drop(sheet);
+        (self.draws, self.moves) = (false, None);
         let _ = unsafe { ReleaseCapture() };
         self.repaint();
         self.renew(win);
@@ -637,28 +828,53 @@ impl View {
     }
 
     fn step(&mut self, win: &Window, back: bool) {
-        let mut sheet = self.page.0.borrow_mut();
-        let moved = match back {
-            true => sheet.marks.pop().map(|mark| self.undone.push(mark)),
-            false => self.undone.pop().map(|mark| sheet.marks.push(mark)),
+        let (from, to) = match back {
+            true => (&mut self.past, &mut self.undone),
+            false => (&mut self.undone, &mut self.past),
         };
-        let left = !sheet.marks.is_empty();
+        let Some(marks) = from.pop() else {
+            return;
+        };
+        let mut sheet = self.page.0.borrow_mut();
+        self.fresh = !marks.is_empty();
+        to.push(std::mem::replace(&mut sheet.marks, marks));
+        sheet.chosen = None;
         drop(sheet);
-        if moved.is_some() {
-            self.fresh = left;
-            self.repaint();
-            self.renew(win);
+        self.repaint();
+        self.renew(win);
+    }
+
+    /// Changes the chosen mark, or takes it away.
+    fn alter(&mut self, win: &Window, change: impl FnOnce(&mut Marks, usize)) -> bool {
+        self.settle(win);
+        let mut sheet = self.page.0.borrow_mut();
+        let Some(n) = sheet.chosen else {
+            return false;
+        };
+        let before = sheet.marks.clone();
+        change(&mut sheet.marks, n);
+        if sheet.marks.len() < before.len() {
+            sheet.chosen = None;
         }
+        drop(sheet);
+        self.changed(before);
+        self.repaint();
+        self.renew(win);
+        true
     }
 
     /// Words that are being typed change with the choice.
     fn choose(&mut self, win: &Window, change: impl FnOnce(&mut Look)) {
         change(&mut self.look);
+        if self.look.kind().is_some() {
+            self.page.0.borrow_mut().chosen = None;
+        }
         if self.types() {
-            if self.look.kind() == Kind::Words {
+            if self.look.kind() == Some(Kind::Words) {
                 let unit = self.unit(win);
                 let mut sheet = self.page.0.borrow_mut();
                 if let Some(mark) = sheet.marks.last_mut() {
+                    let mark = Rc::make_mut(mark);
                     mark.color = self.look.color();
                     mark.size = SIZES[self.look.size].0 * unit;
                 }
@@ -725,15 +941,31 @@ impl Bar {
                 view.choose(win, |look| look.tool = usize::from(id - TOOL));
             }
             _ if (COLOR..COLOR + COLORS.len() as u16).contains(&id) => {
-                view.choose(win, |look| {
-                    // A covered part has no colour of its own.
-                    if look.kind() == Kind::Cover {
-                        look.tool = 0;
+                let n = usize::from(id - COLOR);
+                if view.color().is_some() && view.look.kind().is_none() {
+                    view.alter(win, |marks, at| {
+                        Rc::make_mut(&mut marks[at]).color = COLORS[n].0
+                    });
+                } else {
+                    view.choose(win, |look| {
+                        // These have no colour of their own.
+                        if matches!(look.kind(), Some(Kind::Cover | Kind::Crop) | None) {
+                            look.tool = 0;
+                        }
+                        look.colors[look.slot()] = n;
+                    });
+                }
+            }
+            SIZE => {
+                view.choose(win, |look| look.size = (look.size + 1) % SIZES.len());
+                let size = SIZES[view.look.size].0;
+                view.alter(win, |marks, at| {
+                    if !matches!(marks[at].kind, Kind::Cover | Kind::Crop) {
+                        let mark = Rc::make_mut(&mut marks[at]);
+                        mark.size = size * mark.unit;
                     }
-                    look.colors[look.slot()] = usize::from(id - COLOR);
                 });
             }
-            SIZE => view.choose(win, |look| look.size = (look.size + 1) % SIZES.len()),
             UNDO | REDO => {
                 view.settle(win);
                 view.step(win, id == UNDO);
@@ -770,6 +1002,8 @@ impl Bar {
             return;
         }
         view.busy = Some(way);
+        view.page.0.borrow_mut().chosen = None;
+        view.repaint();
         if view.page.0.borrow().marks.is_empty() {
             let picture = view.picture.clone();
             return self.marked(win, way, Some(picture));
@@ -907,9 +1141,11 @@ impl Bar {
             WM_MOUSEMOVE if view.draws && left => {
                 view.go(win, at, msg.wParam.0 & 4 != 0);
             }
+            WM_MOUSEMOVE if view.moves.is_some() && left => view.carry(at),
             // Another window can have taken the pointer before it was let go.
             WM_LBUTTONUP | WM_MOUSEMOVE => {
                 view.settle_drawn(win);
+                view.point(win, at);
                 if msg.message == WM_LBUTTONUP {
                     let _ = unsafe { ReleaseCapture() };
                 }
@@ -933,7 +1169,7 @@ impl Bar {
                 VK_RETURN | VK_TAB => view.settle(win),
                 VK_BACK => {
                     if let Some(mark) = view.page.0.borrow_mut().marks.last_mut() {
-                        mark.text.pop();
+                        Rc::make_mut(mark).text.pop();
                     }
                     view.repaint_end(win);
                 }
@@ -958,6 +1194,10 @@ impl Bar {
             }
             VK_RETURN | VK_SPACE => view.panel.focused(),
             _ if view.asks => return true,
+            VK_DELETE | VK_BACK => {
+                view.alter(win, |marks, at| _ = marks.remove(at));
+                return true;
+            }
             VK_Z if mods.ctrl && !mods.shift => UNDO,
             VK_Y | VK_Z if mods.ctrl => REDO,
             VK_V if mods.ctrl => {
@@ -987,6 +1227,7 @@ impl View {
         let Some(mark) = sheet.marks.last_mut() else {
             return;
         };
+        let mark = Rc::make_mut(mark);
         let room = 200usize.saturating_sub(mark.text.chars().count());
         let line = text.trim_end_matches(['\r', '\n']).replace("\r\n", " ");
         let line = line.chars().map(|c| if c.is_control() { ' ' } else { c });
@@ -995,11 +1236,23 @@ impl View {
         self.repaint_end(win);
     }
 
-    /// Only what the pointer draws. Words wait for the keyboard.
+    /// Only what the pointer draws or moves. Words wait for the keyboard.
     fn settle_drawn(&mut self, win: &Window) {
-        if self.draws {
+        if self.draws || self.moves.is_some() {
             self.settle(win);
         }
+    }
+}
+
+/// Too small to see, or without a word.
+fn empty(mark: &Mark) -> bool {
+    let (left, top, right, bottom) = mark.area();
+    let short = SHORT * mark.unit;
+    match mark.kind {
+        Kind::Arrow => (right - left).hypot(bottom - top) < short,
+        Kind::Frame | Kind::Cover | Kind::Crop => (right - left).min(bottom - top) < short,
+        Kind::Words => mark.text.trim().is_empty(),
+        _ => false,
     }
 }
 
@@ -1049,7 +1302,7 @@ mod tests {
         assert!(mouse(win, bar, WM_LBUTTONUP, to, keys));
     }
 
-    fn marks(bar: &Bar) -> Vec<Mark> {
+    fn marks(bar: &Bar) -> Marks {
         bar.marks.as_ref().unwrap().page.0.borrow().marks.clone()
     }
 
@@ -1123,7 +1376,113 @@ mod tests {
         assert!(bar.marks.is_none());
         page(&win, &mut bar);
         let look = bar.marks.as_ref().unwrap().look;
-        assert_eq!((look.kind(), look.color()), (Kind::Words, 0x35c46a));
+        assert_eq!((look.kind(), look.color()), (Some(Kind::Words), 0x35c46a));
+        Ok(())
+    }
+
+    #[test]
+    fn a_finished_mark_is_moved_changed_and_taken_away() -> Result<()> {
+        let mut win = Window::isolated(Surface::Bar)?;
+        let mut bar = Bar::build(&mut win, None, Writers::new())?;
+        page(&win, &mut bar);
+        let plain = Modifiers::default();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..plain
+        };
+        let key = |bar: &mut Bar, key, mods| assert!(bar.marks_key(&win, key, mods));
+        let paths = |bar: &Bar| {
+            marks(bar)
+                .iter()
+                .map(|m| m.path.clone())
+                .collect::<Vec<_>>()
+        };
+        key(&mut bar, VK_2, plain);
+        drag(&win, &mut bar, (100, 100), (200, 200), 0);
+        key(&mut bar, VK_1, plain);
+        drag(&win, &mut bar, (120, 150), (180, 150), 0);
+        // The arrow is on top, then the frame, and between them there is nothing.
+        key(&mut bar, VK_9, plain);
+        drag(&win, &mut bar, (150, 150), (160, 170), 0);
+        drag(&win, &mut bar, (100, 150), (110, 150), 0);
+        drag(&win, &mut bar, (210, 200), (250, 220), 0);
+        drag(&win, &mut bar, (300, 280), (310, 290), 0);
+        let (frame, arrow) = (
+            [(110.0, 100.0), (250.0, 220.0)],
+            [(130.0, 170.0), (190.0, 170.0)],
+        );
+        assert_eq!(paths(&bar), [frame.to_vec(), arrow.to_vec()]);
+        for _ in 0..2 {
+            key(&mut bar, VK_Z, ctrl);
+        }
+        assert_eq!(paths(&bar)[0], [(100.0, 100.0), (200.0, 200.0)]);
+        key(&mut bar, VK_Y, ctrl);
+        key(&mut bar, VK_Y, ctrl);
+        assert_eq!(paths(&bar)[0], frame);
+        // A press alone chooses it. The colour, the line and Delete are for it.
+        drag(&win, &mut bar, (150, 170), (150, 170), 0);
+        bar.event(&win, Event::Button(COLOR + 3))?;
+        bar.event(&win, Event::Button(SIZE))?;
+        let arrow = marks(&bar)[1].clone();
+        assert_eq!(
+            (arrow.color, arrow.size > 5.0 * arrow.unit),
+            (0x4a90f7, true)
+        );
+        assert_eq!(marks(&bar)[0].color, 0xf0504f);
+        key(&mut bar, VK_DELETE, plain);
+        assert_eq!(marks(&bar).len(), 1);
+        key(&mut bar, VK_DELETE, plain);
+        assert_eq!(marks(&bar).len(), 1, "nothing is chosen any more");
+        key(&mut bar, VK_Z, ctrl);
+        assert_eq!(marks(&bar).len(), 2);
+        // Esc while the button is down puts it back.
+        assert!(mouse(&win, &mut bar, WM_LBUTTONDOWN, (150, 170), 1));
+        mouse(&win, &mut bar, WM_MOUSEMOVE, (50, 50), 1);
+        key(&mut bar, VK_ESCAPE, plain);
+        assert_eq!(marks(&bar)[1].path, arrow.path);
+        // A press on words opens them again.
+        key(&mut bar, VK_6, plain);
+        drag(&win, &mut bar, (30, 30), (30, 30), 0);
+        bar.marks.as_mut().unwrap().write(&win, "one");
+        key(&mut bar, VK_RETURN, plain);
+        drag(&win, &mut bar, (40, 30), (40, 30), 0);
+        bar.marks.as_mut().unwrap().write(&win, " two");
+        key(&mut bar, VK_RETURN, plain);
+        assert_eq!((marks(&bar).len(), &*marks(&bar)[2].text), (3, "one two"));
+        key(&mut bar, VK_Z, ctrl);
+        assert_eq!(marks(&bar)[2].text, "one");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cut_picture_is_as_large_as_what_is_left() -> Result<()> {
+        let mut win = Window::isolated(Surface::Bar)?;
+        let mut bar = Bar::build(&mut win, None, Writers::new())?;
+        page(&win, &mut bar);
+        let key = |bar: &mut Bar, key| assert!(bar.marks_key(&win, key, Modifiers::default()));
+        let size = |bar: &Bar| {
+            let done = bar.marks.as_ref().unwrap().page.0.borrow().finished();
+            done.map(|done| (done.width, done.height, done.pixels.len() / 4))
+        };
+        key(&mut bar, VK_8);
+        drag(&win, &mut bar, (100, 50), (300, 150), 0);
+        assert_eq!(size(&bar), Some((200, 100, 20_000)));
+        // Its right side, all of it, and a click that changes nothing.
+        drag(&win, &mut bar, (300, 100), (250, 90), 0);
+        assert_eq!(size(&bar), Some((150, 100, 15_000)));
+        drag(&win, &mut bar, (200, 100), (0, 0), 0);
+        assert_eq!(marks(&bar)[0].path, [(0.0, 0.0), (150.0, 100.0)]);
+        drag(&win, &mut bar, (300, 250), (300, 250), 0);
+        assert_eq!(marks(&bar).len(), 1);
+        // A new one takes the place of the old one.
+        drag(&win, &mut bar, (200, 200), (400, 300), 0);
+        assert_eq!(
+            (marks(&bar).len(), size(&bar)),
+            (1, Some((200, 100, 20_000)))
+        );
+        key(&mut bar, VK_DELETE);
+        assert!(marks(&bar).is_empty());
+        assert_eq!(size(&bar), Some((400, 300, 120_000)));
         Ok(())
     }
 
