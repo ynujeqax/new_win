@@ -15,6 +15,7 @@ use new_win::native::{
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 pub(super) const LEAVE: usize = 20;
+pub(super) const COME: usize = 24;
 const OPEN: u16 = flyout::FIRST_ID;
 const SAVE: u16 = OPEN + 1;
 const REMOVE: u16 = OPEN + 2;
@@ -22,11 +23,21 @@ const WIDTH: i32 = 300;
 /// How long it stays, and again after the pointer was on it.
 const STAY: u32 = 6000;
 const AGAIN: u32 = 1500;
+/// Windows covers the whole screen while somebody chooses a part of it, and for
+/// a moment after the picture is copied.
+const COVERED: Duration = Duration::from_secs(2);
 
 /// Read on a worker thread.
 pub(super) struct Taken {
     picture: Picture,
     large: Bitmap,
+}
+
+/// A picture that is not on the screen yet.
+pub(super) struct Waiting {
+    taken: Taken,
+    listed: Option<u32>,
+    since: Instant,
 }
 
 impl Taken {
@@ -103,11 +114,30 @@ impl Bar {
         }
     }
 
-    /// Not over a panel that somebody uses or a program that fills the screen.
     pub(super) fn shot_panel(&mut self, win: &Window, taken: Taken, listed: Option<u32>) {
-        if self.hidden() || self.overlay.is_some() && self.shot().is_none() {
+        self.shot_waits = Some(Waiting {
+            taken,
+            listed,
+            since: Instant::now(),
+        });
+        self.shot_comes(win);
+    }
+
+    /// Also while the bar hides itself, but not over a panel that somebody uses
+    /// or a program that fills the screen.
+    pub(super) fn shot_comes(&mut self, win: &Window) {
+        win.stop_timer(COME);
+        let Some(waiting) = self.shot_waits.take().filter(|_| !self.busy()) else {
+            return;
+        };
+        if self.covered_now(win) {
+            if waiting.since.elapsed() < COVERED {
+                self.shot_waits = Some(waiting);
+                win.timer(COME, 100);
+            }
             return;
         }
+        let Waiting { taken, listed, .. } = waiting;
         let Some(art) = crate::surface::Surface::from_image(&taken.large) else {
             return;
         };
@@ -255,10 +285,10 @@ impl Bar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn taken(size: (u32, u32)) -> Taken {
+    pub(in crate::workspace::bar) fn taken(size: (u32, u32)) -> Taken {
         Taken {
             picture: Picture {
                 png: vec![1].into(),

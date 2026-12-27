@@ -16,8 +16,8 @@ pub(crate) use paint::file_caption;
 pub use paint::well;
 pub(super) use paint::{
     Base, Beside, CARD_LINE, Emblem, FileOverlay, PARTS, Seen, base, block, card_size, cast,
-    emblem, empty_tile, file_overlay, fills, kind_tile, label, name_size, panel, seen_button,
-    seen_text, still, tab_line,
+    emblem, empty_tile, field, file_overlay, fills, kind_tile, label, name_size, panel,
+    seen_button, seen_text, still, tab_line,
 };
 pub use paint::{
     Pointed, background, button, clip, configure, position, reset, reshape, shade, stands,

@@ -181,9 +181,9 @@ impl View {
         let mut v = Vec::new();
         if head != 0 {
             let field = [PAD, PAD, width - 2 * PAD, 32];
-            v.push(Item::label(field, Style::Search(true), "\u{e721}"));
-            let text = [PAD + 38, PAD, width - 2 * PAD - 48, 32];
-            v.push(Item::label(text, Style::Name, &self.words));
+            let mut field = Item::label(field, Style::Search(true), "\u{e721}");
+            field.detail = self.words.clone();
+            v.push(field);
         }
         let mut height = height + head;
         if self.shown.is_empty() {

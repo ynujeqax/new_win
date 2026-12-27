@@ -1070,6 +1070,11 @@ impl Window {
     pub fn bar_options(&self) -> new_win::taskbar::Options {
         self.preferences.get().taskbar
     }
+    #[cfg(test)]
+    pub fn test_bar_options(&self, taskbar: new_win::taskbar::Options) {
+        let now = self.preferences.get();
+        self.preferences.set(Preferences { taskbar, ..now });
+    }
     fn create_on(
         surface: Surface,
         settings: Preferences,

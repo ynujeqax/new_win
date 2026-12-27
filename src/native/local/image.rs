@@ -460,10 +460,24 @@ pub fn named(path: &Path) -> bool {
 /// The desktop background. Windows keeps its own copy as a JPEG file without
 /// an extension.
 pub fn wallpaper(path: &Path) -> io::Result<Bitmap> {
+    of_file(path, THUMBNAIL_EDGE)
+}
+
+/// A small picture of a file for a list. Only from a fixed disk of this PC: a
+/// share can keep the reader waiting, and a file in the cloud would be fetched.
+pub fn small(path: &Path, edge: u32) -> io::Result<Bitmap> {
+    if !named(path) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    super::validate_file(path)?;
+    of_file(path, edge)
+}
+
+fn of_file(path: &Path, edge: u32) -> io::Result<Bitmap> {
     let file = File::open(path)?;
     let ext = path.extension().and_then(|v| v.to_str()).unwrap_or("jpg");
     let ext = ext.to_ascii_lowercase();
-    let room = Room::Within(THUMBNAIL_EDGE);
+    let room = Room::Within(edge);
     Ok(load(&file, file.metadata()?.len(), &ext, room, &|| false)?.bitmap)
 }
 

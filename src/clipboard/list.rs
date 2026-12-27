@@ -26,7 +26,8 @@ const PINS: usize = 50;
 pub enum Content {
     /// The words, and how a page or a document wrote them.
     Text(String, Vec<(Look, Arc<[u8]>)>),
-    Files(Vec<PathBuf>),
+    /// With a small picture of the first one, if it is a picture.
+    Files(Vec<PathBuf>, Option<Arc<image::Bitmap>>),
     Picture(Picture),
 }
 
@@ -44,12 +45,13 @@ pub struct Picture {
     pub small: Option<Arc<image::Bitmap>>,
 }
 
-/// The look is no part of it: the same words are the same thing.
+/// The look is no part of it: the same words are the same thing, and so are the
+/// same files.
 impl PartialEq for Content {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Text(a, _), Self::Text(b, _)) => a == b,
-            (Self::Files(a), Self::Files(b)) => a == b,
+            (Self::Files(a, _), Self::Files(b, _)) => a == b,
             (Self::Picture(a), Self::Picture(b)) => a.png == b.png,
             _ => false,
         }
@@ -69,10 +71,17 @@ impl Look {
 }
 
 impl Content {
+    /// Not for the thread of a window: the picture can be large.
+    pub fn files(files: Vec<PathBuf>) -> Self {
+        let first = files.first();
+        let small = first.and_then(|file| image::small(file, SMALL).ok());
+        Self::Files(files, small.map(Arc::new))
+    }
+
     fn found(&self, words: &str) -> bool {
         match self {
             Self::Text(text, _) => text.to_lowercase().contains(words),
-            Self::Files(files) => files.iter().any(|file| {
+            Self::Files(files, _) => files.iter().any(|file| {
                 let name = file.file_name().unwrap_or(file.as_os_str());
                 name.to_string_lossy().to_lowercase().contains(words)
             }),
@@ -85,7 +94,7 @@ impl Content {
             Self::Text(text, looks) => {
                 text.len() + looks.iter().map(|(_, look)| look.len()).sum::<usize>()
             }
-            Self::Files(files) => files.iter().map(|file| file.as_os_str().len()).sum(),
+            Self::Files(files, _) => files.iter().map(|file| file.as_os_str().len()).sum(),
             Self::Picture(picture) => picture.png.len(),
         }
     }
@@ -212,7 +221,7 @@ impl Pins {
         self.0.retain(|one| one != content);
         let kept = match content {
             Content::Text(text, _) => Content::Text(text.clone(), Vec::new()),
-            Content::Files(files) => Content::Files(files.clone()),
+            Content::Files(files, _) => Content::Files(files.clone(), None),
             Content::Picture(_) => return,
         };
         if on {
@@ -221,15 +230,24 @@ impl Pins {
         }
     }
 
+    /// The file keeps no pictures. Not for the thread of a window.
+    pub fn pictured(self) -> Self {
+        let again = |content| match content {
+            Content::Files(files, None) => Content::files(files),
+            content => content,
+        };
+        Self(self.0.into_iter().map(again).collect())
+    }
+
     /// Made-up things for the pictures of a test build, in the same words.
-    /// The path of a PNG file stands for the picture in it.
+    /// The path of a file `screen.png` stands for the picture in it.
     #[cfg(feature = "test-profile")]
     pub fn invented(file: &Path) -> List {
         let pins = std::fs::read(file).and_then(|bytes| decode(&bytes));
         let mut list = List::default();
-        for content in pins.unwrap_or_default().0.into_iter().rev() {
+        for content in pins.unwrap_or_default().pictured().0.into_iter().rev() {
             list.add(match &content {
-                Content::Files(files) if files[0].extension().is_some_and(|e| e == "png") => {
+                Content::Files(files, _) if files[0].ends_with("screen.png") => {
                     let png = std::fs::read(&files[0]).ok().and_then(picture);
                     png.map_or(content, Content::Picture)
                 }
@@ -282,7 +300,7 @@ fn encode(pins: &Pins) -> String {
     for content in &pins.0 {
         match content {
             Content::Text(text, _) => out += &format!("T\t{}\n", escape(text)),
-            Content::Files(files) => {
+            Content::Files(files, _) => {
                 let names: Option<Vec<_>> = files.iter().map(|f| f.to_str().map(escape)).collect();
                 if let Some(names) = names {
                     out += &format!("F\t{}\n", names.join("\t"));
@@ -310,7 +328,7 @@ fn decode(bytes: &[u8]) -> io::Result<Pins> {
                     let path = PathBuf::from(unescape(name)?);
                     path.is_absolute().then_some(path)
                 });
-                Some(Content::Files(files.collect::<Option<_>>()?))
+                Some(Content::Files(files.collect::<Option<_>>()?, None))
             }
             _ => None,
         }
@@ -357,15 +375,32 @@ pub fn read(owner: HWND, all: bool) -> Result<Option<(Content, bool)>> {
     if secret(has, says) {
         return Ok(None);
     }
-    let words = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0.into()) }.is_ok();
-    if !all && (words || has_files()) {
+    let there = |format| unsafe { IsClipboardFormatAvailable(format) }.is_ok();
+    let words = there(CF_UNICODETEXT.0.into());
+    let pixels = there(png_format()) || there(CF_DIB.0.into());
+    let files = match has_files() {
+        true => unsafe {
+            let files = GetClipboardData(CF_HDROP.0.into())?;
+            Some(dropped_files(HDROP(files.0)))
+        },
+        false => None,
+    };
+    // Windows copies a picture of the screen as a file too.
+    let screen = pixels
+        && !words
+        && match files.as_deref() {
+            None => shots::fresh(None),
+            Some([file]) => shots::fresh(Some(file)),
+            Some(_) => false,
+        };
+    if !all && (words || files.is_some() && !screen) {
         return Ok(None);
     }
-    if has_files() {
-        let files = unsafe { GetClipboardData(CF_HDROP.0.into()) };
-        let files = unsafe { dropped_files(HDROP(files?.0)) };
+    if let Some(files) = files.filter(|_| !screen) {
+        // Other programs can have it while the picture is made smaller.
+        drop(opened);
         let fits = (1..=FILES).contains(&files.len());
-        return Ok(fits.then_some((Content::Files(files), false)));
+        return Ok(fits.then(|| (Content::files(files), false)));
     }
     let text = unsafe { short(CF_UNICODETEXT.0.into(), TEXT) }.map(|text| super::words(&text));
     if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
@@ -384,8 +419,6 @@ pub fn read(owner: HWND, all: bool) -> Result<Option<(Content, bool)>> {
         Some(_) => None,
         None => unsafe { short(CF_DIB.0.into(), 8 * PICTURE) },
     };
-    let screen = (png.is_some() || dib.is_some()) && shots::fresh();
-    // Other programs can have it while the picture is made smaller.
     drop(opened);
     let png = png.or_else(|| image::png(&dib?).ok());
     let png = png.filter(|png| png.len() <= PICTURE);
@@ -408,7 +441,7 @@ pub fn picture(png: Vec<u8>) -> Option<Picture> {
 /// Puts it back, with its look unless only the words are wanted.
 pub fn write(owner: HWND, content: &Content, plain: bool) -> Result<()> {
     match content {
-        Content::Files(files) => {
+        Content::Files(files, _) => {
             let files: Vec<_> = files.iter().map(PathBuf::as_path).collect();
             copy_files(owner, &files, false)
         }
@@ -455,7 +488,7 @@ mod tests {
     fn shown(list: &List, words: &str) -> Vec<String> {
         let name = |one: &Copied| match &one.content {
             Content::Text(text, _) => text.clone(),
-            Content::Files(files) => files[0].display().to_string(),
+            Content::Files(files, _) => files[0].display().to_string(),
             Content::Picture(picture) => format!("{:?}", picture.size),
         };
         list.find(words).into_iter().map(name).collect()
@@ -466,7 +499,7 @@ mod tests {
         let mut list = List::default();
         let one = list.add(text("Один"));
         list.add(text("two"));
-        let three = list.add(Content::Files(vec![r"C:\Тека\Три.txt".into()]));
+        let three = list.add(Content::Files(vec![r"C:\Тека\Три.txt".into()], None));
         assert!(list.pin(one, true));
         assert_eq!(shown(&list, ""), ["Один", r"C:\Тека\Три.txt", "two"]);
         assert_eq!(shown(&list, " ТРИ "), [r"C:\Тека\Три.txt"]);
@@ -516,7 +549,7 @@ mod tests {
         let hard = "a\tb\\n\r\nв\\";
         let files = vec![PathBuf::from(r"C:\Тека\t.txt"), PathBuf::from(r"D:\n")];
         pins.set(&text("left"), true);
-        pins.set(&Content::Files(files), true);
+        pins.set(&Content::Files(files, None), true);
         pins.set(&Content::Text(hard.into(), look), true);
         pins.set(&text(hard), true);
         pins.set(&text("left"), false);
@@ -560,5 +593,52 @@ mod tests {
         assert_eq!(back[..16], dib[..16]);
         assert_eq!(back[40..], dib[40..]);
         assert!(super::picture(b"GIF89a".to_vec()).is_none());
+    }
+
+    #[test]
+    fn a_copied_picture_file_has_a_small_picture_also_after_a_restart() -> io::Result<()> {
+        let folder = std::env::temp_dir().join(format!("new_win-copied-{}", std::process::id()));
+        std::fs::create_dir_all(&folder)?;
+        let (file, words) = (folder.join("photo.bmp"), folder.join("b.txt"));
+        // One white pixel.
+        let mut bmp = b"BM".to_vec();
+        for value in [
+            58u32,
+            0,
+            54,
+            40,
+            1,
+            1,
+            24 << 16 | 1,
+            0,
+            4,
+            0,
+            0,
+            0,
+            0,
+            u32::MAX,
+        ] {
+            bmp.extend(value.to_le_bytes());
+        }
+        std::fs::write(&file, bmp)?;
+        std::fs::write(&words, "text")?;
+        let small = |content: &Content| match content {
+            Content::Files(_, small) => small.as_ref().map(|small| (small.width, small.height)),
+            _ => None,
+        };
+        let copied = Content::files(vec![file.clone(), words.clone()]);
+        assert_eq!(small(&copied), Some((1, 1)));
+        assert_eq!(small(&Content::files(vec![words, file.clone()])), None);
+        let mut pins = Pins::default();
+        pins.set(&copied, true);
+        let again = decode(encode(&pins).as_bytes())?;
+        assert_eq!(small(&again.0[0]), None);
+        let again = again.pictured();
+        assert_eq!(small(&again.0[0]), Some((1, 1)));
+        assert_eq!(again.0[0], copied, "a picture makes no other thing");
+        // A file that has gone since is only a name.
+        std::fs::remove_dir_all(&folder)?;
+        assert_eq!(small(&Content::files(vec![file])), None);
+        Ok(())
     }
 }

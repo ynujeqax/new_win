@@ -198,7 +198,7 @@ impl Bar {
                 stay |= self.held.is_some()
                     || self.icon_menu_open()
                     || self.popup.is_some()
-                    || self.panel().is_some()
+                    || self.busy()
                     // After a menu that the mouse has opened it stays in front.
                     || GetForegroundWindow() == win.handle && !crate::workspace::window::by_mouse()
                     || self.visibility.start_open
@@ -211,7 +211,10 @@ impl Bar {
         };
         let change = self.visibility.change(Instant::now(), auto, stay, edge);
         if change == Some(false) {
-            self.hide_panel(win);
+            // A screenshot and the volume stay without the bar.
+            if self.busy() || self.visibility.fullscreen {
+                self.hide_panel(win);
+            }
             self.dismiss(win);
         }
         match change {
@@ -263,6 +266,15 @@ impl Bar {
         let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(win.handle, Some(HWND_TOPMOST), 0, 0, 0, 0, still) };
         halo::draw(win.handle);
+    }
+
+    /// Whether a program fills the display at this moment. No test asks which
+    /// window is in front.
+    pub(super) fn covered_now(&mut self, win: &Window) -> bool {
+        if !cfg!(test) {
+            self.visibility.fullscreen = displays::covered(win.bounds.get());
+        }
+        self.visibility.fullscreen
     }
 
     /// Paints a bar that has hidden itself, for a window that it comes with.
@@ -416,6 +428,50 @@ mod tests {
             assert!(!there(&bar));
             bar.key_command(&win, new_win::native::keys::Command::Quick)?;
             assert!(there(&bar) && bar.panel().is_some());
+            Ok(())
+        })
+    }
+    #[test]
+    fn a_screenshot_comes_and_stays_while_the_bar_hides_itself() -> Result<()> {
+        crate::message::tests::unseen(|| {
+            let mut win = Window::isolated(Surface::Bar)?;
+            win.test_bar_options(new_win::taskbar::Options {
+                hide: Hide::Always,
+                ..win.bar_options()
+            });
+            let mut bar = Bar::build(&mut win, None, Writers::new())?;
+            win.bounds.set(RECT {
+                right: win.px(1440),
+                bottom: win.px(900),
+                ..Default::default()
+            });
+            let picture = || shot::tests::taken((1920, 1080));
+            let shown = |bar: &Bar| matches!(bar.overlay, Some(Overlay::Shot(_)));
+            bar.visibility.hidden = true;
+            bar.shot_panel(&win, picture(), None);
+            assert!(shown(&bar));
+            let mut place = RECT::default();
+            unsafe { GetWindowRect(bar.panel().unwrap().hwnd, &mut place)? };
+            assert!(
+                place.bottom <= win.px(900 - 48),
+                "above the place of the bar"
+            );
+            // It neither calls the bar nor goes away with it.
+            bar.visibility(&win, false);
+            assert!(bar.hidden() && shown(&bar));
+            bar.visibility.hidden = false;
+            bar.visibility.since = Some(Instant::now() - Duration::from_secs(1));
+            bar.visibility(&win, false);
+            assert!(bar.hidden() && shown(&bar));
+            // Windows still covers the screen with the choice of the part.
+            bar.hide_panel(&win);
+            bar.visibility.fullscreen = true;
+            bar.shot_panel(&win, picture(), None);
+            bar.event(&win, Event::Timer(shot::COME))?;
+            assert!(!shown(&bar));
+            bar.visibility.fullscreen = false;
+            bar.event(&win, Event::Timer(shot::COME))?;
+            assert!(shown(&bar));
             Ok(())
         })
     }

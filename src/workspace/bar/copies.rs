@@ -5,7 +5,8 @@ use super::{
     *,
 };
 use crate::{
-    clipboard::list::{self, Content, Copied, List, Pins, Store},
+    clipboard::list::{self, Content, Copied, List, Picture, Pins, Store},
+    theme::size,
     workspace::{controls, window::Menu},
 };
 use new_win::{
@@ -19,9 +20,12 @@ pub(super) const READ: usize = 18;
 pub(super) const PASTE: usize = 19;
 const CLEAR: u16 = flyout::FIRST_ID;
 pub(super) const SEARCH: u16 = CLEAR + 1;
+/// Empties the field.
+const WIPE: u16 = CLEAR + 2;
 const ROW: u16 = CLEAR + 10;
 const WIDTH: i32 = 400;
-const TOP: i32 = 106;
+const FIELD: [i32; 4] = [12, 54, WIDTH - 24, size::FIELD];
+const TOP: i32 = FIELD[1] + FIELD[3] + 14;
 const HIGH: i32 = 56;
 const VISIBLE: usize = 7;
 /// What a row can show of a text, and much more than that.
@@ -50,6 +54,9 @@ pub(super) struct View {
     arts: HashMap<u32, Option<Art>>,
     /// The keyboard is in the field.
     typing: bool,
+    /// The field shows that. It has the keyboard from the start, but stays calm
+    /// until the first letter, a key that goes to it or a click in it.
+    lit: bool,
     wheel: i32,
 }
 
@@ -101,12 +108,15 @@ fn about(win: &Window, copied: &Copied) -> (&'static str, String, String) {
             };
             (mark, line(text), kind.to_owned())
         }
-        Content::Files(files) => {
+        Content::Files(files, small) => {
             let first = files[0].file_name().unwrap_or(files[0].as_os_str());
             let first = first.to_string_lossy();
             match files.len() - 1 {
                 0 => {
-                    let kind = win.tr("File or folder", "Файл або папка");
+                    let kind = match small {
+                        Some(_) => win.tr("Picture file", "Файл зображення"),
+                        None => win.tr("File or folder", "Файл або папка"),
+                    };
                     ("\u{e8a5}", first.into_owned(), kind.into())
                 }
                 more => (
@@ -138,11 +148,11 @@ fn about(win: &Window, copied: &Copied) -> (&'static str, String, String) {
     (mark, name, detail)
 }
 
-/// The small picture of a picture or the colour itself.
+/// The small picture of a picture or of a file with one, or the colour itself.
 fn art(copied: &Copied) -> Option<Art> {
     let surface = match &copied.content {
-        Content::Picture(picture) => {
-            crate::surface::Surface::from_image(picture.small.as_ref()?.as_ref())
+        Content::Picture(Picture { small, .. }) | Content::Files(_, small) => {
+            crate::surface::Surface::from_image(small.as_ref()?)
         }
         Content::Text(text, _) => {
             let [r, g, b] = color(text)?;
@@ -153,7 +163,6 @@ fn art(copied: &Copied) -> Option<Art> {
                 pixels: vec![b, g, r, 255],
             })
         }
-        Content::Files(_) => None,
     };
     Some(Art(Rc::new(surface?)))
 }
@@ -169,19 +178,32 @@ impl View {
             first: 0,
             rows: 2,
             arts: HashMap::new(),
-            typing: list.is_empty(),
+            // Nothing is chosen for the person who opens it.
+            typing: true,
+            lit: false,
             wheel: 0,
         };
         // Before the panel is shown, which takes a picture of all it has.
-        let place = [41, 63, WIDTH - 67, 20];
+        let [x, y, w, h] = FIELD;
+        let place = [x + 31, y + (h - 18) / 2, w - 31 - 40, 18];
         view.edit = view.panel.edit(win, SEARCH, place, "", ES_LEFT)?;
         controls::edit(view.edit, SEARCH, false);
+        controls::note(view.edit);
         let sides = LPARAM((win.px(7) * 65537) as isize);
         unsafe { SendMessageW(view.edit, EM_SETMARGINS, Some(WPARAM(3)), Some(sides)) };
         controls::cue(view.edit, win.tr("Search", "Пошук"));
-        view.render(win, list, ROW, true)?;
+        view.render(win, list, SEARCH, true)?;
         view.take_keyboard();
+        // Comes back with the first letter.
+        let _ = unsafe { HideCaret(Some(view.edit)) };
         Ok(view)
+    }
+
+    /// The field shows from now on that it has the keyboard.
+    fn light(&mut self) {
+        if !std::mem::replace(&mut self.lit, true) {
+            let _ = unsafe { ShowCaret(Some(self.edit)) };
+        }
     }
 
     /// The field is no button of the panel, so it gets the keyboard here.
@@ -224,8 +246,16 @@ impl View {
                     .button(CLEAR, name),
             );
         }
-        let field = [12, 54, WIDTH - 24, 38];
-        v.push(Item::label(field, Style::Search(self.typing), "\u{e721}"));
+        let used = self.typing && self.lit;
+        v.push(Item::label(FIELD, Style::Search(used), "\u{e721}"));
+        if !self.words.is_empty() {
+            let [x, y, w, _] = FIELD;
+            let name = win.tr("Clear search · Esc", "Очистити пошук · Esc");
+            v.push(
+                Item::label([x + w - 37, y + 3, 26, 26], Style::Glyph(22), "\u{ea39}")
+                    .button(WIPE, name),
+            );
+        }
         for (n, copied) in found.iter().enumerate().skip(self.first).take(VISIBLE) {
             let (mark, name, detail) = about(win, copied);
             let y = TOP + HIGH * (n - self.first) as i32;
@@ -296,6 +326,9 @@ impl View {
 
     fn go(&mut self, win: &Window, list: &List, to: u16) -> Result<()> {
         self.typing = to == SEARCH;
+        if self.typing {
+            self.light();
+        }
         self.render(win, list, to, true)?;
         self.take_keyboard();
         Ok(())
@@ -344,8 +377,10 @@ impl Bar {
         self.copies.on = on;
         self.copies.list = List::default();
         if on && let Some(folder) = self.pins.folder.clone() {
-            self.jobs
-                .submit(move || Reply::Kept(Store::new(folder).load().unwrap_or_default()));
+            self.jobs.submit(move || {
+                let pins = Store::new(folder).load().unwrap_or_default();
+                Reply::Kept(pins.pictured())
+            });
         }
         if matches!(self.overlay, Some(Overlay::Copies(_))) {
             self.hide_panel(win);
@@ -442,6 +477,7 @@ impl Bar {
         }
         view.words = words;
         view.typing = true;
+        view.light();
         view.first = 0;
         if view.render(win, list, SEARCH, true).is_err() {
             self.hide_panel(win);
@@ -461,9 +497,15 @@ impl Bar {
         };
         view.panel.pointer(id, msg);
         // The ground of the panel takes the keyboard from nobody.
-        if msg == WM_LBUTTONDOWN && id >= CLEAR && view.typing != (id == SEARCH) {
+        if msg == WM_LBUTTONDOWN && id >= CLEAR && id != WIPE {
+            let before = (view.typing, view.lit);
             view.typing = id == SEARCH;
-            view.render(win, list, id, false)?;
+            if view.typing {
+                view.light();
+            }
+            if before != (view.typing, view.lit) {
+                view.render(win, list, id, false)?;
+            }
         }
         Ok(())
     }
@@ -473,8 +515,23 @@ impl Bar {
             self.copies.list.clear();
             return self.copies_changed(win, SEARCH);
         }
+        if id == WIPE {
+            return self.copies_wiped(win);
+        }
         self.paste_row(win, id, false);
         Ok(())
+    }
+
+    /// Everything is in the list again, and the keyboard is in the field.
+    fn copies_wiped(&mut self, win: &Window) -> Result<()> {
+        if let Some((view, _)) = self.copies_view() {
+            unsafe { SetWindowTextW(view.edit, windows::core::w!(""))? };
+        }
+        self.copies_typed(win);
+        match self.copies_view() {
+            Some((view, list)) => view.go(win, list, SEARCH),
+            None => Ok(()),
+        }
     }
 
     fn copies_changed(&mut self, win: &Window, focus: u16) -> Result<()> {
@@ -492,7 +549,11 @@ impl Bar {
         let Some((view, list)) = self.copies_view() else {
             return;
         };
-        let row = if id == SEARCH { Some(0) } else { view.row(id) };
+        // Enter in the field takes the first thing that the words have found.
+        let row = match id {
+            SEARCH => (!view.words.trim().is_empty()).then_some(0),
+            _ => view.row(id),
+        };
         let copied = row.and_then(|row| list.get(*view.found.get(row)?));
         let Some(content) = copied.map(|copied| copied.content.clone()) else {
             return;
@@ -659,8 +720,7 @@ impl Bar {
                 return Ok(true);
             }
             VK_ESCAPE => {
-                let _ = unsafe { SetWindowTextW(view.edit, windows::core::w!("")) };
-                self.copies_typed(win);
+                self.copies_wiped(win)?;
                 return Ok(true);
             }
             VK_RETURN if focus == CLEAR => {
@@ -740,7 +800,7 @@ mod tests {
             bar.copies.list.add(Content::Text(text, Vec::new()));
         }
         let files = [r"C:\Work\plan.txt", r"C:\Work\b.txt"].map(Into::into);
-        bar.copies.list.add(Content::Files(files.to_vec()));
+        bar.copies.list.add(Content::files(files.to_vec()));
         for text in [" #8a7cff ", "https://example.com/a", "example.com"] {
             bar.copies.list.add(Content::Text(text.into(), Vec::new()));
         }
@@ -790,8 +850,12 @@ mod tests {
             shift: true,
             ..none
         };
-        assert_eq!(view(&bar).focused(), ROW);
+        // Nothing is chosen at first, so Enter pastes nothing.
+        assert_eq!((view(&bar).focused(), view(&bar).lit), (SEARCH, false));
+        assert!(bar.copies_key(&win, VK_RETURN, none)?);
+        assert!(bar.overlay.is_some());
         for (key, mods, focus) in [
+            (VK_DOWN, none, ROW),
             (VK_UP, none, SEARCH),
             (VK_DOWN, none, ROW),
             (VK_END, none, ROW + 12),
@@ -816,8 +880,13 @@ mod tests {
         bar.event(&win, Event::Change(SEARCH))?;
         assert_eq!((view(&bar).found.len(), view(&bar).focused()), (1, SEARCH));
         assert!(!bar.copies_key(&win, VK_HOME, none)?, "the field has it");
+        assert!(view(&bar).lit && view(&bar).panel.contains(WIPE));
+        bar.event(&win, Event::Button(WIPE))?;
+        assert!(!view(&bar).panel.contains(WIPE));
+        unsafe { SetWindowTextW(edit, windows::core::w!("LINE 3"))? };
+        bar.event(&win, Event::Change(SEARCH))?;
         assert!(bar.copies_key(&win, VK_ESCAPE, none)?);
-        assert_eq!(view(&bar).found.len(), 12);
+        assert_eq!((view(&bar).found.len(), view(&bar).focused()), (12, SEARCH));
         bar.copies_key(&win, VK_ESCAPE, none)?;
         assert!(bar.overlay.is_none());
         Ok(())
@@ -829,6 +898,7 @@ mod tests {
         let mut bar = filled(&mut win)?;
         bar.copies_panel(&win)?;
         let last = *view(&bar).found.last().unwrap();
+        bar.copies_key(&win, VK_DOWN, Modifiers::default())?;
         bar.pin_copied(&win, last, true);
         assert!(spoken(&bar, ROW).starts_with("line 0, "));
         assert!(spoken(&bar, ROW).ends_with(", pinned"));

@@ -22,13 +22,22 @@ pub(super) fn pressed() {
     PRESSED.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
 }
 
-/// Whether the picture that was just copied shows the screen. Only for a
-/// picture, and only once for the same keys.
-pub fn fresh() -> bool {
+/// Whether the picture that was just copied shows the screen. `file` is the one
+/// that came with it. Only for a picture, and only once for the same keys.
+pub fn fresh(file: Option<&Path>) -> bool {
     let since = PRESSED.swap(0, Ordering::Relaxed);
     let asked = since != 0 && unsafe { GetTickCount64() }.saturating_sub(since) < CHOICE;
     let owner = unsafe { GetClipboardOwner() }.unwrap_or_default();
-    asked || takes(&super::processes::identity(super::tasks::pid(owner)).and_then(|p| p.1))
+    asked
+        || file.is_some_and(clipping)
+        || takes(&super::processes::identity(super::tasks::pid(owner)).and_then(|p| p.1))
+}
+
+/// Windows keeps its pictures of the screen in a folder of its own and copies
+/// them from there, as a file and as a picture at once.
+fn clipping(file: &Path) -> bool {
+    let folder = file.parent().and_then(Path::file_name);
+    folder.is_some_and(|name| name.eq_ignore_ascii_case("ScreenClip"))
 }
 
 /// The programs of Windows that take pictures of the screen.
@@ -95,6 +104,9 @@ mod tests {
         assert!(of(r"C:\Windows\SystemApps\Core\screenclippinghost.exe"));
         assert!(of(r"C:\Windows\System32\SnippingTool.exe"));
         assert!(!of(r"C:\Programs\firefox.exe") && !takes(&None));
+        let state = Path::new(r"C:\Users\a\AppData\Local\Packages\Core\TempState");
+        assert!(clipping(&state.join(r"ScreenClip\{7834D219}.png")));
+        assert!(!clipping(&state.join("ScreenClip.png")) && !clipping(Path::new("a.png")));
     }
 
     #[test]

@@ -1529,36 +1529,48 @@ pub fn background(hwnd: HWND, dst: HDC) {
                     block(dc, bounds([x, y, done, h]), p(h), t.accent);
                 }
                 for &(id, v, glyph) in &fields {
-                    let area = bounds(v);
-                    let focused = focus == id;
-                    let search = glyph == "\u{e721}";
                     let inside = panes.iter().any(|&(pane, _)| address(pane)[1] == v[1]);
-                    let (round, edge, icon, side) = if inside {
-                        (corner::BUTTON, accented_part(0xb8a4ff60), 19, 15)
-                    } else if search {
-                        (corner::FIELD, shade::SEARCH_EDGE, 20, 16)
-                    } else {
-                        (corner::BUTTON, shade::FIELD_EDGE, 19, 15)
-                    };
-                    crate::ink::framed(dc, area, p(round), t.field, t.edge(edge));
-                    if focused {
-                        crate::ink::ring(dc, area, p(round), p(2), t.accent);
-                    }
-                    let icon = RECT {
-                        left: area.left + p(icon - 12),
-                        right: area.left + p(icon + 12),
-                        ..area
-                    };
-                    let color = match search {
-                        true if focused => t.accent,
-                        true => pick(t, 0xc7c7c7, t.text),
-                        false => t.muted,
-                    };
-                    sign(dc, icon, glyph, p(side), t, color);
+                    field(dc, bounds(v), glyph, (inside, focus == id), t, dpi);
                 }
             })
         })
     });
+}
+
+/// The ground of a text field with the mark at its beginning. One `inside` a
+/// pane is a part of its frame.
+pub(in crate::workspace) fn field(
+    dc: HDC,
+    area: RECT,
+    glyph: &str,
+    (inside, focused): (bool, bool),
+    t: &Theme,
+    dpi: u32,
+) {
+    let p = |n| pixels(n, dpi);
+    let search = glyph == "\u{e721}";
+    let (round, edge, icon, side) = if inside {
+        (corner::BUTTON, accented_part(0xb8a4ff60), 19, 15)
+    } else if search {
+        (corner::FIELD, shade::SEARCH_EDGE, 20, 16)
+    } else {
+        (corner::BUTTON, shade::FIELD_EDGE, 19, 15)
+    };
+    crate::ink::framed(dc, area, p(round), t.field, t.edge(edge));
+    if focused {
+        crate::ink::ring(dc, area, p(round), p(2), t.accent);
+    }
+    let icon = RECT {
+        left: area.left + p(icon - 12),
+        right: area.left + p(icon + 12),
+        ..area
+    };
+    let color = match search {
+        true if focused => t.accent,
+        true => pick(t, 0xc7c7c7, t.text),
+        false => t.muted,
+    };
+    sign(dc, icon, glyph, p(side), t, color);
 }
 
 /// The field at the top of a pane.

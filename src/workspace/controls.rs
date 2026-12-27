@@ -840,6 +840,24 @@ unsafe fn caret(field: HWND) {
     }
 }
 
+/// The caret of an empty field stands before the hint, not on its first letter.
+fn before_cue(field: HWND, id: u16) {
+    let look = STATE.with_borrow(|s| {
+        let shown = s.cues.contains_key(&id) && s.composing != Some(id);
+        shown.then_some((pixels(INSET, s.dpi), pixels(4, s.dpi)))
+    });
+    let mut at = POINT::default();
+    unsafe {
+        if let Some((text, back)) = look
+            && windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == field
+            && GetCaretPos(&mut at).is_ok()
+            && at.x == text
+        {
+            let _ = SetCaretPos(text - back, at.y);
+        }
+    }
+}
+
 unsafe extern "system" fn edit_proc(
     hwnd: HWND,
     msg: u32,
@@ -898,6 +916,9 @@ unsafe extern "system" fn edit_proc(
     let focused = || unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == hwnd };
     if matches!(msg, WM_SETFOCUS | WM_SETFONT | WM_INPUTLANGCHANGE | WM_SIZE) && focused() {
         unsafe { caret(hwnd) };
+    }
+    if msg != WM_NCDESTROY && empty() {
+        before_cue(hwnd, control);
     }
     if matches!(msg, WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_NCDESTROY) && composing(control) {
         STATE.with_borrow_mut(|s| s.composing = None);

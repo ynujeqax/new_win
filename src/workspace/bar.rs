@@ -270,6 +270,7 @@ struct Bar {
     keys: Option<new_win::native::keys::Hook>,
     folders: Option<new_win::native::folders::Claim>,
     copies: copies::Copies,
+    shot_waits: Option<shot::Waiting>,
     /// Files windows that copy or move something, also closed ones.
     transfers: transfers::Found,
     programs: tray::Icons,
@@ -391,6 +392,7 @@ impl Bar {
             keys: None,
             folders: None,
             copies: Default::default(),
+            shot_waits: None,
             transfers: Default::default(),
             programs: Default::default(),
             pins: Default::default(),
@@ -1149,6 +1151,7 @@ impl Screen for Bar {
             Event::Timer(copies::READ) => self.read_copied(win),
             Event::Timer(copies::PASTE) => self.paste(win),
             Event::Timer(shot::LEAVE) => self.shot_leaves(win),
+            Event::Timer(shot::COME) => self.shot_comes(win),
             Event::Timer(switcher::SHOW) => self.open_windows(win),
             Event::Timer(loud::LEAVE) => self.volume_leaves(win),
             Event::Change(copies::SEARCH) => self.copies_typed(win),

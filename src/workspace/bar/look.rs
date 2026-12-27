@@ -82,7 +82,7 @@ fn panels() -> Result<()> {
     let picture = screen();
     for content in [
         text("Зустріч о 15:30 у четвер, взяти звіт і таблицю за листопад"),
-        Content::Files(vec![
+        Content::files(vec![
             r"C:\Work\Кошторис.xlsx".into(),
             r"C:\Work\b.txt".into(),
         ]),

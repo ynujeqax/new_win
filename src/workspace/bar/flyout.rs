@@ -130,7 +130,8 @@ pub enum Style {
     Insert,
     /// The frame behind a text field.
     Field,
-    /// The same with a sign at its beginning, and whether the keyboard is in it.
+    /// The field for a search, the same as in Files, and whether it shows that
+    /// the keyboard is in it. The detail is a text without a field of its own.
     Search(bool),
     /// The picture of a screenshot, which fills its place.
     Shot,
@@ -352,7 +353,7 @@ fn location(win: &Window, from: u16, w: i32, h: i32) -> Result<RECT> {
         });
     }
     let mut r = RECT::default();
-    if from == LOW {
+    if matches!(from, CORNER | LOW) {
         // A hidden bar lies below the screen.
         bar.top = bar.top.min(win.bounds.get().bottom - win.px(48));
     }
@@ -420,7 +421,7 @@ impl Panel {
                 return Err(Error::from_thread());
             }
             let above = match from {
-                MIDDLE | LOW => WS_EX_TOPMOST,
+                MIDDLE | LOW | CORNER => WS_EX_TOPMOST,
                 _ => WINDOW_EX_STYLE::default(),
             };
             let hwnd = CreateWindowExW(
@@ -528,7 +529,9 @@ impl Panel {
             return Ok(());
         }
         let shown = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
-        let free = matches!(self.from, MIDDLE | LOW);
+        let middle = matches!(self.from, MIDDLE | LOW);
+        // These come without the bar too.
+        let free = middle || self.from == CORNER;
         surface::whole::hold(|| unsafe {
             if resize && !shown {
                 SetWindowPos(
@@ -614,7 +617,7 @@ impl Panel {
                     let top = win.bounds.get().top.min(loc.top);
                     surface::glass::arrive(self.hwnd, RECT { top, ..loc });
                 }
-                if !free {
+                if !middle {
                     // Out of the bar.
                     surface::halo::rise(self.hwnd, 16);
                 }

@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     surface::glass::{self, Fine, Material},
     theme::{LAVENDER, Theme, accented, accented_part, corner, rgb, rgba, shade, size},
+    workspace::chrome,
 };
 use std::sync::LazyLock;
 
@@ -478,18 +479,13 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             }
         }
         Style::Search(typing) => {
-            block(dc, r, p(16), t.field);
-            let (width, line) = match typing {
-                true => (p(2), t.accent),
-                false => (p(1), t.edge(0xffffff1c)),
-            };
-            crate::ink::ring(dc, r, p(16), width, line);
-            let place = RECT {
-                left: r.left + p(10),
-                right: r.left + p(28),
+            chrome::field(dc, r, &node.label, (false, typing), t, dpi);
+            let words = RECT {
+                left: r.left + p(38),
+                right: r.right - p(10),
                 ..r
             };
-            sign(dc, place, &node.label, t, p(16), tone(0xffffffa0));
+            label(dc, words, &node.detail, t.note, t.text, DT_LEFT);
         }
         Style::Progress(now) => {
             let line = (r.left, r.top, r.right - r.left, r.bottom - r.top);
@@ -944,7 +940,7 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
         Style::Fold(_, true) => inset(r, p(size::APART)),
         // The button of an icon is smaller than the place it answers to.
         Style::Glyph(side) | Style::Tool(side) => {
-            let side = p((side + 12) & !1);
+            let side = p((side + 12) & !1).min(r.bottom - r.top);
             let left = (r.left + r.right - side) / 2;
             let top = (r.top + r.bottom - side) / 2;
             RECT {
@@ -971,11 +967,11 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
         block(dc, shape, round, t.selected);
     } else {
         match node.style {
-            Style::Row { .. } if current => {
+            Style::Row { .. } | Style::Copied(..) if current => {
                 crate::ink::framed(dc, shape, round, lit(0xbaabff23), lit(0xd1beff13));
             }
             Style::Layout { .. } if current => block(dc, shape, round, lit(0xb8aaff26)),
-            Style::Copied(..) if current => block(dc, shape, round, rgba(0xffffff12)),
+
             // The same as of `Push`.
             Style::Plain(_) => {
                 crate::ink::framed(dc, shape, round, t.fill(0xffffff18), t.edge(0xffffff17));
@@ -1040,7 +1036,10 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
         let quiet = |v: &Item, r| item(dc, r, v, t, dpi, State::default());
         if let Some((v, ctrl)) = node {
             // A button has its own window, so it repeats the ground below it.
-            let grounds = |v: &&Item| matches!(v.style, Style::Card | Style::Plate | Style::Track);
+            let grounds = |v: &&Item| {
+                use Style::*;
+                matches!(v.style, Card | Plate | Track | Search(_))
+            };
             for ground in frame.items.iter().filter(grounds) {
                 let mut r = ground.bounds(dpi, frame.scroll);
                 let _ = unsafe { OffsetRect(&mut r, -origin.0, -origin.1) };
