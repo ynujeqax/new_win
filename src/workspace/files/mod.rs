@@ -1406,19 +1406,18 @@ impl Screen for Files {
             Event::LocationsChanged => self.locations_changed(win),
             Event::Layout => {
                 if win.minimized() {
-                    self.watch.away = true;
+                    self.watch.away.get_or_insert_with(Instant::now);
                     self.stop_size(win);
-                    self.refresh_thumbnails(win);
                 } else {
                     let away = !self.thumbnails.busy();
                     win.turn_page();
                     self.layout(win);
                     // Minimized, the window has stopped to measure the folder
-                    // of the card and has let its thumbnails go.
+                    // of the card. After a while it has let its thumbnails go.
                     if self.facts_shown() && self.pane().measurement().is_none() {
                         self.measure_facts(win);
                     }
-                    if std::mem::take(&mut self.watch.away) {
+                    if self.watch.away.take().is_some() {
                         self.catch_up(win);
                     }
                     if away {
