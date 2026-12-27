@@ -133,8 +133,8 @@ unsafe fn styled(owner: HWND, uk: bool, question: &Question) -> Result<Option<us
         ];
         let buttons = panel.footer(&state.look, names)?;
         let mut chosen = None;
+        state.update(panel.handle());
         panel.run(every, |hwnd| {
-            state.update(hwnd);
             state
                 .look
                 .listen(hwnd, &buttons, |msg| state.key(hwnd, &buttons, msg));

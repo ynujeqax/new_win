@@ -891,8 +891,17 @@ impl Screen for Manager {
         }
         match e {
             Event::Layout => {
+                // The window comes back, and its first picture tells about now.
+                let back = self.unseen && !sight::unseen(win);
+                if back {
+                    win.turn_page();
+                }
                 self.narrow_scope(win);
                 self.layout(win);
+                if back {
+                    self.arriving = true;
+                    return self.event(win, Event::Timer(TICK));
+                }
             }
             Event::SessionEnds => {
                 self.history.keep();

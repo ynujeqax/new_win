@@ -462,12 +462,16 @@ impl Panel {
         }
     }
 
-    /// Show the window until `wait` returns. The owner gets the focus back.
+    /// Show the window until `wait` returns. The owner gets the focus back. All
+    /// that the window tells is there by now, as its first picture stays for
+    /// the whole way of its coming.
     pub(super) unsafe fn run(self, first: HWND, wait: impl FnOnce(HWND)) {
         unsafe {
             let hwnd = self.window.0;
-            let size = (pixels(self.size.0, self.dpi), pixels(self.size.1, self.dpi));
             if !self.contrast {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                let size = (r.right - r.left, r.bottom - r.top);
                 crate::surface::halo::edged(hwnd, size, self.corner, self.halo);
                 hide_focus(hwnd);
             }
@@ -568,7 +572,7 @@ impl Dialog {
             if let Some(work) = work_area(hwnd) {
                 top = top.min(work.bottom - height).max(work.top);
             }
-            if self.theme.contrast {
+            if self.theme.contrast || !IsWindowVisible(hwnd).as_bool() {
                 let _ = SetWindowPos(hwnd, None, r.left, top, width, height, SWP_NOZORDER);
                 let all = RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW;
                 let _ = RedrawWindow(Some(hwnd), None, None, all);
