@@ -2847,6 +2847,29 @@ impl Window {
     pub fn why(&self, error: &io::Error) -> String {
         message::reason(error, self.uk())
     }
+    /// A title, some lines and what follows from them. The action is one step
+    /// that can help.
+    pub fn explain(&self, (title, body, note): (&str, &str, &str), action: Option<&str>) -> bool {
+        self.finish_page();
+        if cfg!(test) {
+            return false;
+        }
+        message::show(
+            Some(self.handle),
+            &Message {
+                title,
+                body,
+                note,
+                mark: Mark::Information,
+                action: action.map(|label| message::Action {
+                    label,
+                    danger: false,
+                }),
+                dismiss: self.tr("Close", "Закрити"),
+            },
+        )
+    }
+
     pub fn error(&self, text: &str) {
         if cfg!(test) {
             return;

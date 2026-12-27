@@ -18,7 +18,7 @@ use crate::{
 use new_win::native::{
     absence::{self, Absence},
     clock,
-    failures::{self, Failure, Kind},
+    failures::{self, Failure, Kind, MemoryCheck},
     installed::{self, Program},
     machine::{self, Machine},
     protection::{self, Accounts, Health, Protection},
@@ -35,7 +35,14 @@ const PROGRAMS: u16 = EDITION + 5;
 const TOOLS: u16 = EDITION + 6;
 /// The first row of the list of tools.
 pub(super) const TOOL: u16 = EDITION + 7;
-pub(super) const LAST: u16 = TOOL + 5;
+/// What the failures can mean, below them.
+const WHY: u16 = TOOL + 6;
+pub(super) const LAST: u16 = WHY;
+const WHY_TOOL: u16 = WHY - TOOL;
+/// The check of the memory has no row of its own.
+const MEMORY: u16 = WHY_TOOL + 1;
+/// The room for it.
+const WHY_HIGH: i32 = size::NAV + 3;
 /// Below the line under the title of the page. Without a second line of words
 /// it stands as far from the buttons as the edge above them.
 pub(super) const TOP: i32 = 123;
@@ -64,6 +71,7 @@ pub(super) struct Overview {
     pub absences: Vec<Absence>,
     /// The log of Windows can refuse to be read.
     pub failures: Option<Vec<Failure>>,
+    pub check: Option<MemoryCheck>,
     pub programs: Vec<Program>,
     /// The first and the last second that the records cover.
     pub records: (f64, f64),
@@ -89,6 +97,7 @@ pub(super) fn read() -> Overview {
         protection: protection::read(),
         absences,
         failures,
+        check: failures::memory_check(),
         programs: installed::latest(PROGRAM_LINES),
         records: (known, now()),
     }
@@ -121,7 +130,7 @@ fn length(win: &Window, seconds: u64) -> String {
 }
 
 /// Moments of the last month need no year.
-fn moment(win: &Window, at: f64) -> String {
+pub(super) fn moment(win: &Window, at: f64) -> String {
     clock::span(at as u64, at as u64, win.uk(), false).unwrap_or_else(|| "—".into())
 }
 
@@ -301,6 +310,10 @@ impl Overview {
         }
     }
 
+    fn failed(&self) -> bool {
+        self.failures.as_ref().is_some_and(|f| !f.is_empty())
+    }
+
     /// The latest first. A program that failed several times has one line.
     fn failures(&self, win: &Window, most: usize, narrow: bool) -> Listing {
         let mut lines: Vec<Line> = Vec::new();
@@ -468,11 +481,16 @@ impl Overview {
         };
         let tools = (0..).zip(tools(win));
         let tools = tools.map(|(n, (_, name))| (name.into(), String::new(), Entry::Tool(n)));
+        let why = self.failed().then(|| {
+            let name = why(win).into();
+            (name, String::new(), Entry::Tool(WHY_TOOL))
+        });
         said(windows)
             .chain(said(self.protection(win)))
             .chain([heading(tools_title(win))])
             .chain(tools)
             .chain(said(self.failures(win, usize::MAX, false)))
+            .chain(why)
             .chain(said(self.programs(win, PROGRAM_LINES)))
             .collect()
     }
@@ -489,6 +507,10 @@ fn draw(win: &Window, id: u16, text: &str, sheet: Sheet) {
 
 fn tools_title(win: &Window) -> &'static str {
     win.tr("Windows tools", "Засоби Windows")
+}
+
+fn why(win: &Window) -> &'static str {
+    win.tr("What this can mean", "Що це може означати")
 }
 
 /// Where Windows shows and changes what the page tells about.
@@ -587,7 +609,17 @@ impl Manager {
         draw(win, WEEK, &text, Sheet::Week(week));
         win.place(WEEK, left, next, wide(spanned), strips::height(days));
 
-        let fits = |from: i32| ((bottom - from - listing::HEAD) / listing::STEP).max(0) as usize;
+        let lines = |high: i32| ((high - listing::HEAD) / listing::STEP).max(0) as usize;
+        let fits = |from: i32| lines(bottom - from);
+        // The way to the reasons needs room below the failures.
+        let explained = |from: i32| match overview.failed() {
+            true => lines(bottom - from - WHY_HIGH),
+            false => fits(from),
+        };
+        let show_why = |x: i32, y: i32| {
+            draw(win, WHY, why(win), Sheet::Action('\u{e946}'));
+            win.place(WHY, x - 10, y + 3, column.min(300), size::NAV);
+        };
         // The new programs stand in the last column, the failures below the week
         // or, where there is no room, in the place of the programs.
         let below = next + strips::height(days) + size::SECTION;
@@ -600,17 +632,33 @@ impl Manager {
         };
         // One line of several would only count the others.
         let all = overview.failures(win, usize::MAX, false).lines.len();
-        if fits(below) >= all.clamp(1, 2) {
-            let failures = overview.failures(win, fits(below), false);
+        let mut reasons = None;
+        if explained(below) >= all.clamp(1, 2) {
+            let failures = overview.failures(win, explained(below), false);
             let high = listing::height(failures.lines.len());
+            reasons = Some((left, below + high));
             part(FAILURES, (left, below, wide(spanned), high), failures);
             column_part(PROGRAMS, overview.programs(win, most));
         } else if overview.failures.as_ref().is_none_or(|f| !f.is_empty()) {
-            column_part(FAILURES, overview.failures(win, most, column < 440));
+            let room = explained(start);
+            let most = if room > 0 { most.min(room) } else { most };
+            let failures = overview.failures(win, most, column < 440);
+            let high = listing::height(failures.lines.len());
+            reasons = (room > 0).then_some((x(end), start + high));
+            column_part(FAILURES, failures);
             win.hide(PROGRAMS);
         } else {
             column_part(PROGRAMS, overview.programs(win, most));
             win.hide(FAILURES);
+        }
+        match reasons.filter(|_| overview.failed()) {
+            Some((x, y)) => show_why(x, y),
+            None => {
+                if win.focused() == WHY {
+                    win.focus(TOOL);
+                }
+                win.hide(WHY);
+            }
         }
         true
     }
@@ -631,8 +679,30 @@ impl Manager {
         }
     }
 
-    pub(super) fn system_tool(&mut self, win: &Window, tool: u16) {
+    /// The memory is only checked after the question of Windows about the
+    /// restart.
+    fn explain_failures(&self, win: &Window) {
+        let Some(overview) = &self.sections.system else {
+            return;
+        };
+        let failures = overview.failures.as_deref().unwrap_or_default();
+        let Some(meaning) = causes::meaning(win, failures, overview.check) else {
+            return;
+        };
+        let check = win.tr("Check the memory…", "Перевірити пам’ять…");
+        let agreed = win.explain(
+            (why(win), &meaning.body, &meaning.note),
+            meaning.memory.then_some(check),
+        );
+        if agreed {
+            self.system_tool(win, MEMORY);
+        }
+    }
+
+    pub(super) fn system_tool(&self, win: &Window, tool: u16) {
         let opened = match tool {
+            WHY_TOOL => return self.explain_failures(win),
+            MEMORY => shell::run_tool(shell::Tool::Memory),
             0 => shell::open_page(shell::Page::Security),
             1 => shell::open_page(shell::Page::Updates),
             2 => shell::open_page(shell::Page::Programs),
@@ -664,6 +734,7 @@ mod tests {
             machine: machine::read(),
             protection: Protection::default(),
             absences: Vec::new(),
+            check: None,
             failures: Some(vec![
                 failure(crash(), 1_798_000_000.0),
                 failure(Kind::BlueScreen(0x3b), 1_798_010_000.0),
@@ -739,6 +810,9 @@ mod tests {
         assert_eq!(amber, expected);
         assert_eq!(lines.last().unwrap().0, "Git");
         assert_eq!(of(Entry::Tool(5)).next().unwrap().0, "Event Viewer");
+        assert_eq!(of(Entry::Tool(WHY_TOOL)).count(), 1);
+        all.failures = Some(Vec::new());
+        assert!(all.lines(&win).iter().all(|l| l.2 != Entry::Tool(WHY_TOOL)));
         Ok(())
     }
 
@@ -781,6 +855,14 @@ mod tests {
             assert!(!drawn || win.value(FAILURES).contains("Blue screen 0x3B"));
             assert!(!drawn || win.value(EDITION).contains("Windows"));
         }
+        // Nothing has to be explained after a month without failures.
+        win.resize_hidden(1580, 960)?;
+        m.open_section(&win, Section::System);
+        let mut calm = overview();
+        calm.failures = Some(Vec::new());
+        let calm = sections::Data::System(Box::new(calm));
+        m.section_read(&win, Section::System, Ok(calm));
+        assert!(win.placed(WHY).is_none() && win.placed(PROGRAMS).is_some());
         Ok(())
     }
 }

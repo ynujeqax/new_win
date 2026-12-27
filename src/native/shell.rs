@@ -389,10 +389,12 @@ pub enum Tool {
     Terminal,
     ElevatedTerminal,
     Services,
+    /// The check of the memory, which asks when to restart.
+    Memory,
 }
 
 impl Tool {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Events,
         Self::Devices,
         Self::Disks,
@@ -400,6 +402,7 @@ impl Tool {
         Self::Terminal,
         Self::ElevatedTerminal,
         Self::Services,
+        Self::Memory,
     ];
 }
 
@@ -423,6 +426,7 @@ fn tool_path(tool: Tool) -> Option<PathBuf> {
         Tool::Disks => system_file("diskmgmt.msc"),
         Tool::Computer => system_file("compmgmt.msc"),
         Tool::Services => system_file("services.msc"),
+        Tool::Memory => system_file("MdSched.exe"),
         Tool::Terminal | Tool::ElevatedTerminal => {
             terminal().or_else(|| system_file(r"WindowsPowerShell\v1.0\powershell.exe"))
         }

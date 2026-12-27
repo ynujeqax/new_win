@@ -11,6 +11,7 @@ use windows::{
 
 const STARTS: &str = "*[System[TimeCreated[timediff(@SystemTime) <= 2592000000] and ((Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='EventLog'] and EventID=6008))]]";
 const PROGRAMS: &str = "*[System[TimeCreated[timediff(@SystemTime) <= 2592000000] and ((Provider[@Name='Application Error'] and EventID=1000) or (Provider[@Name='Application Hang'] and EventID=1002))]]";
+const CHECKS: &str = "*[System[TimeCreated[timediff(@SystemTime) <= 2592000000] and Provider[@Name='Microsoft-Windows-MemoryDiagnostics-Results'] and (EventID=1101 or EventID=1102 or EventID=1201 or EventID=1202)]]";
 /// Windows writes both notes about one failure in the first minutes of a start.
 const TOGETHER: f64 = 600.0;
 
@@ -31,6 +32,35 @@ pub struct Failure {
     pub at: f64,
     /// When Windows ran again. None for programs and for an unknown end.
     pub until: Option<f64>,
+}
+
+/// Windows can check the memory at a start of the computer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MemoryCheck {
+    /// Seconds since 1970.
+    pub at: f64,
+    /// It found no errors.
+    pub good: bool,
+}
+
+/// The last one of the same 30 days.
+pub fn memory_check() -> Option<MemoryCheck> {
+    let paths = [
+        w!("Event/System/EventID"),
+        w!("Event/System/TimeCreated/@SystemTime"),
+    ];
+    let notes = events::read("System", CHECKS, &paths, usize::MAX).ok()?;
+    notes.iter().rev().find_map(|note| check(note))
+}
+
+fn check(note: &[Option<Value>]) -> Option<MemoryCheck> {
+    let [Some(id), Some(at)] = note else {
+        return None;
+    };
+    Some(MemoryCheck {
+        at: at.time()?,
+        good: matches!(id.number()?, 1101 | 1201),
+    })
 }
 
 impl Failure {
