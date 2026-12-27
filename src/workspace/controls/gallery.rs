@@ -548,6 +548,36 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_comes_out_of_the_empty_tile() {
+        let bitmap = Bitmap {
+            source: (1, 1),
+            width: 1,
+            height: 1,
+            pixels: vec![255; 4],
+        };
+        let rows = Picture(Rc::new(Surface::from_image(&bitmap).unwrap()));
+        let mut t = Theme::new(96);
+        let grid = Grid::fit(640, 693, USUAL, 96);
+        let dest = Surface::new(grid.dx, grid.dy).unwrap();
+        let r = RECT {
+            right: grid.dx,
+            bottom: grid.dy,
+            ..Default::default()
+        };
+        let mut middle = |share, contrast| {
+            t.contrast = contrast;
+            let (dc, t) = (dest.destination(), &t);
+            Card { dc, t, grid, share }.draw(r, &rows, 0, false, false);
+            dest.sample(grid.dx / 2, grid.above + grid.side / 2) & 255
+        };
+        assert_eq!(middle(0.0, false), 0x11);
+        assert!((0x78..0x98).contains(&middle(0.5, false)));
+        assert_eq!(middle(1.0, false), 255);
+        // Nothing half visible in high contrast.
+        assert_eq!(middle(0.0, true), 255);
+    }
+
+    #[test]
     fn a_file_without_a_picture_has_its_sign_in_the_middle() {
         struct Plain;
         impl Rows for Plain {
