@@ -12,10 +12,11 @@ use windows::{
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 /// A video that gives no picture for longer has none.
 const PATIENCE: Duration = Duration::from_secs(5);
-/// Where to look, in shares of the length. Many videos begin in the dark.
-const PLACES: [i64; 3] = [10, 3, 2];
-/// Not farther than this, or the reader has to look for it in a long file.
-const FARTHEST: i64 = 60 * 10_000_000;
+/// Where to look, in hundredths of the length. Many videos begin in the dark.
+/// The picture comes from the nearest whole one before that place.
+const PLACES: [i64; 3] = [10, 35, 70];
+/// A long video is looked at in its first minutes, this much for a hundredth.
+const FARTHEST: i64 = 6 * 10_000_000;
 
 /// The picture is no larger than this. One video at a time is read, because the
 /// decoder of a large one takes much memory.
@@ -88,7 +89,7 @@ unsafe fn read(
         let length = wave::length(&reader).unwrap_or(0);
         let start = Instant::now();
         let mut found = None;
-        for place in PLACES.map(|share| (length / share).min(FARTHEST)) {
+        for place in PLACES.map(|share| share * (length / 100).min(FARTHEST)) {
             let mut place = PROPVARIANT::from(place);
             // From a stream that cannot move the first picture is taken.
             let moved = reader.SetCurrentPosition(&GUID::zeroed(), &place);
