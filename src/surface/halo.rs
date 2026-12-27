@@ -68,6 +68,8 @@ struct State {
     from: Cell<Option<i32>>,
     /// It is a panel, which also goes softly.
     panel: Cell<bool>,
+    /// Windows shows live pictures in it, which it does not have itself.
+    live: Cell<bool>,
     /// It is still coming.
     way: RefCell<Option<rise::Way>>,
     /// The page before this one, while it fades.
@@ -527,6 +529,13 @@ pub fn rise(hwnd: HWND, from: i32) {
     if let Some(state) = state(hwnd, false) {
         state.from.set(Some(pixels(from, crate::theme::dpi(hwnd))));
         state.panel.set(true);
+    }
+}
+
+/// The panel goes together with the live pictures that Windows shows in it.
+pub fn live(hwnd: HWND) {
+    if let Some(state) = state(hwnd, false) {
+        state.live.set(true);
     }
 }
 

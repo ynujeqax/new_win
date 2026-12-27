@@ -698,6 +698,9 @@ impl Panel {
                 if let Some(from) = self.rises {
                     surface::halo::rise(self.hwnd, from);
                 }
+                if self.live {
+                    surface::halo::live(self.hwnd);
+                }
                 surface::halo::reveal(self.hwnd, || {
                     if self.passive {
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);

@@ -452,8 +452,9 @@ impl Popup {
         // The picture on the way has no live windows.
         if !next {
             halo::rise(self.handle, 16);
-            self.shine(0);
+            self.shine(85);
         }
+        halo::live(self.handle);
         halo::reveal(self.handle, || {
             let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
             let _ = unsafe { SetWindowPos(self.handle, Some(HWND_TOP), 0, 0, 0, 0, flags) };

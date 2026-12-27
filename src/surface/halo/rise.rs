@@ -191,7 +191,19 @@ pub(super) fn fade(hwnd: HWND, state: &State) -> Option<HWND> {
     // It stays below the bar that it would darken.
     let below = place(shadow).and_then(|r| bar(hwnd, r));
     state.stale.set(true);
-    with_dc(hwnd, |page| backed(hwnd, page, || follow(hwnd, state)));
+    with_dc(hwnd, |page| {
+        if state.live.get()
+            && let Some(r) = place(hwnd)
+        {
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            unsafe {
+                let screen = GetDC(None);
+                let _ = BitBlt(page, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY);
+                ReleaseDC(None, screen);
+            }
+        }
+        backed(hwnd, page, || follow(hwnd, state));
+    });
     // The next time the panel gets another shadow.
     state.hwnd.set(HWND::default());
     GONE.with_borrow_mut(|gone| gone.push((shadow, clock, Instant::now())));
