@@ -162,6 +162,9 @@ impl Canvas {
         if !focus {
             self.left.set(true);
         }
+        if let Some(map) = self.map.get() {
+            map.advance(info.hwndItem);
+        }
         let bounds = info.rcItem;
         let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         let focus = focus && !mouse && self.left.get();

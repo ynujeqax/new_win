@@ -177,7 +177,8 @@ impl Files {
     }
 
     fn map_changed(&mut self, win: &Window) {
-        win.turn_softly();
+        // The map itself goes from one folder to the other.
+        win.turn_page();
         self.layout(win);
         win.repaint(PICTURE);
     }

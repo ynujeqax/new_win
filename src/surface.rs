@@ -425,6 +425,13 @@ impl Surface {
         (self.width, self.height)
     }
 
+    /// Puts it into an area of the same size.
+    pub fn copy(&self, dc: HDC, area: RECT) {
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        let from = Some(self.dc);
+        let _ = unsafe { BitBlt(dc, area.left, area.top, w, h, from, 0, 0, SRCCOPY) };
+    }
+
     pub fn fits(&self, w: i32, h: i32) -> bool {
         0 < w && 0 < h && w <= self.width && h <= self.height
     }

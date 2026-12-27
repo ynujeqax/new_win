@@ -97,6 +97,36 @@ pub(in crate::workspace) struct Map {
     /// The map without a choice, and what it was drawn for.
     drawn: RefCell<Option<Surface>>,
     look: Cell<Option<(RECT, u32, bool)>>,
+    last: RefCell<Option<Last>>,
+    /// How many times another folder came on show, and how much of the way to
+    /// it is done.
+    turns: Cell<u32>,
+    share: Cell<f32>,
+}
+
+/// The map before, while the next one comes.
+struct Last {
+    image: Surface,
+    turn: Turn,
+}
+
+#[derive(Clone, Copy)]
+enum Turn {
+    /// The next map grows out of this piece.
+    Into(RECT),
+    /// The last one goes back into the piece with this number.
+    OutOf(usize),
+}
+
+/// The area on the way from one place to another.
+fn between(from: RECT, to: RECT, share: f32) -> RECT {
+    let mix = |a: i32, b: i32| a + ((b - a) as f32 * share).round() as i32;
+    RECT {
+        left: mix(from.left, to.left),
+        top: mix(from.top, to.top),
+        right: mix(from.right, to.right),
+        bottom: mix(from.bottom, to.bottom),
+    }
 }
 
 /// What a click on a piece leads to.
@@ -263,6 +293,9 @@ impl Map {
             keys: Cell::new(false),
             drawn: RefCell::default(),
             look: Cell::new(None),
+            last: RefCell::default(),
+            turns: Cell::new(0),
+            share: Cell::new(1.0),
         }
     }
 
@@ -418,8 +451,8 @@ impl Map {
 
     /// Goes where the piece leads. A file is only told.
     pub fn follow(&self, tile: usize) -> Step {
-        let way = match self.tiles.borrow().get(tile) {
-            Some(tile) if tile.piece != Piece::Rest => tile.way.clone(),
+        let (way, area) = match self.tiles.borrow().get(tile) {
+            Some(tile) if tile.piece != Piece::Rest => (tile.way.clone(), tile.area),
             _ => return Step::Nothing,
         };
         let folder = self.on_show(|node| found(node, &way).is_some_and(|n| n.inside().is_some()));
@@ -427,22 +460,62 @@ impl Map {
             return Step::File(self.path_of(&way));
         }
         self.way.borrow_mut().extend(way);
-        self.afresh();
+        self.afresh(Turn::Into(area));
         Step::Folder
     }
 
     /// One folder up. False in the root.
     pub fn up(&self) -> bool {
-        let left = self.way.borrow_mut().pop().is_some();
-        if left {
-            self.afresh();
+        let left = self.way.borrow_mut().pop();
+        if let Some(piece) = left {
+            self.afresh(Turn::OutOf(piece));
         }
-        left
+        left.is_some()
     }
 
-    fn afresh(&self) {
+    fn afresh(&self, turn: Turn) {
+        let last = self.drawn.take().map(|image| Last { image, turn });
+        self.last.replace(last);
+        self.turns.set(self.turns.get() + 1);
         self.look.set(None);
         self.chosen.set(None);
+    }
+
+    /// Before the control is painted. It is painted again until the map is there.
+    pub(super) fn advance(&self, hwnd: HWND) {
+        let turns = self.turns.get() as f32;
+        let left = turns - way::value(hwnd, &self.name, turns);
+        self.share.set(1.0 - left.clamp(0.0, 1.0));
+        if left <= 0.0 {
+            self.last.take();
+        }
+    }
+
+    /// The new map comes out of its piece, or the last one goes into its own.
+    fn come(&self, dc: HDC, area: RECT, new: &Surface, last: &Last) {
+        let (under, over, piece, cover) = match last.turn {
+            Turn::Into(piece) => (&last.image, new, piece, self.share.get()),
+            Turn::OutOf(n) => {
+                let tiles = self.tiles.borrow();
+                let own = tiles.iter().find(|tile| tile.way == [n]);
+                let piece = own.map_or(area, |tile| tile.area);
+                (new, &last.image, piece, 1.0 - self.share.get())
+            }
+        };
+        let r = between(piece, area, cover);
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            SourceConstantAlpha: ((cover * 1.6).min(1.0) * 255.0) as u8,
+            ..Default::default()
+        };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let ((wide, high), from) = (over.size(), over.destination());
+        under.copy(dc, area);
+        unsafe {
+            let mode = SetStretchBltMode(dc, HALFTONE);
+            let _ = AlphaBlend(dc, r.left, r.top, w, h, from, 0, 0, wide, high, blend);
+            SetStretchBltMode(dc, STRETCH_BLT_MODE(mode));
+        }
     }
 
     /// The pieces are laid again only for another size.
@@ -504,10 +577,16 @@ impl Canvas {
                 crate::ink::settle(drawn.destination());
             }
             crate::ink::settle(dc);
-            let from = Some(drawn.destination());
-            let _ = unsafe { BitBlt(dc, area.left, area.top, w, h, from, 0, 0, SRCCOPY) };
+            let last = map.last.borrow();
+            match last.as_ref().filter(|last| last.image.size() == (w, h)) {
+                Some(last) => map.come(dc, area, drawn, last),
+                None => drawn.copy(dc, area),
+            }
         }
-        map.mark(dc, t, l.dpi);
+        // The pieces are not in their places before that.
+        if map.last.borrow().is_none() {
+            map.mark(dc, t, l.dpi);
+        }
         let line = r(0, l.height - geometry::TOOLS, l.stage_width(), 1);
         block(dc, line, 0, t.edge(shade::LINE));
         let (names, amount) = map.told(self.uk.get());
@@ -686,6 +765,33 @@ mod tests {
         right: 810,
         bottom: 620,
     };
+
+    #[test]
+    fn a_map_comes_from_its_piece_and_stops_at_once_without_motion() {
+        let piece = RECT {
+            left: 100,
+            top: 50,
+            right: 300,
+            bottom: 250,
+        };
+        assert_eq!(between(piece, AREA, 0.0), piece);
+        assert_eq!(between(piece, AREA, 1.0), AREA);
+        let map = map();
+        for step in [true, false] {
+            map.drawn.replace(Surface::new(800, 600));
+            if step {
+                assert_eq!(map.follow(0), Step::Folder);
+            } else {
+                assert!(map.up());
+            }
+            assert!(map.last.borrow().is_some());
+            // Without a window nothing moves, and the last picture goes.
+            map.advance(HWND::default());
+            assert!(map.last.borrow().is_none());
+            assert_eq!(map.share.get(), 1.0);
+            map.fit(AREA, 96);
+        }
+    }
 
     fn square(r: RECT) -> i64 {
         i64::from(r.right - r.left) * i64::from(r.bottom - r.top)
