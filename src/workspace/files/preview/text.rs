@@ -272,10 +272,8 @@ pub(super) fn is_page(path: &Path) -> bool {
     format(path)[0] == "Markdown"
 }
 
-/// The place that a link inside of a file leads to, seen from its folder.
-/// Another disk or computer is never asked because of a click in a text.
-fn beside(folder: &Path, link: &str) -> Option<PathBuf> {
-    let link = link.split(['#', '?']).next().unwrap_or_default();
+/// The words of a link, where `%20` stands for a space.
+fn decoded(link: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(link.len());
     let mut rest = link.as_bytes();
     while let [first, after @ ..] = rest {
@@ -293,7 +291,14 @@ fn beside(folder: &Path, link: &str) -> Option<PathBuf> {
             None => *first,
         });
     }
-    let name = String::from_utf8(bytes).ok()?.replace('/', "\\");
+    String::from_utf8(bytes).ok()
+}
+
+/// The place that a link inside of a file leads to, seen from its folder.
+/// Another disk or computer is never asked because of a click in a text.
+fn beside(folder: &Path, link: &str) -> Option<PathBuf> {
+    let link = link.split(['#', '?']).next().unwrap_or_default();
+    let name = decoded(link)?.replace('/', "\\");
     let bad = |c: char| c.is_control() || "<>:\"|?*".contains(c);
     if name.is_empty() || name.starts_with('\\') || name.contains(bad) {
         return None;
@@ -340,7 +345,8 @@ impl Files {
     /// is shown in its folder. Anything else does nothing.
     pub(in crate::workspace::files) fn follow_link(&mut self, win: &Window, link: &str) {
         if let Some(name) = link.strip_prefix('#') {
-            return reader::go_to(win.child(PREVIEW), name);
+            let name = decoded(name).unwrap_or_default();
+            return reader::go_to(win.child(PREVIEW), &name);
         }
         if link.contains("://") {
             if let Some(site) = new_win::start::web::Site::parse(link) {
@@ -610,6 +616,33 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_leads_only_to_the_same_disk() {
+        let folder = Path::new(r"C:\a\b");
+        for (link, place) in [
+            ("c.md", Some(r"C:\a\b\c.md")),
+            ("./c%20d/%D0%B6.md#e", Some(r"C:\a\b\c d\ж.md")),
+            ("../c", Some(r"C:\a\c")),
+            ("../../../c", None),
+            ("//host/c", None),
+            (r"\\host\c", None),
+            ("%5C%5Chost/c", None),
+            ("D:/c", None),
+            ("c:d", None),
+            ("mailto:a@b.c", None),
+            ("a%00b", None),
+            ("%FF", None),
+            (".", None),
+            ("#a", None),
+        ] {
+            assert_eq!(
+                beside(folder, link).as_deref(),
+                place.map(Path::new),
+                "{link}"
+            );
+        }
+    }
 
     #[test]
     fn long_numbers_are_split_into_groups() {

@@ -241,7 +241,7 @@ fn fill(hwnd: HWND, text: &str, look: Look, zoom: i32) -> Option<(Page, i32)> {
         let ground = page(look, t);
         let [line, block] = match t.contrast {
             true => [t.text, ground],
-            false => [0x3a3a40, 0x1b1b1b].map(rgb),
+            false => [0x3a3a40, 0x2a2a2d].map(rgb),
         };
         Some((
             ground,

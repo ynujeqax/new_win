@@ -11,7 +11,9 @@ const FAINT: usize = 2;
 const NUMBER: usize = 5;
 pub const BRIGHT: usize = 7;
 const LINE: usize = 8;
-const BLOCK: usize = 9;
+/// The frame around code. A ground would do as well, but the field draws all
+/// text on the ground of a cell in white.
+const FRAME: usize = 9;
 const GROUND: usize = 10;
 const LINK: usize = 11;
 
@@ -356,6 +358,17 @@ fn entity(text: &str) -> Option<(char, usize)> {
     Some((c, end + 1))
 }
 
+/// Whether a click can open it: a page of the web, a file or a heading. Other
+/// links are only words.
+fn leads(link: &str) -> bool {
+    !link.is_empty()
+        && link.split_once(':').is_none_or(|(kind, _)| {
+            kind.eq_ignore_ascii_case("https")
+                || kind.eq_ignore_ascii_case("http")
+                || kind.contains(['/', '#', '?'])
+        })
+}
+
 /// Where the text in brackets ends, seen from after the first one.
 fn closed(text: &str, open: char, close: char) -> Option<usize> {
     let (mut deep, mut skip) = (0, false);
@@ -635,19 +648,14 @@ impl Page {
         self.blocks(&rest, Place { deep, ..inner });
     }
 
-    /// The properties of a cell that reaches so far.
-    fn cell(&mut self, to: i32, lines: [usize; 2], ground: usize) {
-        let [left, bottom] = lines;
-        let edge = |out: &mut String, side, ink| {
-            let width = if ink != GROUND && side == 'l' { 45 } else { 15 };
-            let _ = write!(out, r"\clbrdr{side}\brdrs\brdrw{width}\brdrcf{ink}");
-        };
-        let out = &mut self.markup;
-        edge(out, 't', ground);
-        edge(out, 'l', left);
-        edge(out, 'b', bottom);
-        edge(out, 'r', ground);
-        let _ = write!(out, r"\clcbpat{ground}\cellx{to}");
+    /// The properties of a cell that reaches so far, and its lines above, at the
+    /// left, below and at the right. The field makes up those that are not told.
+    fn cell(&mut self, to: i32, lines: [usize; 4]) {
+        for (side, ink) in ['t', 'l', 'b', 'r'].into_iter().zip(lines) {
+            let width = if ink == LINE && side == 'l' { 45 } else { 15 };
+            let _ = write!(self.markup, r"\clbrdr{side}\brdrs\brdrw{width}\brdrcf{ink}");
+        }
+        let _ = write!(self.markup, r"\cellx{to}");
     }
 
     fn row(&mut self, left: i32) {
@@ -691,7 +699,7 @@ impl Page {
         let mut left = SIDE + place.left;
         if place.quoted {
             self.row(SIDE);
-            self.cell(self.end(place), [LINE, GROUND], GROUND);
+            self.cell(self.end(place), [GROUND, LINE, GROUND, GROUND]);
             left -= SIDE - 45;
         }
         let out = &mut self.markup;
@@ -798,8 +806,7 @@ impl Page {
         });
         self.space(GAP);
         self.row(SIDE + place.left);
-        let edge = if place.quoted { LINE } else { BLOCK };
-        self.cell(self.end(place), [edge, BLOCK], BLOCK);
+        self.cell(self.end(place), [FRAME; 4]);
         let mut open = Open::default();
         for (n, line) in lines.iter().enumerate() {
             let (before, after) = (
@@ -838,7 +845,7 @@ impl Page {
     fn rule(&mut self, place: Place) {
         self.space(GAP);
         self.row(SIDE + place.left);
-        self.cell(self.end(place), [GROUND, LINE], GROUND);
+        self.cell(self.end(place), [GROUND, GROUND, LINE, GROUND]);
         self.markup.push_str(r"\pard\plain\intbl\sl-30\slmult0\fs2");
         self.end_cell();
         self.end_row();
@@ -853,13 +860,22 @@ impl Page {
                 cells.into_iter().map(|cell| self.inline(cell)).collect()
             })
             .collect();
-        // A letter takes about this much.
-        let long = |runs: &Runs| {
-            let letters: usize = runs.iter().map(|run| run.1.chars().count()).sum();
-            2 * INNER + 60 + 112 * letters.clamp(1, 400) as i32
+        // A letter takes about this much, and a word has to stay whole also when
+        // all its letters are wide.
+        let long = |runs: &Runs, name: bool| {
+            let text: String = runs.iter().map(|run| run.1.as_str()).collect();
+            let word = text.split_whitespace().map(|w| w.chars().count()).max();
+            let letters = text.chars().count().clamp(1, 400) as i32;
+            let word = word.unwrap_or(0).min(20) as i32;
+            2 * INNER + (letters * if name { 128 } else { 112 }).max(word * 150)
         };
         let wanted: Vec<_> = (0..sides.len())
-            .map(|n| all.iter().map(|row| long(&row[n])).max().unwrap_or(0))
+            .map(|n| {
+                let rows = all.iter().enumerate();
+                rows.map(|(at, row)| long(&row[n], at == 0))
+                    .max()
+                    .unwrap_or(0)
+            })
             .collect();
         let left = SIDE + place.left;
         let widths = share(&wanted, self.end(place) - left);
@@ -869,7 +885,7 @@ impl Page {
             let mut to = left;
             for width in &widths {
                 to += width;
-                self.cell(to, [GROUND, LINE], GROUND);
+                self.cell(to, [GROUND, GROUND, LINE, GROUND]);
             }
             for (runs, side) in row.iter().zip(sides) {
                 let _ = write!(
@@ -1050,7 +1066,7 @@ impl Page {
                             };
                             out.push((style, name.to_owned()));
                         } else {
-                            let link = Some(link);
+                            let link = Some(link).filter(|link| leads(link));
                             let style = Style {
                                 link,
                                 ..now.clone()
@@ -1090,11 +1106,12 @@ impl Page {
                             "s" | "del" | "strike" => next.gone = !close,
                             "code" | "kbd" | "samp" | "tt" => next.code = !close,
                             "a" if close => next.link = None,
-                            "a" => next.link = value(inside, "href").map(str::to_owned),
-                            "img" => {
-                                plain.push_str(value(inside, "alt").unwrap_or_default());
-                                plain.push(' ');
+                            "a" => {
+                                next.link = value(inside, "href")
+                                    .filter(|link| leads(link))
+                                    .map(str::to_owned)
                             }
+                            "img" => plain.push_str(value(inside, "alt").unwrap_or_default()),
                             "td" | "th" if close => plain.push_str("   "),
                             _ => {}
                         }
@@ -1341,16 +1358,18 @@ mod tests {
         ] {
             assert_eq!(told(text), page, "{text}");
         }
-        let page = page("## Ж, a b\n# c\n## c\n[d](#c) http://e.f/(g).", 9000);
+        let text = "## Ж, a b\n# c\n## c\n[d](#c) http://e.f/(g). [h](mailto:i@j.k)";
+        let page = page(text, 9000);
         let heads: Vec<_> = page.heads.iter().map(|h| h.0.as_str()).collect();
         assert_eq!(heads, ["ж-a-b", "c", "c-1"]);
-        assert_eq!((page.head("C"), page.head("no")), (Some(9), None));
+        assert_eq!((page.head("C"), page.head("c-1")), (Some(7), Some(9)));
+        assert_eq!(page.head("no"), None);
         let links: Vec<_> = page
             .links
             .iter()
             .map(|l| (l.0.clone(), l.1.as_str()))
             .collect();
-        assert_eq!(links, [(13..14, "#c"), (15..30, "http://e.f/(g)")]);
+        assert_eq!(links, [(11..12, "#c"), (13..27, "http://e.f/(g)")]);
     }
 
     #[test]
