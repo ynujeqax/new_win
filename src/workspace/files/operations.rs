@@ -302,6 +302,15 @@ impl Finished {
         }
     }
 
+    /// What became of one new file.
+    pub(super) fn created(folder: PathBuf, made: io::Result<PathBuf>) -> Self {
+        let done = match made {
+            Ok(path) => (Ok(Outcome::Done), Undo::created(path)),
+            Err(error) => (Err(error), Undo::default()),
+        };
+        Self::transfer(folder, None, done, None)
+    }
+
     pub(super) fn transfer(
         folder: PathBuf,
         cut: Option<u32>,

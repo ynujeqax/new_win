@@ -199,6 +199,10 @@ fn parts(cut: bool, list: &[Crumb], arrows: bool, dpi: u32) -> Vec<(Part, i32, i
 /// The part of the address over or under a point, with its folder and its
 /// ends in the field.
 fn part_at(hwnd: HWND, x: i32) -> Option<(Part, Option<PathBuf>, i32, i32)> {
+    // While it is typed in, there are no folders to see.
+    if unsafe { GetFocus() } == hwnd {
+        return None;
+    }
     let mut r = RECT::default();
     unsafe { GetClientRect(hwnd, &mut r).ok()? };
     let text = text(hwnd);

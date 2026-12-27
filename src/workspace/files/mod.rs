@@ -90,6 +90,7 @@ const STATUS: u16 = 14;
 const PREVIEW_BUTTON: u16 = 15;
 /// The mark of the map of a folder.
 const MAP_MARK: &str = "\u{f246}";
+use super::controls::picture::COMPARE_MARK;
 const PREV_TAB: u16 = 16;
 const NEXT_TAB: u16 = 17;
 const MEASURE: u16 = 18;
@@ -122,6 +123,7 @@ const HIDDEN: u16 = OPEN_ITEM + 1;
 const SIZES: u16 = 19_999;
 const WIDTHS: u16 = 19_998;
 const FIT_WIDTHS: u16 = 19_997;
+const COMPARE: u16 = 19_996;
 const SYSTEM: u16 = 19_989;
 const ELEVATED: u16 = 19_988;
 /// The number of a column is added.
@@ -222,8 +224,11 @@ const PIC_USAGE: u16 = PIC_WITH + 1;
 const PIC_COPY: u16 = PIC_USAGE + 1;
 const PIC_ROUTE: u16 = PIC_COPY + 1;
 const PIC_BIN: u16 = PIC_ROUTE + 1;
+/// The look at one of two files that are compared.
+const PIC_ONE: u16 = PIC_BIN + 1;
+const PIC_OTHER: u16 = PIC_ONE + 1;
 /// The strongest colours of an image.
-const PIC_COLOR: u16 = PIC_BIN + 1;
+const PIC_COLOR: u16 = PIC_OTHER + 1;
 const PIC_COLOR_END: u16 = PIC_COLOR + 5;
 /// The tools under an image, and the only one under a page.
 const PIC_LEFT: u16 = PIC_COLOR_END;
@@ -242,7 +247,9 @@ const PIC_TRACK: u16 = PIC_PAGE + 1;
 const PIC_BACK: u16 = PIC_TRACK + 1;
 const PIC_PLAY: u16 = PIC_BACK + 1;
 const PIC_AHEAD: u16 = PIC_PLAY + 1;
-const PIC_SOUND: u16 = PIC_AHEAD + 1;
+const PIC_SPEED: u16 = PIC_AHEAD + 1;
+const PIC_SHOT: u16 = PIC_SPEED + 1;
+const PIC_SOUND: u16 = PIC_SHOT + 1;
 const PIC_FULL: u16 = PIC_SOUND + 1;
 const PIC_END: u16 = PIC_FULL + 1;
 const VIEW_LIST: u16 = PIC_END;
@@ -488,6 +495,7 @@ impl Files {
             behind: None,
             facts: preview::View::default(),
             loudness: (1., false),
+            speed: 1.,
             preview_job: None,
             scan: None,
             size_due: None,
@@ -565,6 +573,7 @@ enum Reply {
     Picture(Token, io::Result<(Item, local::image::Picture)>),
     Document(Token, io::Result<preview::Document>),
     Map(Token, io::Result<local::space::Space>),
+    Pair(Token, io::Result<preview::Both>),
     Media(Token, io::Result<preview::Opened>),
     About(Token, preview::Beside, io::Result<preview::Read>),
     Sum(Token, preview::News),
@@ -573,6 +582,8 @@ enum Reply {
     /// The player has something new to show.
     Playing,
     Wave(Token, io::Result<Vec<f32>>),
+    /// A picture of a video lies beside it now.
+    Shot(Token, Box<operations::Finished>),
     Turned(Token, io::Result<local::pdf::Page>),
     PictureAction(Token, shell::FileOpen),
     LinkProperties(Token, preview::Attributes),
@@ -649,6 +660,8 @@ struct Files {
     facts: preview::View,
     /// How loud the last sound or video was, and whether it was silent.
     loudness: (f64, bool),
+    /// How fast it played.
+    speed: f64,
     preview_job: Option<Token>,
     scan: Option<Token>,
     size_due: Option<Instant>,
@@ -879,11 +892,13 @@ impl Files {
             Reply::Picture(token, data) => self.show_picture(win, token, data),
             Reply::Document(token, data) => self.show_document(win, token, data),
             Reply::Map(token, data) => self.show_map(win, token, data),
+            Reply::Pair(token, data) => self.show_pair(win, token, data),
             Reply::Media(token, data) => self.show_media(win, token, data),
             Reply::Playing => self.refresh_player(win),
             Reply::About(token, beside, data) => self.show_about(win, &token, beside, data),
             Reply::Sum(token, news) => self.sum_ready(win, &token, news),
             Reply::Wave(token, bars) => self.wave_ready(win, token, bars),
+            Reply::Shot(token, done) => self.shot_ready(win, &token, *done),
             Reply::Turned(token, page) => self.page_ready(win, token, page),
             Reply::Program(path, name) => self.show_program(win, &path, name),
             Reply::PictureAction(token, result) => self.picture_action_ready(win, token, result),
@@ -1107,6 +1122,7 @@ impl Files {
                 }
             }
             PREVIEW_BUTTON => self.preview(win),
+            COMPARE => self.compare_across(win),
             PROPERTIES => self.properties(win),
             SHARE => self.share(win),
             operations::CREATE => {
@@ -1810,6 +1826,7 @@ impl Screen for Files {
             VK_W if ctrl => self.change(win, CLOSE_TAB),
             VK_N if ctrl && self.pane().ready() => self.duplicate_window(win),
             VK_TAB if ctrl => self.change(win, if shift { PREV_TAB } else { NEXT_TAB }),
+            VIRTUAL_KEY(0x31..=0x39) if ctrl && !shift && !alt => self.number_key(win, key),
             VK_H if ctrl => self.hidden_items(win),
             VK_SPACE if list && (ctrl || shift) => return false,
             VK_SPACE if list => self.preview(win),

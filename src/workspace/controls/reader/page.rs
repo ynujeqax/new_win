@@ -42,6 +42,8 @@ pub struct Page {
     pub markup: String,
     /// Where the links are, in the characters of the field.
     pub links: Vec<(Range<i32>, String)>,
+    /// What differs in a comparison, from its first character to its last.
+    pub places: Vec<(i32, i32)>,
     /// Headings by the name that a link inside of the file has for them.
     heads: Vec<(String, i32)>,
     /// How many headings have the same name.
@@ -860,14 +862,10 @@ impl Page {
                 cells.into_iter().map(|cell| self.inline(cell)).collect()
             })
             .collect();
-        // A letter takes about this much, and a word has to stay whole also when
-        // all its letters are wide.
         let long = |runs: &Runs, name: bool| {
-            let text: String = runs.iter().map(|run| run.1.as_str()).collect();
-            let word = text.split_whitespace().map(|w| w.chars().count()).max();
-            let letters = text.chars().count().clamp(1, 400) as i32;
-            let word = word.unwrap_or(0).min(20) as i32;
-            2 * INNER + (letters * if name { 128 } else { 112 }).max(word * 150)
+            let text = runs.iter().flat_map(|run| run.1.chars());
+            let wide: i32 = text.take(400).map(letter).sum();
+            2 * INNER + if name { wide * 8 / 7 } else { wide }.max(150)
         };
         let wanted: Vec<_> = (0..sides.len())
             .map(|n| {
@@ -1206,6 +1204,20 @@ impl Page {
             return Some((words, named(name)?, length + close + 2));
         }
         Some((words, named(words)?, length))
+    }
+}
+
+/// About the width of a letter in the size of a table, rather more than less.
+fn letter(c: char) -> i32 {
+    match c {
+        ' ' | '\u{a0}' | 'i' | 'j' | 'l' | 'I' | 'і' | 'ї' | 'І' | 'Ї' => 66,
+        '.' | ',' | ':' | ';' | '!' | '|' | '\'' | '’' => 66,
+        'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '/' | '-' | '"' | '1' => 90,
+        'm' | 'w' | 'M' | 'W' | 'ж' | 'м' | 'ф' | 'ш' | 'щ' | 'ю' => 185,
+        'Ж' | 'М' | 'Ф' | 'Ш' | 'Щ' | 'Ю' | '—' | '%' | '@' => 200,
+        '\u{2e80}'.. => 220,
+        c if c.is_uppercase() => 156,
+        _ => 128,
     }
 }
 

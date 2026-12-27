@@ -2,6 +2,7 @@ mod activity;
 mod aiming;
 mod background;
 mod band;
+mod causes;
 mod context;
 mod control;
 mod cursor;

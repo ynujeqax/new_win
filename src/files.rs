@@ -7,6 +7,7 @@ pub mod changes;
 pub mod columns;
 #[cfg(windows)]
 pub mod contents;
+pub mod difference;
 #[cfg(windows)]
 pub(crate) mod directory;
 pub mod document;
@@ -1158,10 +1159,15 @@ impl std::error::Error for NotText {}
 
 /// Decode only a bounded prefix. Do not load an external viewer or execute file content.
 pub fn text_preview(reader: impl Read) -> io::Result<Text> {
+    text_part(reader, PREVIEW)
+}
+
+/// The same with no more than so many bytes, an even number.
+pub fn text_part(reader: impl Read, most: usize) -> io::Result<Text> {
     let mut bytes = Vec::new();
-    reader.take((PREVIEW + 1) as u64).read_to_end(&mut bytes)?;
-    let more = bytes.len() > PREVIEW;
-    bytes.truncate(PREVIEW);
+    reader.take(most as u64 + 1).read_to_end(&mut bytes)?;
+    let more = bytes.len() > most;
+    bytes.truncate(most);
     let foreign = || io::Error::new(io::ErrorKind::InvalidData, NotText);
     let mut guessed = None;
     let (text, encoding) = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {

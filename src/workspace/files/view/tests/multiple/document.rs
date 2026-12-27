@@ -491,3 +491,55 @@ fn a_page_in_the_field_has_its_links_where_they_are_told() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn an_arrow_moves_a_text_at_once_and_stops_at_both_ends() -> Result<()> {
+    use controls::reader::{self, Look};
+    use windows::Win32::UI::{
+        Controls::RichEdit::EM_GETSCROLLPOS, WindowsAndMessaging::WM_KEYDOWN,
+    };
+    let (_sample, win, _f) = Sample::open("arrows")?;
+    let field = win.child(PREVIEW);
+    win.place(PREVIEW, 0, 0, 500, 300);
+    let text: Vec<_> = (1..=60).map(|n| format!("Line {n}\n\n")).collect();
+    for look in [Look::Page, Look::Lines] {
+        reader::show(field, &text.concat(), look);
+        let state = || {
+            let (mut top, mut at, mut caret) = (POINT::default(), POINT::default(), 0u32);
+            send(field, EM_GETSCROLLPOS, 0, &raw mut top as isize);
+            send(field, EM_GETSEL, 0, &raw mut caret as isize);
+            send(field, EM_POSFROMCHAR, &raw mut at as usize, caret as isize);
+            (top.y, at.y)
+        };
+        let press = |key: VIRTUAL_KEY| {
+            send(field, WM_KEYDOWN, key.0.into(), 1);
+            state()
+        };
+        let (mut top, high) = state();
+        for n in 0..10 {
+            let next = press(VK_DOWN);
+            assert!(next.0 > top && (next.1 - high).abs() <= 3, "{n} {next:?}");
+            top = next.0;
+        }
+        // The wheel took the text away. The keyboard goes on from there.
+        send(field, EM_LINESCROLL, 0, 30);
+        let away = state().0;
+        let near = press(VK_DOWN);
+        assert!(near.0 > away && near.0 < away + 60 && near.1 >= 0);
+        for _ in 0..200 {
+            press(VK_DOWN);
+        }
+        let end = state();
+        assert!(end.1 > 200 && press(VK_DOWN) == end, "{end:?}");
+        assert!(press(VK_UP).0 < end.0);
+        for _ in 0..200 {
+            press(VK_UP);
+        }
+        assert_eq!(state(), (0, high));
+        if look == Look::Page {
+            assert_eq!(press(VK_END).0, end.0);
+            assert_eq!(press(VK_HOME), (0, high));
+        }
+    }
+    Ok(())
+}

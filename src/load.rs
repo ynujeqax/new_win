@@ -107,9 +107,11 @@ impl History {
             let slot = now as u64 / period.step();
             let kept = period.span().min(days * 86_400) / period.step();
             // A clock that goes back does not take the last records with it, but
-            // one that was wrong for a while must not leave parts for ever.
-            let ahead = slot + 86_400 / period.step();
-            parts.retain(|n, _| *n + kept >= slot && *n <= ahead);
+            // one that was wrong for a while must not leave parts for ever. When
+            // most parts are ahead of it, it is wrong now and they are right.
+            let last = slot + 86_400 / period.step();
+            let late = parts.range(last + 1..).count() * 2 > parts.len();
+            parts.retain(|n, _| *n + kept >= slot && (late || *n <= last));
         }
     }
 
@@ -307,8 +309,15 @@ mod tests {
         let now = data.line(Period::Hour, 0, start + 1800.0 - 1.0);
         assert_eq!(now.covered, 1800.0);
         assert_eq!(data.line(Period::Hour, 0, start + 4200.0), later);
+        // A clock that is far behind does not take them either, and one that
+        // was far ahead leaves nothing.
+        let mut whole = data.clone();
         data.expire(start - 200_000.0, 30);
-        assert!(data.is_empty(), "nothing stays for ever");
+        assert!(data == whole);
+        minutes(&mut data, start + 9_000_000.0, 40.0);
+        data.expire(start + 4200.0, 30);
+        whole.expire(start + 4200.0, 30);
+        assert!(data == whole);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use new_win::{
     files::{self, Encoding, NotText, Text},
     native::archive::{self, Fault},
 };
-use windows::Win32::Foundation::POINT;
+use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::WM_KEYDOWN};
 
 pub(in crate::workspace::files) struct Sheet {
     item: Item,
@@ -510,8 +510,12 @@ impl Files {
         let words = win.value(PIC_FIND);
         let from = s.found.get(s.current).map_or(0, |place| place.0);
         s.found = reader::find(field, &words);
-        s.current = s.found.iter().position(|p| p.0 >= from).unwrap_or(0);
         reader::mark(field, &s.found);
+        // Without words a comparison goes from one difference to the next.
+        if words.is_empty() && s.pair.is_some() {
+            s.found = reader::places(field);
+        }
+        s.current = s.found.iter().position(|p| p.0 >= from).unwrap_or(0);
         self.show_match(win);
     }
 
@@ -520,9 +524,13 @@ impl Files {
             return;
         };
         let place = s.found.get(s.current).copied();
-        reader::select(win.child(PREVIEW), place);
+        let words = !win.value(PIC_FIND).is_empty();
+        match place.filter(|_| !words) {
+            Some(place) => reader::bring(win.child(PREVIEW), place),
+            None => reader::select(win.child(PREVIEW), place),
+        }
         let number = place.map_or(0, |_| s.current + 1);
-        let some = !win.value(PIC_FIND).is_empty();
+        let some = words || s.pair.is_some();
         s.canvas
             .matches
             .set(some.then_some((number, s.found.len())));
@@ -569,6 +577,10 @@ impl Files {
                 self.find_text(win);
             }
             VK_DOWN if inside => win.focus(PREVIEW),
+            // From every button of the card, as in a browser.
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT if mods.plain() && !inside && id != PREVIEW => {
+                crate::workspace::controls::send(win.child(PREVIEW), WM_KEYDOWN, key.0.into(), 1);
+            }
             // The preview closes, and the focus moves on.
             VK_ESCAPE | VK_TAB => return None,
             _ if inside => return Some(false),

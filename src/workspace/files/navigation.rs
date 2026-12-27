@@ -605,6 +605,14 @@ impl Files {
 
     /// The quick look at a file, or the map of a folder.
     pub(super) fn look_command(&self, win: &Window, menu: &mut Menu) {
+        if self.chosen_pair().is_some() {
+            menu.action(
+                PREVIEW_BUTTON,
+                win.tr("Compare\tSpace", "Порівняти\tПробіл"),
+            )
+            .mark(COMPARE_MARK);
+            return;
+        }
         let (name, glyph) = if self.maps_selection() {
             (
                 win.tr("What takes the room\tSpace", "Що займає місце\tПробіл"),
@@ -625,6 +633,7 @@ impl Files {
         let p = self.pane();
         let file = p.ready() && p.entry().is_some_and(|e| !e.folder && !e.link);
         self.look_command(win, menu);
+        self.compare_command(win, menu);
         if file {
             menu.action(CHECK, win.tr("Who uses this file", "Хто використовує файл"))
                 .mark("\u{e773}");

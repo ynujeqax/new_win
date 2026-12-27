@@ -715,10 +715,13 @@ impl Files {
             Some(here) => model::folder_mark(here),
             None => ("\u{e8b7}", 0xffae38),
         });
-        let preview = self.can_preview_selection();
+        let pair = self.chosen_pair().is_some();
+        let preview = self.can_preview_selection() || pair;
         let map = self.maps_selection();
         let name = if preview {
-            let look = if map {
+            let look = if pair {
+                win.tr("Compare", "Порівняти")
+            } else if map {
                 win.tr("What takes the room", "Що займає місце")
             } else {
                 win.tr("Quick preview", "Швидкий перегляд")
@@ -775,7 +778,9 @@ impl Files {
             win.text(id, text);
         }
         let picture = p.entry().map(KindFilter::of) == Some(KindFilter::Images);
-        let (glyph, view) = if map {
+        let (glyph, view) = if pair {
+            (COMPARE_MARK, win.tr("Compare", "Порівняти"))
+        } else if map {
             (MAP_MARK, win.tr("What takes the room", "Що займає місце"))
         } else if picture {
             ("\u{eb9f}", win.tr("View image", "Переглянути зображення"))

@@ -16,6 +16,21 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 | **Memory in use and the speed of the network** beside the CPU and the GPU. Each one has its own switch, and a click opens its chart | *Taskbar settings*, *Resource widgets* |
 | **The last minute of a widget** as a curve, and the three programs that take the most | Rest the mouse on the widget |
 
+### New in Files
+
+| New | How to use it |
+|---|---|
+| **Compare two files.** Two pictures lie one above the other, and you pull the line between them. Two texts show what was added and what is gone. For everything else you learn whether the files are the same | Choose two files and press <kbd>Space</kbd>, or *Compare* in their menu and in the details |
+| **The player goes faster or slower,** from half the speed to twice as fast. Voices keep their pitch | The button with `1×`, or <kbd>[</kbd> and <kbd>]</kbd> |
+| **Save a picture of a video,** as large as the video itself. It lies beside the video | The camera in the player, or <kbd>S</kbd>. <kbd>,</kbd> and <kbd>.</kbd> go one picture back or on |
+| **Go to a tab by its number,** as in a browser | <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>8</kbd>, <kbd>Ctrl</kbd> <kbd>9</kbd> for the last one |
+
+### New in Task Manager
+
+| New | How to use it |
+|---|---|
+| **What blue screens and failures can mean,** and what to do first | *System info*, *What this can mean* below the failures |
+
 ### Better
 
 | Where | How it was in 2.3.0 | How it is now |
@@ -27,6 +42,12 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 | The history in *Task Manager* that records only what the taskbar shows | CPU and GPU | Memory and the network too, when they are on |
 | A narrow taskbar without room for all widgets | None of them was shown | Only the last ones leave |
 | A button under the mouse in high contrast | Its words could be hard to read | They have the colour that Windows gives for it |
+| The arrows in a text of the quick look | Moved a mark that could not be seen, so nothing happened for a while | Scroll at once, also after you pressed a button of the card |
+| Markdown pages | A text cursor blinked on them | Nothing blinks |
+| The length of a song or a video | The player and the details could differ by a second | Both say the same |
+| Tables on Markdown pages | A short date could take two lines | Columns are as wide as their words |
+| Files after a look at several PDF files | Could end with a failure when you closed the window | Ends as usual |
+| The history of the computer and of programs | Was lost when the clock of the computer stood wrong for a while | Stays |
 
 ## 2.3.0
 

@@ -966,19 +966,31 @@ pub fn set_button_active(id: u16, active: bool) {
     });
 }
 /// Another pointer than the usual one. A film on a full screen has none.
-pub fn cursor(id: u16) -> bool {
-    let (face, film) = STATE.with_borrow(|s| {
+pub fn cursor(child: HWND) -> bool {
+    let id = unsafe { GetDlgCtrlID(child) } as u16;
+    let (face, canvas) = STATE.with_borrow(|s| {
         let button = s.buttons.get(&id);
         let canvas = button.and_then(|b| b.picture.upgrade());
-        let alone = canvas.is_some_and(|c| c.player.get().is_some_and(|p| !p.controls.get()));
-        (button.and_then(|b| b.frame), alone)
+        (button.and_then(|b| b.frame), canvas)
     });
-    if film {
+    let alone = |p: &picture::Player| !p.controls.get();
+    if canvas
+        .as_ref()
+        .is_some_and(|c| c.player.get().is_some_and(alone))
+    {
         unsafe { SetCursor(None) };
         return true;
     }
-    let Some(super::chrome::Face::Divider { vertical }) = face else {
-        return false;
+    let on_line = |canvas: Rc<picture::Canvas>| {
+        let mut at = POINT::default();
+        let known =
+            unsafe { GetCursorPos(&mut at).is_ok() && ScreenToClient(child, &mut at).0 != 0 };
+        known && canvas.on_line(at).is_some()
+    };
+    let vertical = match face {
+        Some(super::chrome::Face::Divider { vertical }) => vertical,
+        _ if canvas.is_some_and(on_line) => true,
+        _ => return false,
     };
     unsafe {
         let name = if vertical { IDC_SIZEWE } else { IDC_SIZENS };

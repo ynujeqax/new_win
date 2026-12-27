@@ -22,6 +22,9 @@ impl Files {
         if let Some(handled) = self.search_key(win, key, id, mods) {
             return Some(handled);
         }
+        if let Some(handled) = self.pair_key(win, key, id, mods) {
+            return handled;
+        }
         let edit = matches!(id, PIC_FIND | PIC_PAGE);
         let copy = match (key, mods.ctrl, mods.shift) {
             (VK_C, true, true) => Some(PIC_ROUTE),
@@ -142,6 +145,10 @@ impl Files {
         }
         if id == PIC_BIN {
             self.recycle_shown(win);
+            return;
+        }
+        if matches!(id, PIC_ONE | PIC_OTHER) {
+            self.leave_pair(win, usize::from(id - PIC_ONE));
             return;
         }
         if matches!(id, PIC_BEFORE | PIC_AFTER) {
@@ -298,6 +305,11 @@ impl Files {
                     s.set_zoom(win, view.pan(old, p.x - origin.x, p.y - origin.y));
                     s.drag = Some(Drag::Pan(p));
                 }
+                if let Drag::Line(beside) = drag
+                    && s.canvas.move_line(p.x - beside)
+                {
+                    win.repaint(PICTURE);
+                }
                 if matches!(drag, Drag::Seek) {
                     self.drag_track(win, msg.pt, message == WM_LBUTTONUP);
                 }
@@ -350,8 +362,17 @@ impl Files {
             WM_LBUTTONDBLCLK if on_image => self.picture_button(win, PICTURE),
             WM_LBUTTONDOWN => {
                 win.focus(PICTURE);
+                let taken = s.canvas.on_line(p);
                 let drag = if outside {
                     Drag::Backdrop
+                } else if let Some(beside) = taken {
+                    Drag::Line(beside)
+                } else if on_image && s.canvas.compares() && old == Zoom::Fit {
+                    // The whole picture has nothing to move but the line.
+                    if s.canvas.move_line(p.x) {
+                        win.repaint(PICTURE);
+                    }
+                    Drag::Line(0)
                 } else if on_image {
                     Drag::Pan(p)
                 } else if video {

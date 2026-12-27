@@ -390,7 +390,9 @@ impl Media {
             }
         } else if ended {
             // Windows does not move in a file of unknown length.
+            let speed = self.speed();
             self.player.SetSource(&self.player.Source()?)?;
+            self.set_speed(speed)?;
         }
         Ok(self.player.Play()?)
     }
@@ -427,6 +429,24 @@ impl Media {
 
     pub fn set_volume(&self, share: f64) -> io::Result<()> {
         Ok(self.player.SetVolume(share.clamp(0., 1.))?)
+    }
+
+    /// How fast it plays. The voices keep their pitch.
+    pub fn speed(&self) -> f64 {
+        let rate = self.player.PlaybackSession().and_then(|s| s.PlaybackRate());
+        rate.unwrap_or(1.)
+    }
+
+    pub fn set_speed(&self, rate: f64) -> io::Result<()> {
+        Ok(self.player.PlaybackSession()?.SetPlaybackRate(rate)?)
+    }
+
+    /// The picture of this moment as large as the video itself.
+    pub fn still(&self) -> io::Result<image::Bitmap> {
+        let video = self.details.video.as_ref().ok_or_else(refused)?;
+        let frame = self.shared.frame.lock();
+        let mut frame = frame.map_err(|_| io::ErrorKind::Other)?;
+        Ok(frame.whole(&self.player, (video.width, video.height))?)
     }
 
     /// The size of the picture on screen. Every next picture has it. Its

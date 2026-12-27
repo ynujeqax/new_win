@@ -25,12 +25,14 @@ pub(super) struct Panel {
     pub light: Option<i32>,
     /// The colours before the names of what a map shows.
     pub dots: Vec<(i32, usize)>,
+    /// The names of two files over the rows about them.
+    pub heads: Vec<(i32, usize)>,
 }
 
 impl Panel {
     /// A line in the middle between two groups of rows. Returns where the
     /// second one begins.
-    fn part(&mut self, y: i32, step: i32) -> i32 {
+    pub(super) fn part(&mut self, y: i32, step: i32) -> i32 {
         self.lines.push(y + 14 - (step - ROW));
         y + 29 - (step - ROW)
     }
@@ -39,7 +41,7 @@ impl Panel {
 impl Layout {
     /// From one fact to the next. It depends on the height alone, so the facts
     /// stay in place from one file to another, and while they are read.
-    fn step(self) -> i32 {
+    pub(super) fn step(self) -> i32 {
         // An image with all its facts, its label and its colours.
         const MOST: i32 = 14;
         let room = self.commands_top(5) - 18 - (TOP + 19) - 26;
@@ -92,7 +94,11 @@ impl Layout {
 impl Canvas {
     /// How many commands this kind of content has.
     fn commands(&self) -> i32 {
-        if self.known.folder { 2 } else { 5 }
+        if self.known.folder || self.pair.get().is_some() {
+            2
+        } else {
+            5
+        }
     }
 
     /// The strongest colours of an image, as they are written on the web.
@@ -130,6 +136,10 @@ impl Canvas {
         }
         if !l.image_visible() && self.notice.get().is_some() {
             y += 14;
+        }
+        if let Some(pair) = self.pair.get() {
+            self.pair_panel(&mut panel, pair, y, floor);
+            return panel;
         }
         let date = |at: Option<std::time::SystemTime>| {
             at.and_then(|at| new_win::native::local::short_date(at, own == 1))

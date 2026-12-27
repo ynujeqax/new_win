@@ -148,7 +148,7 @@ Tabs, up to four folders side by side, colour labels and a gallery. Space opens 
 - **All but these:** <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> selects everything that is not selected now.
 - **Two folders side by side:** <kbd>Ctrl</kbd> <kbd>F5</kbd> copies to the other one, <kbd>Ctrl</kbd> <kbd>F6</kbd> moves there, and what differs can be selected.
 - **Origin and SHA-256** of a file in its properties, where a downloaded file can also be marked as trusted.
-- **Paste** of copied text or a picture makes a file of it. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> opens a closed tab again, and in a new window the tabs of the last one.
+- **Paste** of copied text or a picture makes a file of it. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> opens a closed tab again, and in a new window the tabs of the last one. <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>8</kbd> goes to a tab, <kbd>9</kbd> to the last one.
 - **The address** knows names too: `Downloads` opens that folder, `cmd` starts the program in the current one.
 - **Sizes of folders**, counted on request, with the largest items first.
 - **Order and view** (a list or a gallery) are kept for every folder together with all folders in it.

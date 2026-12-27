@@ -1076,6 +1076,20 @@ impl Engine {
                     &sign,
                 )?;
             }
+            // Three dots right after the dot of an ending would look like four.
+            if !path
+                && !align.contains(DT_WORDBREAK)
+                && align.contains(DT_END_ELLIPSIS)
+                && let Some(shown) = shown(&layout, text.len())?
+            {
+                let ends = |c: &u16| matches!(char::from_u32((*c).into()), Some('.' | ' '));
+                let kept = text[..shown].iter().rposition(|c| !ends(c)).map(|n| n + 1);
+                if let Some(kept) = kept.filter(|kept| *kept < shown) {
+                    let mut text = text[..kept].to_vec();
+                    text.push(0x2026);
+                    return self.layout(&text, style, size, align & !DT_END_ELLIPSIS);
+                }
+            }
             Ok(layout)
         }
     }
@@ -1303,6 +1317,21 @@ pub fn ring(dc: HDC, r: RECT, diameter: i32, width: i32, border: COLORREF) {
             Ok(())
         })
     });
+}
+
+/// The number of units in front of the sign when a line is cut.
+fn shown(layout: &IDWriteTextLayout, length: usize) -> Result<Option<usize>> {
+    let (mut line, mut count) = ([DWRITE_LINE_METRICS::default()], 0);
+    unsafe { layout.GetLineMetrics(Some(&mut line), &mut count)? };
+    if !line[0].isTrimmed.as_bool() {
+        return Ok(None);
+    }
+    let mut parts = [DWRITE_HIT_TEST_METRICS::default(); 16];
+    unsafe { layout.HitTestTextRange(0, length as u32, 0.0, 0.0, Some(&mut parts), &mut count)? };
+    let cut = parts[..count as usize]
+        .iter()
+        .find(|p| p.isTrimmed.as_bool());
+    Ok(cut.map(|p| p.textPosition as usize))
 }
 
 /// Same contract as DrawTextW with DT_NOPREFIX. Symbol fonts draw the outline
@@ -2106,6 +2135,37 @@ mod tests {
         rounded(dc, r, 4, rgb(0xffffff));
         assert_eq!(image.sample(25, 17) & 0xffffff, 0xffffff);
         assert_eq!(image.sample(5, 5) & 0xffffff, 0);
+    }
+
+    #[test]
+    fn a_cut_name_has_no_dot_or_space_before_the_sign() {
+        let style = Style {
+            family: Family::Inter,
+            height: 13,
+            weight: 400,
+        };
+        let text: Vec<u16> = "Road home.mov".encode_utf16().collect();
+        let (mut cut, mut own) = (0, 0);
+        for width in 24..90 {
+            let size = (width as f32, 20.0);
+            with(|e| {
+                let layout = e.layout(&text, style, size, DT_END_ELLIPSIS)?;
+                if let Some(n) = shown(&layout, text.len())? {
+                    cut += 1;
+                    assert!(n == 0 || !".  ".contains(char::from(text[n - 1] as u8)));
+                }
+                let mut about = DWRITE_TEXT_METRICS::default();
+                unsafe { layout.GetMetrics(&mut about)? };
+                assert!(about.width <= size.0, "{width}: {}", about.width);
+                let whole = e.layout(&text, style, (1000.0, 20.0), DT_LEFT)?;
+                let mut wide = DWRITE_TEXT_METRICS::default();
+                unsafe { whole.GetMetrics(&mut wide)? };
+                own += u32::from(wide.width > size.0 && shown(&layout, text.len())?.is_none());
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!(cut > 20 && own > 2, "{cut} {own}");
     }
 
     #[test]

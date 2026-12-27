@@ -9,7 +9,7 @@ use crate::{
     files::{Entry, FolderOrigin, ImageFormat, Listing},
     native::shell::Apartment,
 };
-pub use copies::{Wanted, copied};
+pub use copies::{Wanted, as_png, copied};
 pub use encoding::{Depth, Encoding};
 pub use preview::{Film, Frame, Picture, can_preview, cover, picture_item, thumbnail_item};
 use std::io::Read;

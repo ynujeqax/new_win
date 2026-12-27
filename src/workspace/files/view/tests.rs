@@ -2173,6 +2173,14 @@ fn a_closed_tab_comes_back_to_its_place_with_its_panes_and_history() -> Result<(
     settle(&mut f);
     let panes: Vec<_> = f.tabs.iter().map(|tab| tab.panes.len()).collect();
     assert_eq!((panes, f.active), (vec![1, 2, 2], 2));
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    for (key, shown) in [(VK_1, 0), (VK_2, 1), (VK_4, 1), (VK_9, 2)] {
+        assert!(f.key_with_modifiers(&win, key, f.list(), ctrl));
+        assert_eq!(f.active, shown);
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

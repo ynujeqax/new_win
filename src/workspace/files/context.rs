@@ -345,6 +345,10 @@ impl Files {
             size,
             Picture::Glyph("\u{e8c8}", 0xc0c0c0),
         );
+        if self.chosen_pair().is_some() {
+            self.look_command(win, &mut menu);
+            menu.separator();
+        }
         self.change_commands(win, &mut menu, false, LABEL_ROWS);
         self.size_command_row(win, &mut menu);
         self.properties_command(win, &mut menu);

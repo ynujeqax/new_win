@@ -105,6 +105,12 @@ pub(in crate::workspace::files) fn usual(path: &Path, size: Option<u64>) -> &'st
         ("Artist", "Виконавець"),
         ("Album", "Альбом"),
     ];
+    // An MP3 has no depth, and Windows tells none.
+    const MP3: [Caption; 6] = [SOUND[0], SOUND[1], SOUND[3], SOUND[4], SOUND[5], SOUND[6]];
+    let is = |ending: &str| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ending))
+    };
     match Kind::of(path) {
         None => &[],
         Some(Kind::Document) => &[
@@ -124,13 +130,8 @@ pub(in crate::workspace::files) fn usual(path: &Path, size: Option<u64>) -> &'st
             ("Sound", "Звук"),
         ],
         // Only a recording has no names.
-        Some(Kind::Media)
-            if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("wav")) =>
-        {
-            &SOUND[..4]
-        }
+        Some(Kind::Media) if is("wav") => &SOUND[..4],
+        Some(Kind::Media) if is("mp3") => &MP3,
         Some(Kind::Media) => &SOUND,
     }
 }

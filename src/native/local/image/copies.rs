@@ -71,6 +71,12 @@ pub fn copied(item: &Item, wanted: Wanted) -> io::Result<(Vec<u8>, (u32, u32))> 
     })
 }
 
+/// The bytes of a PNG file.
+pub fn as_png(picture: Bitmap) -> io::Result<Vec<u8>> {
+    let _apartment = Apartment::enter()?;
+    unsafe { written(picture, false, None) }
+}
+
 /// The profile that tells what the colours of the file are. One for ink or for
 /// shades of grey says nothing about the red, green and blue of the copy.
 fn colours(data: &[u8], ext: &str) -> Option<Vec<u8>> {

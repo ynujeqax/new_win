@@ -178,7 +178,14 @@ fn a_video_shows_its_first_picture_and_the_one_it_moved_to() -> io::Result<()> {
     media.fit(64, 48, 0, 0);
     assert_eq!(media.with_frame(|b| (b.width, b.height)), Some((64, 48)));
     media.fit(128, 96, 6, 0x0f0f0f);
+    // A picture to keep is as large as the video, without round corners.
+    let still = media.still()?;
+    assert_eq!((still.width, still.height), (64, 48));
+    assert!(still.pixels[0] < 40 && still.pixels[2] > 200 && still.pixels[3] == 255);
+    assert_eq!(blue(), Some((128, 96, still.pixels[(24 * 64 + 32) * 4])));
     media.mute(true)?;
+    media.set_speed(2.)?;
+    assert_eq!(media.speed(), 2.);
     media.play()?;
     until("plays", || {
         media.listen();
@@ -187,6 +194,7 @@ fn a_video_shows_its_first_picture_and_the_one_it_moved_to() -> io::Result<()> {
     until("another picture while it plays", || {
         blue().is_some_and(|b| b.2 > 200)
     });
+    assert_eq!(media.speed(), 2.);
     drop(media);
     // The player lets go of the file a moment later.
     until("closed", || fs::remove_file(&path).is_ok());

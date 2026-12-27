@@ -44,6 +44,9 @@ impl Files {
         let Some(Preview::Picture(state)) = &self.preview else {
             return;
         };
+        if state.pair.is_some() {
+            return state.layout_side(win, l);
+        }
         let open = win.tr("Open", "Відкрити");
         let right = l.x + l.width;
         if l.width < 800 {
@@ -142,6 +145,7 @@ impl Files {
             let layout = state.canvas.layout.get();
             state.layout_tools(win, layout);
             state.layout_side(win, layout);
+            state.player_buttons(win);
             win.repaint(PICTURE);
         }
     }
@@ -227,7 +231,12 @@ impl State {
             win.hide(id);
         };
         let folder = self.canvas.folder();
-        let fits = |id| !folder || matches!(id, PIC_ROUTE | PIC_BIN);
+        let pair = self.canvas.pair.get();
+        let fits = |id| match id {
+            PIC_ONE | PIC_OTHER => pair.is_some(),
+            PIC_ROUTE | PIC_BIN => pair.is_none(),
+            _ => pair.is_none() && !folder,
+        };
         let all = COMMANDS.iter().filter(|command| fits(command.id)).count() as i32;
         let mut n = 0;
         for command in &COMMANDS {
@@ -238,6 +247,13 @@ impl State {
             };
             n += 1;
             let (en, uk) = command.name;
+            let one = (command.id == PIC_OTHER).into();
+            if let Some(side) = pair.and_then(|pair| pair.sides.get::<usize>(one)) {
+                let name = format!("{} {}", win.tr(en, uk), side.name);
+                win.tool(command.id, Face::Nav, command.glyph, &name, false);
+                win.place(command.id, l.x + x, l.y + y, w, h);
+                continue;
+            }
             let (glyph, name) = match (self.copied == Some(command.id), command.id) {
                 (true, PIC_COPY) => ("\u{e73e}", win.tr("File copied", "Файл скопійовано")),
                 (true, _) => ("\u{e73e}", win.tr("Path copied", "Шлях скопійовано")),

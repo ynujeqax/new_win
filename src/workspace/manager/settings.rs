@@ -354,8 +354,8 @@ impl Manager {
             )
         } else if tasks::own_window(Surface::Bar).is_none() {
             win.tr(
-                "Needs the new_win taskbar. It is not running now.",
-                "Потрібна панель завдань new_win. Зараз вона не працює.",
+                "Needs the new_win taskbar, which is not running",
+                "Потрібна панель new_win, а вона не працює",
             )
         } else if widgets {
             return widgets_note(win, shown);
