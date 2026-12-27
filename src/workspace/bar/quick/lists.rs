@@ -532,10 +532,10 @@ impl View {
     fn bluetooth(&mut self, win: &Window, known: &Known, width: i32, v: &mut Vec<Item>) -> i32 {
         let wide = width - 24;
         let mut y = 63;
-        let silent = known.silent(win, Toggle::Bluetooth, self.busy);
-        if let Some(text) = &silent {
+        if let Some(text) = known.silent(win, Toggle::Bluetooth, self.busy) {
+            // What was connected is not any more.
             v.push(Item::label([20, y, width - 40, 20], Style::Notice, text));
-            y += 34;
+            return self.foot(win, width, y + 38, v);
         }
         let paired = known.paired.as_ref();
         let all = paired.and_then(Option::as_ref).map_or(&[][..], |d| &d[..]);
@@ -559,7 +559,7 @@ impl View {
                 v.push(row);
                 y += 53;
             }
-            v.push(Item::label([20, y + 8, width - 40, 1], Style::Rule, ""));
+            v.push(Item::label([18, y + 8, width - 36, 1], Style::Rule, ""));
             y += 23;
         }
         if !far.is_empty() || all.is_empty() {
@@ -1280,6 +1280,17 @@ mod tests {
         bar.quick_click(&win, ROW + 1, false)?;
         bar.remove_device(&win, list[1].clone())?;
         assert_eq!(view(&mut bar).pages.work, None);
+        // Nothing is connected while Bluetooth is off.
+        if let Some(Some(r)) = &mut bar.known.radios {
+            r.bluetooth = Power::Off;
+        }
+        bar.quick_render(&win)?;
+        assert_eq!(view(&mut bar).order, [BACK, SWITCH, FOOT]);
+        if let Some(Some(r)) = &mut bar.known.radios {
+            r.bluetooth = Power::On;
+        }
+        bar.quick_render(&win)?;
+        assert_eq!(view(&mut bar).order.len(), 7);
         bar.quick_ready(&win, Answer::Paired(Some(Vec::new())))?;
         assert_eq!(view(&mut bar).order, [BACK, SWITCH, FOOT]);
         Ok(())

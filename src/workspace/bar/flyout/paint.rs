@@ -929,17 +929,18 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     (t.body, ink, DT_LEFT)
                 }
                 Style::Device(mark) => {
+                    // In one column with the rows of `Listed` and `Entry`.
                     let icon = RECT {
-                        right: r.left + p(34),
+                        right: r.left + p(28),
                         ..line(10, 0, 0, 48)
                     };
                     sign(dc, icon, mark, t, p(18), soft);
-                    let end = line(42, 14, 0, 48);
+                    let end = line(36, 12, 0, 48);
                     label(dc, end, &node.value, t.small, muted, DT_RIGHT);
-                    let room = if node.value.is_empty() { 14 } else { 60 };
-                    let detail = line(42, room, 24, 18);
+                    let room = if node.value.is_empty() { 12 } else { 58 };
+                    let detail = line(36, room, 24, 18);
                     label(dc, detail, &node.detail, t.hint, faint, DT_LEFT);
-                    r = line(42, room, 6, 20);
+                    r = line(36, room, 6, 20);
                     (t.strong, ink, DT_LEFT)
                 }
                 Style::Choice
