@@ -222,5 +222,6 @@ impl Files {
         }
         self.dispatch_search(win);
         self.dispatch_inside(win);
+        self.read_restored(win);
     }
 }
