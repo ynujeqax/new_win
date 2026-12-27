@@ -36,7 +36,7 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 | Where | How it was in 2.3.0 | How it is now |
 |---|---|---|
 | The time in reminders, timers, the list of copies, Files and the charts of Task Manager | Always 24 hours | 12 or 24 hours, as the clock of Windows shows it |
-| The icon of a program that Start finds for the first time | Its first letter could stand there for a moment | The icon is there at once |
+| The icon of a program that Start finds for the first time | Its first letter stood there for a moment | Only the icon comes |
 | A program that adds icons to the tray without end | All of them were kept | At most 200 of one program |
 | A file with settings from a newer new_win | *Unsupported version* | The message says that new_win needs an update |
 | The history in *Task Manager* that records only what the taskbar shows | CPU and GPU | Memory and the network too, when they are on |

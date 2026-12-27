@@ -533,6 +533,8 @@ pub struct Frame {
     pub overlay: Option<Overlay>,
     pub pad: i32,
     pub covered: bool,
+    /// Icons are on their way. Until then their places are empty.
+    pub late: bool,
     pub dpi: u32,
     pub width: i32,
     pub height: i32,
@@ -922,6 +924,7 @@ impl Frame {
             overlay: None,
             pad: 0,
             covered: false,
+            late: false,
             dpi,
             width: w,
             height: h,

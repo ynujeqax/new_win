@@ -122,7 +122,7 @@ const LEAVING: std::time::Duration = std::time::Duration::from_secs(3);
 const COPY_TIMER: usize = 11;
 const ARRIVE: usize = 12;
 /// Icons in memory, 4 KB each at 100 %.
-const MOST_ICONS: usize = 160;
+const MOST_ICONS: usize = 96;
 const MINUTE: usize = 13;
 /// How long the window waits for its programs and their icons.
 const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(120);
@@ -225,8 +225,6 @@ struct Ui {
     icons: HashMap<String, Rc<Icon>>,
     tried: HashSet<String>,
     icon_request: bool,
-    /// The request is for programs that nothing shows yet.
-    ahead: bool,
     /// The files of the programs that the search has found.
     sources: HashMap<String, Option<shell::Source>>,
     asked: HashSet<String>,
@@ -281,7 +279,6 @@ impl Ui {
             icons: HashMap::new(),
             tried: HashSet::new(),
             icon_request: false,
-            ahead: false,
             sources: HashMap::new(),
             asked: HashSet::new(),
             generation: 0,
@@ -367,7 +364,7 @@ impl Ui {
 
     /// Puts the window on the screen once everything in it is there.
     fn arrive(&mut self, late: bool) {
-        let ready = !(self.loading || self.icon_request && !self.ahead);
+        let ready = !(self.loading || self.icon_request);
         if self.waiting && ready && !std::mem::replace(&mut self.rehearsed, true) {
             self.window.rehearse();
         }
@@ -378,7 +375,6 @@ impl Ui {
             }
             if !self.closing {
                 self.window.uncover();
-                self.request_icons();
             }
         }
     }
@@ -668,20 +664,6 @@ impl Ui {
         if let Some(panel) = &self.group {
             panel.visible(&self.menu).into_iter().for_each(queue);
         }
-        // An open Start gets the others too, before somebody has typed a
-        // letter. A waiting one takes no memory for them. Never so many that
-        // others have to go, or this would not end.
-        const PART: usize = 16;
-        let room = self.icons.len() + PART <= MOST_ICONS;
-        self.ahead = ids.is_empty() && !self.waiting && !self.arriving && room;
-        if self.ahead {
-            let catalog = menu.catalog();
-            let missing = (0..MOST_ICONS)
-                .map_while(|n| catalog.get(n))
-                .filter(|app| app.command().is_none() && !self.icons.contains_key(&app.id))
-                .filter(|app| self.tried.insert(app.id.clone()));
-            ids.extend(missing.take(PART).map(|app| app.id.clone()));
-        }
         if !ids.is_empty() {
             let n = pixels(menu.settings.appearance.icon(), self.window.dpi);
             let current = self.generation;
@@ -860,6 +842,7 @@ impl Ui {
             self.paths.render(&mut frame, active);
         }
         self.place_source(&mut frame);
+        frame.late = self.icon_request;
         if let Some(editor) = &self.editor {
             editor.render(
                 &mut frame,
@@ -2093,7 +2076,7 @@ fn start_appears_with_its_icons_or_after_a_short_wait() -> Result<()> {
 
 #[cfg(test)]
 #[test]
-fn an_open_start_gets_the_icons_of_all_programs() -> Result<()> {
+fn icons_that_are_shown_stay_when_others_need_room() -> Result<()> {
     let mut ui = Ui::new()?;
     let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
     let program = system.join(r"System32\cmd.exe");
@@ -2109,34 +2092,14 @@ fn an_open_start_gets_the_icons_of_all_programs() -> Result<()> {
     });
     let all = Index::new(apps.collect());
     ui.menu.replace_catalog(all);
-    let known = |ui: &mut Ui| {
-        for id in ui.tried.clone() {
-            ui.icon_request = false;
-            let icon = icon();
-            ui.receive(Reply::Icons(ui.generation, vec![(id, icon)]));
-        }
-    };
-    // Only what is on the page before it is on the screen.
-    (ui.waiting, ui.arriving) = (true, false);
-    ui.request_icons();
-    (ui.waiting, ui.arriving) = (false, true);
-    ui.request_icons();
-    assert!(!ui.ahead && ui.tried.is_empty());
-    (ui.loading, ui.icon_request) = (false, false);
-    ui.arrive(false);
-    assert!(!ui.arriving && ui.ahead && ui.tried.len() == 16);
-    known(&mut ui);
-    ui.request_icons();
-    assert!(ui.ahead && ui.tried.len() == 32);
-    known(&mut ui);
-    for _ in 0..20 {
-        ui.request_icons();
-        known(&mut ui);
+    for n in 0..MOST_ICONS {
+        let icon = icon();
+        ui.receive(Reply::Icons(
+            ui.generation,
+            vec![(format!("app {n:03}"), icon)],
+        ));
     }
     assert_eq!(ui.icons.len(), MOST_ICONS);
-    ui.request_icons();
-    assert!(!ui.icon_request && ui.tried.len() == MOST_ICONS);
-    // A page that needs more loses nothing that it shows.
     ui.menu.set_query("App 00".into());
     let page = (0..ui.menu.visible()).filter_map(|i| match ui.menu.slot(i)? {
         Slot::App { app, .. } => Some(app.id.clone()),

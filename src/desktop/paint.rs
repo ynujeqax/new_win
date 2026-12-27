@@ -897,7 +897,7 @@ impl Canvas {
                         t.accent
                     };
                     self.mark(dc, (x + dx, y + dy, len, len), mark, len, color);
-                } else {
+                } else if !self.frame.late {
                     self.box_at(dc, (x + dx, y + dy, len, len), 3, t.accent, t.accent);
                 }
             }
@@ -921,7 +921,7 @@ impl Canvas {
                 let color = if chosen { t.accent } else { color };
                 self.mark(dc, all, control.mark, outline, color);
             }
-        } else {
+        } else if !self.frame.late {
             self.box_at(dc, all, 6, t.selected, t.selected);
             let first = control.text.chars().next().unwrap_or('?').to_string();
             self.text(dc, all, &first, t.bold, t.selected_text, DT_CENTER);
