@@ -2,6 +2,23 @@
 
 # What is new
 
+## 2.4.1
+
+Everything is compared with 2.4.0. This version adds nothing new: it makes what is there look right.
+
+### Better
+
+| Where | How it was in 2.4.0 | How it is now |
+|---|---|---|
+| Wi-Fi | *Properties* opened below a network, and everything under it moved | Every network has a page of its own, in the style of Files and Task Manager. Nothing opens inside the list and nothing moves |
+| A panel that changes its height while it is open | For a moment it was seen twice, with moving words and a shadow | It changes in one frame |
+| *Sound*, Wi-Fi and Bluetooth | Their pages had different heights, so *Back* left the pointer | An open panel gets no lower, and *Back* stays where it is |
+| A hidden taskbar | A program that you had closed could still stand on it for a moment when it came back | It knows which windows are open before it comes back |
+| *Microphone* and *Volume mixer* | Could say for a moment that something was missing while it was still being read | Say so only when they know it |
+| *All apps* in Start | Some icons came later than the names | The icons of the next page are ready before you open it |
+| Wi-Fi that is turned off | The title of the list stayed there with the number of networks | Only the words that Wi-Fi is off |
+| *Connect* and *Disconnect* while they work | Looked as if you could press them again | Dim until the work is done |
+
 ## 2.4.0
 
 Everything is compared with 2.3.0. The installer updates an installed new_win and keeps your settings.
