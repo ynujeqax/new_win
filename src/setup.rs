@@ -557,7 +557,7 @@ impl App<'_> {
             format!("{}. {stay}", self.change())
         } else if wishes.ukrainian {
             format!(
-                "Версія {VERSION}, {}\u{a0}МБ. Панель, «Пуск», Files і Диспетчер",
+                "Версія {VERSION}, {}\u{a0}МБ. Панель, «Пуск», Провідник і Диспетчер",
                 self.megabytes
             )
         } else {
@@ -570,7 +570,7 @@ impl App<'_> {
         self.add(
             0,
             Look::Heading,
-            self.tr("Folder", "Тека"),
+            self.tr("Folder", "Папка"),
             [x, 94, INNER, 20],
         );
         if renew {
@@ -613,7 +613,7 @@ impl App<'_> {
             wishes.folders,
             self.tr(
                 "Open folders from other programs in Files\nWhile new_win runs. Otherwise Explorer opens them",
-                "Відкривати теки з інших програм у Files\nПоки працює new_win. Інакше їх відкриватиме Провідник",
+                "Відкривати папки з інших програм у Провіднику new_win\nПоки працює new_win. Інакше їх відкриватиме Провідник Windows",
             ),
             area(290, 48),
         );
@@ -684,10 +684,10 @@ impl App<'_> {
                     "Win",
                 ),
                 (
-                    ["Files", "Files"],
+                    ["Files", "Провідник"],
                     [
                         "Tabs, two folders side by side, Space for a quick look",
-                        "Вкладки, дві теки поруч, пробіл для швидкого перегляду",
+                        "Вкладки, дві папки поруч, пробіл для швидкого перегляду",
                     ],
                     "Win+E",
                 ),
@@ -749,12 +749,12 @@ impl App<'_> {
                 "Win+Ctrl+T",
             ),
             (
-                ["Copied things by kind", "Скопійоване за видами"],
+                ["What takes the room", "Що займає місце"],
                 [
-                    "The eye shows a whole text, picture or list of files",
-                    "Око показує текст, зображення чи список повністю",
+                    "In Files it opens a map of the selected folder",
+                    "У Провіднику відкриває карту вибраної папки",
                 ],
-                "Win+V",
+                self.tr("Space", "Пробіл"),
             ),
             (
                 ["Start answers more", "«Пуск» знає більше"],
@@ -782,7 +782,7 @@ impl App<'_> {
             Look::Body,
             self.tr(
                 "The taskbar of Windows comes back at once,\nand Explorer opens folders again.",
-                "Панель Windows повернеться одразу,\nа теки знову відкриватиме Провідник.",
+                "Панель Windows повернеться одразу,\nа папки знову відкриватиме Провідник Windows.",
             ),
             [size::PAGE, 94, INNER, 44],
         );
@@ -931,7 +931,7 @@ impl App<'_> {
                 true,
                 self.tr(
                     "Less protected than Program Files. new_win gets a closed folder of its own",
-                    "Захист слабший, ніж у Program Files. new_win матиме власну закриту теку",
+                    "Захист слабший, ніж у Program Files. new_win матиме власну закриту папку",
                 ),
             ),
             Err(error) => (false, self.refusal(error)),
@@ -966,19 +966,19 @@ impl App<'_> {
         match setup::code(error) {
             ERROR_DIR_NOT_EMPTY => self.tr(
                 "This folder has other files. Choose an empty or a new one",
-                "У цій теці є інші файли. Виберіть порожню або нову",
+                "У цій папці є інші файли. Виберіть порожню або нову",
             ),
             ERROR_NOT_SUPPORTED => self.tr(
                 "Choose a folder on a built-in disk with NTFS",
-                "Виберіть теку на внутрішньому диску з NTFS",
+                "Виберіть папку на внутрішньому диску з NTFS",
             ),
             ERROR_ACCESS_DENIED => self.tr(
                 "Windows does not let you look into this folder",
-                "Windows не дає зазирнути в цю теку",
+                "Windows не дає зазирнути в цю папку",
             ),
             _ => self.tr(
                 r"Write the whole path to a folder, such as D:\Programs\new_win",
-                r"Вкажіть повний шлях до теки, наприклад D:\Програми\new_win",
+                r"Вкажіть повний шлях до папки, наприклад D:\Програми\new_win",
             ),
         }
     }
@@ -1026,7 +1026,7 @@ impl App<'_> {
     fn left(&self, left: &Left) -> String {
         let uk = self.wishes.get().ukrainian;
         let name = |part: &Surface| match part {
-            Surface::Files => "Files",
+            Surface::Files => self.tr("Files", "Провідник new_win"),
             Surface::Manager => self.tr("Task Manager of new_win", "Диспетчер завдань new_win"),
             Surface::Start => self.tr("Start of new_win", "Пуск new_win"),
             Surface::Bar => self.tr("The taskbar of new_win", "Панель new_win"),
@@ -1058,16 +1058,19 @@ impl App<'_> {
                 let advice = match told {
                     told if told.asking || told.paused => self.tr(
                         "Finish or cancel it in Files, then try again.",
-                        "Завершіть або скасуйте це у Files і спробуйте ще раз.",
+                        "Завершіть або скасуйте це у Провіднику new_win і спробуйте ще раз.",
                     ),
                     _ => self.tr(
                         "Try again when it is done, or cancel it in Files.",
-                        "Спробуйте ще раз, коли завершиться, або скасуйте це у Files.",
+                        "Спробуйте ще раз, коли завершиться, або скасуйте це у Провіднику new_win.",
                     ),
                 };
                 let share = told.share / 100;
                 (
-                    format!("Files {state}: {task}{to}{more}, {share}%."),
+                    format!(
+                        "{} {state}: {task}{to}{more}, {share}%.",
+                        name(&Surface::Files)
+                    ),
                     advice,
                 )
             }

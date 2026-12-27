@@ -417,6 +417,12 @@ pub(crate) fn brand(
     let block = |x, y, width, height, radius, color| cell(dc, (x, y, width, height), radius, color);
     let unit = |n: i32| (n * size + 12) / 24;
     let icon_color = |code| if theme.contrast { ink } else { rgb(code) };
+    // What is cut out of the icon shows the ground, also a selected one.
+    let ground = |code| match theme.contrast {
+        true if ink == theme.selected_text => theme.selected,
+        true => theme.bg,
+        _ => rgb(code),
+    };
     let whole = RECT {
         left: x,
         top: y,
@@ -435,11 +441,7 @@ pub(crate) fn brand(
                 unit(13),
                 unit(5),
                 unit(2),
-                if theme.contrast {
-                    theme.bg
-                } else {
-                    rgb(0xfff8d6)
-                },
+                ground(0xfff8d6),
             );
             block(
                 x,
@@ -455,11 +457,7 @@ pub(crate) fn brand(
                 unit(6),
                 unit(1),
                 0,
-                if theme.contrast {
-                    theme.bg
-                } else {
-                    rgb(0xbc741a)
-                },
+                ground(0xbc741a),
             );
         }
         Mark::Manager => {
@@ -471,11 +469,7 @@ pub(crate) fn brand(
                     unit(2),
                     unit(len),
                     unit(1),
-                    if theme.contrast {
-                        theme.bg
-                    } else {
-                        rgb(0xf8f6ff)
-                    },
+                    ground(0xf8f6ff),
                 );
             }
         }

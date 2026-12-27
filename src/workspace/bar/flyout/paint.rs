@@ -204,7 +204,7 @@ fn desktop(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
             right: r.right,
             bottom: r.top + p(148),
         };
-        close(dc, place, over, t, dpi);
+        close(dc, place, over, t.muted, t, dpi);
         // A short name stays where it is, a long one makes room.
         let width = crate::ink::measure(font, &node.label).map_or(0, |(w, _)| w);
         if width > r.right - r.left - p(56) {
@@ -214,16 +214,18 @@ fn desktop(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
     label(dc, name, &node.label, font, ink, DT_CENTER);
 }
 
-/// The cross on a card, and whether the pointer is on it.
-fn close(dc: HDC, place: RECT, over: bool, t: &Theme, dpi: u32) {
+/// The cross on a card, whether the pointer is on it, and its colour if not.
+fn close(dc: HDC, place: RECT, over: bool, quiet: COLORREF, t: &Theme, dpi: u32) {
     let p = |n| pixels(n, dpi);
     let ink = match (over, t.contrast) {
         (true, true) => t.selected_text,
         (true, _) => t.text,
-        _ => t.muted,
+        _ => quiet,
     };
     if over && t.contrast {
         block(dc, place, p(8), t.selected);
+        // The card itself may have the same colour.
+        crate::ink::ring(dc, place, p(8), p(1), ink);
     } else if over {
         block(dc, place, p(8), rgba(0xffffff1f));
     }
@@ -510,7 +512,8 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                     right: r.right - p(6),
                     bottom: r.top + p(28),
                 };
-                close(dc, place, cross, t, dpi);
+                let quiet = if chosen { ink } else { t.muted };
+                close(dc, place, cross, quiet, t, dpi);
             } else {
                 let faint = if t.contrast { ink } else { t.faint };
                 label(dc, head, &node.value, t.small, faint, DT_RIGHT);
