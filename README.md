@@ -77,7 +77,7 @@ The taskbar took over four more things from Windows: the list of what you copied
 </picture>
 </p>
 
-<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.2.0</b></a></p>
+<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.2.1</b></a></p>
 
 ## Start
 
@@ -301,7 +301,7 @@ To check a download, compare its SHA-256 with the one in the [release](https://g
 Get-FileHash .\new_win-setup-x64.exe
 ```
 
-**To update**, open the newest installer, your settings stay. From 2.2.0 on there is also *Check for updates* in the settings of Task Manager.
+**To update**, open the newest installer, your settings stay. From 2.2.1 on there is also *Check for updates* in the settings of Task Manager.
 
 **To go back**, right-click the bar, open *Taskbar settings* and choose the last row, *Switch back to the Windows taskbar*. new_win asks once more, then the Windows taskbar returns. To remove everything, use *Installed apps* in Windows settings.
 
@@ -317,7 +317,7 @@ Get-FileHash .\new_win-setup-x64.exe
 - *Show in folder* of some programs still opens Explorer.
 - HEIC, AVIF and JPEG XL pictures are listed without a preview. So is an SVG drawing with text, masks, patterns or filters in it: no picture is better than a wrong one.
 - A real phone, OneDrive folders and display scales between 125 and 175 % have not been tested by hand.
-- Some things that are new in 2.2.0 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
+- Some things that are new in 2.2.1 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
 - The interface has two languages: English, which it starts with, and Ukrainian. The gear in Start changes it later.
 
 Found something else? [Tell me about it](https://github.com/ynujeqax/new_win/issues/new). If new_win is useful to you, a star helps others find it.

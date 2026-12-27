@@ -2,17 +2,17 @@
 
 # What is new
 
-## 2.2.0
+## 2.2.1
 
-Everything is compared with 2.1.0. The installer updates an installed new_win and keeps your settings. Several of these ideas come from [smooth](https://github.com/fursonek/smooth), a taskbar for Windows. The code is written anew.
+Everything is compared with 2.1.0, there was no release 2.2.0. The installer updates an installed new_win and keeps your settings. Several of these ideas come from [smooth](https://github.com/fursonek/smooth), a taskbar for Windows. The code is written anew.
 
 ### New on the taskbar
 
 | New | How to use it |
 |---|---|
-| **The list of what was copied:** texts, links, colours, files and pictures, with a search. <kbd>Enter</kbd> pastes into the window you came from, a pin keeps an entry | <kbd>Win</kbd> <kbd>V</kbd> |
+| **The list of what was copied:** texts, links, colours, files and pictures, with a search. A click pastes into the window you came from, so does <kbd>Enter</kbd> after a search or the arrows. A pin keeps an entry | <kbd>Win</kbd> <kbd>V</kbd> |
 | **Large live pictures of all windows.** Type a part of a title, press a digit or close a window with <kbd>Delete</kbd> | <kbd>Alt</kbd> <kbd>Tab</kbd> |
-| **A new screenshot waits above the taskbar** for a moment. Open it, save it, delete it or drag it into a chat | <kbd>Print Screen</kbd> or <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>S</kbd>, then choose a part of the screen |
+| **A new screenshot waits above the taskbar** for a moment, also when the taskbar hides itself. Open it, save it, delete it or drag it into a chat | <kbd>Print Screen</kbd> or <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>S</kbd>, then choose a part of the screen |
 | **The volume in the style of new_win** instead of the sign of Windows | The volume keys, or the wheel over the speaker |
 | **Pause, previous and next** above the button of a player | Point at the button |
 | **Signs for a microphone or a camera in use,** with the name of the program | Point at the sign |
@@ -48,6 +48,7 @@ The first three have a switch in *Taskbar settings*. When the taskbar of new_win
 | What lights up under the mouse | Touched the chosen value beside it, or was much wider than the button | Keeps its distance everywhere and is as wide as the button |
 | Settings of Start, *Preview* | The buttons at the bottom jumped by a few pixels | They stay where they are |
 | Notice after deleting in Files, with *Undo* | A large bright card in the middle of the list | A small reddish one in the lower right corner. Renaming and labels have the same with a colour of their own |
+| Details of a file or a folder in Files | Opened with a few lines, then jumped to all of them | All lines have their place at once. A bar stands in for a value that is still being read |
 | Preview of a window above the taskbar | A thick frame in the accent color under the mouse | A thin grey line, the accent color is for the keyboard |
 | Calendar | In a month of six weeks the days were lower, and the ring of the chosen day went over its highlight | The days have the same places in every month |
 | An update by the installer | Gave up when another copy of the program ran on a hidden desktop of Windows, and left the taskbar closed | Such a copy is in nobody's way. If the installer has to give up, it names what is not finished and the taskbar returns |
