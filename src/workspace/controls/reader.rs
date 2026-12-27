@@ -752,10 +752,7 @@ unsafe extern "system" fn reader_proc(
             _ => {}
         }
         let result = DefSubclassProc(hwnd, msg, w, l);
-        if matches!(
-            msg,
-            WM_SETFOCUS | WM_KEYDOWN | WM_LBUTTONDOWN | WM_PAINT | WM_SIZE
-        ) {
+        if msg < WM_USER && msg != WM_MOUSEMOVE {
             keys::hide_caret(hwnd);
         }
         // Drawing makes the field count its lines, and a timer of its own counts
