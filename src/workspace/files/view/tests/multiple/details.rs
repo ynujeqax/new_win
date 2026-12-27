@@ -457,7 +457,7 @@ fn a_folder_that_is_chosen_after_a_way_back_is_read_and_measured() -> Result<()>
         std::thread::yield_now();
     }
     assert_eq!(names(&win, &f), ["folder"]);
-    assert_eq!(win.value(INFO + 2), "3 bytes");
+    assert_eq!(win.value(INFO + 2), "3 B");
     assert_eq!(win.value(DETAIL_COUNTS), "1 file");
     Ok(())
 }
