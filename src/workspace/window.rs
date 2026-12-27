@@ -3590,6 +3590,40 @@ mod lifetime_tests {
     }
 
     #[test]
+    fn a_window_that_comes_back_is_below_its_page_until_it_has_painted() -> Result<()> {
+        struct Page;
+        impl Screen for Page {
+            fn event(&mut self, win: &Window, _: Event) -> Result<()> {
+                win.turn_page();
+                Ok(())
+            }
+        }
+        if grows() {
+            eprintln!("not checked: Windows lets windows grow out of the taskbar");
+            return Ok(());
+        }
+        crate::message::tests::unseen(|| {
+            let win = Window::isolated(Surface::Files)?;
+            win.resize_hidden(900, 600)?;
+            win.first_layout(&mut Page)?;
+            win.finish_page();
+            win.unhide();
+            let show = |how| {
+                win.alongside(&mut Page, || {
+                    let _ = unsafe { ShowWindow(win.handle, how) };
+                })
+            };
+            show(SW_SHOWMINNOACTIVE)?;
+            assert!(win.minimized() && LID.with_borrow(Option::is_none));
+            show(SW_SHOWNOACTIVATE)?;
+            assert!(!win.minimized() && LID.with_borrow(Option::is_some));
+            send(win.handle, WM_TIMER, BACK_TIMER, 0);
+            assert!(LID.with_borrow(Option::is_none) && !BACK.get());
+            Ok(())
+        })
+    }
+
+    #[test]
     fn only_a_new_size_or_state_asks_for_another_layout() -> Result<()> {
         struct Page(Cell<usize>);
         impl Screen for Page {

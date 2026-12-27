@@ -14,7 +14,7 @@ pub(super) const FIRST: Duration = Duration::from_millis(600);
 /// The same for another page. The last one stays on the display meanwhile.
 const NEXT: Duration = Duration::from_millis(150);
 /// The same for a page that names who signed its files.
-const SIGNED: Duration = Duration::from_millis(300);
+const SIGNED: Duration = Duration::from_millis(400);
 /// How long a page keeps the numbers that it came with, at least.
 const CALM: Duration = Duration::from_millis(400);
 

@@ -26,7 +26,8 @@ Everything is compared with 2.4.0. This version adds nothing new: it makes what 
 | Details in Files | After you closed a preview or cleared a search, the values and the picture of a video came later | They are there in the first picture |
 | Folders under a drive in the sidebar | First came a line *Reading…*, then the folders, and everything below moved twice | The folders come at once |
 | Gallery after **+** and **−** | New tiles came with an icon first, then with the picture | They come with the picture |
-| A window that comes back after it was minimized | Files showed the old list for a moment, and Task Manager old numbers | Both show what is true now |
+| A window of Files or Task Manager that comes back after it was minimized | For a moment it had holes where its buttons and its list belong, then came the old list or old numbers, and thumbnails faded in again | It is there at once and complete, with what is true now |
+| The wave of a song in quick look | Took the place of the line with a jump | Grows out of the line |
 | *Startup* in Task Manager | Services came one after another and moved the list | They come all together |
 | *Back* from the page of a process | The number of the process and old values stayed above the list for a moment | The list is current at once |
 | Dialogs, for example *Create archive* | The main button was dim at first, and a dialog that opened further jumped up | The button is ready at once, and the upper edge stays where it is |
