@@ -154,7 +154,7 @@ mod tests {
     fn the_least_place_has_room_for_the_longest_value() {
         let theme = Theme::new(96);
         let wide = |font, text| ink::measure(font, text).unwrap().0;
-        for text in ["100.0%", "≥\u{a0}123.4 GB", "≥\u{a0}123,4 ГБ"] {
+        for text in ["100,0\u{a0}%", "≥\u{a0}123.4 GB", "≥\u{a0}123,4 ГБ"] {
             assert!(wide(theme.bold, text) + 22 <= least(3), "{text}");
         }
         for text in ["≥\u{a0}999.9 MB/s", "≥\u{a0}999,9 МБ/с"] {

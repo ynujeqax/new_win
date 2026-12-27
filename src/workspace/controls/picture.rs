@@ -318,13 +318,10 @@ impl Canvas {
         }
     }
 
-    pub fn percent(&self) -> String {
+    pub fn percent(&self, uk: bool) -> String {
         let percent = self.view().scale(self.zoom.get()) * 100.;
-        if percent < 10. {
-            format!("{percent:.1}%")
-        } else {
-            format!("{percent:.0}%")
-        }
+        let digits = usize::from(percent < 10.);
+        crate::workspace::amount(uk, format!("{percent:.digits$}%"))
     }
 }
 

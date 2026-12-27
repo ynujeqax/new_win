@@ -683,7 +683,7 @@ impl State {
             parts.push(
                 win.tr(
                     "Fit to window Ctrl+0, 100% Ctrl+1, zoom + or −, close Esc",
-                    "Вписати Ctrl+0, 100% Ctrl+1, масштаб + або −, закрити Esc",
+                    "Вписати Ctrl+0, 100\u{a0}% Ctrl+1, масштаб + або −, закрити Esc",
                 )
                 .into(),
             );
@@ -706,13 +706,17 @@ impl State {
     /// the whole picture and its real size.
     fn zoom_buttons(&self, win: &Window) {
         let fit = win.tr("Fit to window", "За розміром вікна");
-        let percent = self.canvas.percent();
+        let percent = self.canvas.percent(win.uk());
         let (label, name) = if self.canvas.text() {
-            let percent = format!("{}%", self.letters);
+            let percent = win.percent(self.letters);
             let name = win.tr("Size of the letters", "Розмір літер");
-            (percent.clone(), format!("{name} {percent}\n100%    Ctrl+0"))
+            let whole = win.percent(100);
+            (
+                percent.clone(),
+                format!("{name} {percent}\n{whole}    Ctrl+0"),
+            )
         } else if self.canvas.zoom.get() == Zoom::Fit {
-            let name = win.tr("Show at 100%    Ctrl+1", "Показати 100%    Ctrl+1");
+            let name = win.tr("Show at 100%    Ctrl+1", "Показати 100\u{a0}%    Ctrl+1");
             (fit.into(), format!("{fit}, {percent}\n{name}"))
         } else {
             (percent.clone(), format!("{percent}\n{fit}    Ctrl+0"))

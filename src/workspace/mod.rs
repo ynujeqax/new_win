@@ -34,13 +34,16 @@ use windows::{
     core::{Error, Result},
 };
 
-/// Ukrainian writes a decimal comma and keeps the unit on the line of its
-/// number. Give only the measured value, never a name or a version.
+/// Ukrainian writes a decimal comma, a space before the percent and keeps the
+/// unit on the line of its number. Give only the measured value, never a name
+/// or a version.
 fn amount(uk: bool, text: String) -> String {
     if !uk {
         return text;
     }
-    text.replace('.', ",").replace(' ', "\u{a0}")
+    text.replace('.', ",")
+        .replace('%', "\u{a0}%")
+        .replace(' ', "\u{a0}")
 }
 
 #[derive(Debug, PartialEq)]

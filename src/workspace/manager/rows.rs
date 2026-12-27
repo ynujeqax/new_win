@@ -588,7 +588,11 @@ impl Manager {
         if self.scoped() {
             return controls::no_totals(list, TABLE);
         }
-        let whole = |v: Option<f32>| v.map_or("—".into(), |v| format!("{:.0}%", v * 100.0));
+        let whole = |v: Option<f32>| {
+            v.map_or("—".into(), |v| {
+                win.percent(format_args!("{:.0}", v * 100.0))
+            })
+        };
         let overall = self.model.overall.map(|v| v as f32 / 10000.0);
         let share = |values: &VecDeque<f32>| values.iter().copied().collect();
         // A speed has no full value, the highest one takes its place.

@@ -642,13 +642,16 @@ impl State {
         win.tool(PIC_AHEAD, small, "\u{e893}", ahead, false);
         let silent = player.media.muted() || player.media.volume() == 0.;
         let volume = format!(
-            "{} {:.0}%    M",
+            "{} {}    M",
             win.tr("Volume", "Гучність"),
-            if silent {
-                0.
-            } else {
-                player.media.volume() * 100.
-            }
+            win.percent(format_args!(
+                "{:.0}",
+                if silent {
+                    0.
+                } else {
+                    player.media.volume() * 100.
+                }
+            ))
         );
         let mark = if silent { "\u{e74f}" } else { "\u{e767}" };
         win.tool(PIC_SOUND, small, mark, &volume, false);

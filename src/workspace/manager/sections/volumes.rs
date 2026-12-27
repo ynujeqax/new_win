@@ -584,7 +584,7 @@ fn health_words(win: &Window, health: &Health) -> (String, u32) {
     } else {
         (win.tr("Good", "Добрий"), sign::GOOD)
     };
-    (format!("{word}, {}%", health.left), color)
+    (format!("{word}, {}", win.percent(health.left)), color)
 }
 
 #[cfg(test)]
