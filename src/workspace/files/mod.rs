@@ -732,6 +732,8 @@ impl Files {
             self.answered(win, reply);
         }
         if turned {
+            self.measure_restored(win);
+            self.read_restored(win);
             self.settle(win, TURNING, Self::draws);
         }
     }

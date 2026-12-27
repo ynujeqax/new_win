@@ -191,6 +191,18 @@ impl Files {
         }
     }
 
+    /// A folder that is chosen again after a way back has no size yet.
+    pub(super) fn measure_restored(&mut self, win: &Window) {
+        if self.pane().measurement().is_none()
+            && !self.size_requested()
+            && !self.sizes.later
+            && self.sizes.halted.is_none()
+        {
+            self.schedule_size(win);
+            self.hurry_size(win);
+        }
+    }
+
     pub(super) fn size_later(&self) -> bool {
         self.sizes.later
     }

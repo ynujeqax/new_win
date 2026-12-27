@@ -100,6 +100,7 @@ impl Files {
                 win.reveal_row(id, row);
             }
         }
+        self.read_restored(win);
     }
 
     pub(super) fn toggle_navigation(&mut self, win: &Window) -> Result<()> {
