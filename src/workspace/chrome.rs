@@ -105,7 +105,8 @@ pub enum Face {
     Slider,
     /// The quiet mark at one end of it.
     Step,
-    FolderCard,
+    /// With the mark of a known folder on it.
+    FolderCard(&'static str),
     /// A folder of a phone with the number of its items.
     StoreCard,
     FileCard,

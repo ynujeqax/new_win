@@ -1627,6 +1627,24 @@ pub fn folder(dc: HDC, r: RECT, active: bool) {
     );
 }
 
+/// The same with a sign on its front, as the folder for music has one. A usual
+/// folder is told by its own mark or by none.
+pub fn signed_folder(dc: HDC, r: RECT, active: bool, glyph: &str, font: HFONT) {
+    folder(dc, r, active);
+    if matches!(glyph, "" | "\u{e8b7}") {
+        return;
+    }
+    let side = r.right - r.left;
+    // The front goes from 8.4 to 20.6 on the grid of 24.
+    let front = RECT {
+        top: r.top + side * 84 / 240,
+        bottom: r.top + side * 206 / 240,
+        ..r
+    };
+    let ink = crate::theme::rgb(if active { 0x9a5300 } else { 0x4c4c4c });
+    mark(dc, front, glyph, (font, side * 10 / 24), ink, DT_CENTER);
+}
+
 /// The circle behind the first letter of a user, in the accent.
 pub fn portrait(dc: HDC, r: RECT) {
     const CIRCLE: &str = "M12 0a12 12 0 0 1 0 24a12 12 0 0 1 0-24z";

@@ -3240,7 +3240,7 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
                         crate::ink::picture(dc, icon(side), px(8), &image, true)
                     });
                     if rows.is_folder(row) {
-                        crate::ink::folder(dc, icon(22), !rows.cut(row));
+                        crate::ink::signed_folder(dc, icon(22), !rows.cut(row), glyph, t.symbol);
                     } else if picture {
                     } else if let Some(sign) = rows.sign(row, false) {
                         sign.centred(dc, icon(side));

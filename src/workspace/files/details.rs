@@ -704,7 +704,8 @@ impl Files {
             || self.panel.kept.get() && self.panel.pictured.get();
         self.panel.pictured.set(pictured);
         let (shown, thumbnail) = self.sign(cover, folder || !chosen);
-        let (glyph, tint) = p.entry().map_or(("\u{f413}", 0xdfdfdf), model::entry_icon);
+        let mark = p.entry().and_then(|_| p.view.icon(p.selected()?));
+        let (glyph, tint) = mark.unwrap_or(("\u{f413}", 0xdfdfdf));
         let preview = self.can_preview_selection();
         let map = self.maps_selection();
         let name = if preview {

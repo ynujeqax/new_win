@@ -364,7 +364,7 @@ impl Files {
                     }
                     (None, _) => path.parent().unwrap_or(path).to_string_lossy().into_owned(),
                 };
-                (row.name.clone(), caption, Face::FolderCard)
+                (row.name.clone(), caption, Face::FolderCard(row.glyph()))
             }
         };
         win.draw_button(

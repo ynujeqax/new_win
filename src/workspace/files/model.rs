@@ -16,7 +16,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -98,6 +98,30 @@ pub(super) struct GroupSummary {
     pub mixed: bool,
 }
 
+thread_local! {
+    /// The folders that Windows keeps for this user, with their marks.
+    static KNOWN: RefCell<Vec<(PathBuf, &'static str)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn know(places: &[super::Place]) {
+    let known = places.iter().filter_map(|(name, .., path)| {
+        let folder = new_win::files::bookmarks::Standard::named(name)?;
+        Some((path.clone(), folder.glyph()))
+    });
+    KNOWN.set(known.collect());
+}
+
+/// The names of those that lie in this folder.
+fn known_in(folder: &Path) -> Vec<(OsString, &'static str)> {
+    KNOWN.with_borrow(|known| {
+        let here = known
+            .iter()
+            .filter(|(path, _)| path.parent() == Some(folder));
+        here.filter_map(|(path, glyph)| Some((path.file_name()?.to_owned(), *glyph)))
+            .collect()
+    })
+}
+
 // The original listing is immutable. Each pane has its own measurements
 // keyed by source index, independent of sorting, filtering and display names.
 #[derive(Clone, Default)]
@@ -114,6 +138,7 @@ pub struct Directory {
     pub(super) labelled: Cell<bool>,
     /// The folder that was read, also for results from its subfolders.
     origin: FolderOrigin,
+    known: Vec<(OsString, &'static str)>,
 }
 
 impl Directory {
@@ -264,7 +289,12 @@ impl Rows for Directory {
         if let Some(link) = self.links.get(row) {
             return Some((link.glyph(), 0xdfdfdf));
         }
-        Some(entry_icon(self.entry(row)?))
+        let entry = self.entry(row)?;
+        let (glyph, tint) = entry_icon(entry);
+        let same =
+            |known: &&(OsString, _)| entry.folder && known.0.eq_ignore_ascii_case(&entry.name);
+        let known = self.known.iter().find(same);
+        Some((known.map_or(glyph, |known| known.1), tint))
     }
 
     fn multiple(&self) -> bool {
@@ -970,6 +1000,11 @@ impl Pane {
             folder: self.view.folder.clone(),
             labelled: Cell::default(),
             origin,
+            known: if self.depth.active() {
+                Vec::new()
+            } else {
+                known_in(&self.location.path)
+            },
         });
         self.find_labels();
     }

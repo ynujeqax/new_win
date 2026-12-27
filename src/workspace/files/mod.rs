@@ -430,6 +430,7 @@ impl Files {
 
     fn with_tab(win: &mut Window, tab: Tab, places: Vec<Place>) -> Result<Self> {
         view::create(win)?;
+        model::know(&places);
         win.timer(WATCH_TIMER, watch::PERIOD.as_millis() as u32);
         let mut state = Self {
             places,

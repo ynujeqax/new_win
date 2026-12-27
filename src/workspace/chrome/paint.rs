@@ -1938,28 +1938,28 @@ impl Key<'_> {
         sign(self.dc, area, glyph, self.p(side), self.t, color);
     }
 
-    fn folder_sign(&self, x: i32, y: i32, side: i32) {
+    fn folder_sign(&self, x: i32, y: i32, side: i32, glyph: &str) {
         let picture = RECT {
             right: self.p(x + side),
             ..self.row([x, y, 0, side])
         };
         if self.t.contrast {
-            sign(self.dc, picture, "\u{e8b7}", self.p(30), self.t, self.ink);
+            sign(self.dc, picture, glyph, self.p(30), self.t, self.ink);
         } else {
-            crate::ink::folder(self.dc, picture, true);
+            crate::ink::signed_folder(self.dc, picture, true, glyph, self.t.symbol);
         }
     }
 
     fn store(&self) {
         let (dc, t, b) = (self.dc, self.t, self.b);
-        self.folder_sign(21, 22, 36);
+        self.folder_sign(21, 22, 36, "\u{e8b7}");
         let name = self.row([74, 20, 16, 22]);
         label(dc, name, &b.label, t.medium, self.ink, DT_LEFT);
         let (count, faint) = (self.row([74, 44, 16, 18]), self.quiet(t.muted));
         label(dc, count, &b.glyph, t.note, faint, DT_LEFT);
     }
 
-    fn folder(&self) {
+    fn folder(&self, glyph: &str) {
         let (dc, t, b) = (self.dc, self.t, self.b);
         // In a low window the words stand beside the sign.
         let low = self.rc.bottom <= self.p(70);
@@ -1970,7 +1970,7 @@ impl Key<'_> {
         } else {
             ((17, 14), [20, 61, 16, 22], [20, 86, 16, 18])
         };
-        self.folder_sign(sign.0, sign.1, 34);
+        self.folder_sign(sign.0, sign.1, 34, glyph);
         if let Some(tint) = b.dot {
             let area = self.row([17, if low { 11 } else { 14 }, 0, 22]);
             let x = self.rc.right - self.p(30);
@@ -2107,7 +2107,7 @@ pub(in crate::workspace) fn emblem(
             right: x + half,
             bottom: y + half,
         };
-        crate::ink::folder(dc, r, true);
+        crate::ink::signed_folder(dc, r, true, glyph, t.symbol);
     } else {
         kind_tile(dc, rc, d, Emblem::Glyph(glyph, tint), kind, t, dpi);
     }
@@ -2346,7 +2346,9 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
         Face::Part(_) if b.active => (accented_part(shade::PLACE), CLEAR, corner::BUTTON),
         Face::Icon if b.active => (0xffffff18, 0xffffff17, corner::ROW),
         Face::RecentRow => (CLEAR, CLEAR, corner::ROW),
-        Face::FolderCard | Face::DriveCard { .. } => (shade::CARD, shade::CARD_EDGE, corner::CARD),
+        Face::FolderCard(_) | Face::DriveCard { .. } => {
+            (shade::CARD, shade::CARD_EDGE, corner::CARD)
+        }
         Face::StoreCard => (shade::CARD, shade::CARD_EDGE, corner::PANE),
         _ if sign_only || node => (CLEAR, CLEAR, corner::ROW),
         _ => (CLEAR, CLEAR, corner::BUTTON),
@@ -2515,7 +2517,7 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
             crate::ink::mark(dc, area, &b.glyph, (t.small_symbol, p(14)), ink, DT_LEFT);
         }
         Face::StoreCard => key.store(),
-        Face::FolderCard => key.folder(),
+        Face::FolderCard(glyph) => key.folder(glyph),
         Face::DriveCard { used, waits } => key.drive(used, waits),
         Face::RecentRow => key.recent(),
         Face::Path => {
