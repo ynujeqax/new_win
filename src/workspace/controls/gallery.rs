@@ -11,8 +11,15 @@ pub(in crate::workspace) struct Grid {
     dx: i32,
     dy: i32,
     side: i32,
+    above: i32,
     dpi: u32,
 }
+
+/// The free room on both sides. It also has the place of the scroll bar.
+pub(in crate::workspace) const BESIDE: i32 = 21;
+/// From the top of the list to the first tiles. The list begins right at the
+/// line above it, so the tiles go under that line when they are scrolled.
+pub(in crate::workspace) const ABOVE: i32 = 16;
 
 /// The usual size of the tiles, in thousandths of the slider.
 pub(in crate::workspace) const USUAL: i32 = 670;
@@ -24,25 +31,20 @@ fn widest(size: i32) -> i32 {
 }
 
 impl Grid {
-    // The outer margin also reserves room for a vertical scroll bar.
-    pub(in crate::workspace) fn insets(height: i32) -> (i32, i32) {
-        (21, ((height - 200) / 4).clamp(0, 16))
-    }
-
     // Dimensions passed by Files are logical. The list and its scroll origin
     // use physical pixels, including at fractional DPI.
     pub(in crate::workspace) fn fit(width: i32, height: i32, size: i32, dpi: u32) -> Self {
-        let (left, top) = Self::insets(height);
-        let room = (width - 2 * left + 2).max(80);
+        let room = (width - 2 * BESIDE + 2).max(80);
         let widest = widest(size);
-        let target = (height - top - 34).clamp(96, widest);
+        let target = (height - 38).clamp(96, widest);
         let columns = (room + target - 1) / target;
         let pitch = (room / columns).min(widest * 333 / 350);
         let side = pitch - 19;
         Self {
             dx: pixels(pitch, dpi),
-            dy: pixels(side + 53, dpi),
+            dy: pixels(side + 57, dpi),
             side: pixels(side, dpi),
+            above: pixels(ABOVE, dpi),
             dpi,
         }
     }
@@ -94,7 +96,7 @@ impl Grid {
 
     pub(super) fn image(self, r: RECT) -> RECT {
         let left = r.left + (r.right - r.left - self.side) / 2;
-        let top = r.top + pixels(8, self.dpi);
+        let top = r.top + self.above;
         RECT {
             left,
             top,
@@ -111,7 +113,7 @@ impl Grid {
         }
     }
 
-    fn target(self, r: RECT) -> RECT {
+    pub(in crate::workspace) fn target(self, r: RECT) -> RECT {
         let image = self.image(r);
         let border = pixels(5, self.dpi);
         RECT {
@@ -125,10 +127,7 @@ impl Grid {
     pub(super) fn anchor(self, r: RECT) -> (i32, i32) {
         // The native text hit zone is centered and can be much narrower
         // than the painted caption. The icon area spans the whole tile.
-        (
-            r.left + (r.right - r.left) / 2,
-            r.top + self.side + pixels(8, self.dpi),
-        )
+        (r.left + (r.right - r.left) / 2, self.image(r).bottom)
     }
 }
 
@@ -151,19 +150,21 @@ pub(in crate::workspace) fn configure(
     hwnd: HWND,
     id: u16,
     size: Option<i32>,
-    width: i32,
-    height: i32,
+    [width, height, above]: [i32; 3],
     dpi: u32,
 ) -> bool {
     let enabled = size.is_some();
-    let new = size.map(|size| Grid::fit(width, height, size, dpi));
+    let new = size.map(|size| Grid {
+        above: pixels(above, dpi),
+        ..Grid::fit(width, height, size, dpi)
+    });
     let prior = grid(hwnd);
     if new == prior {
         return false;
     }
     let images = if let Some(g) = new {
         // Only the height is needed. There is no per-file image list.
-        let images = unsafe { ImageList_Create(1, g.side + pixels(24, dpi), ILC_COLOR32, 0, 1) };
+        let images = unsafe { ImageList_Create(1, g.side + pixels(28, dpi), ILC_COLOR32, 0, 1) };
         if images.is_invalid() {
             return false;
         }
@@ -468,15 +469,13 @@ mod tests {
                 let saved = unsafe { SaveDC(dc) };
                 assert_ne!(saved, 0);
                 card.draw(r, &rows, 0, true, false);
-                assert_eq!(dest.sample(center, 5 + pixels(4, dpi)) & 0xffffff, 0x77adfa);
+                let line = 5 + grid.above - pixels(4, dpi);
+                assert_eq!(dest.sample(center, line) & 0xffffff, 0x77adfa);
                 assert_eq!(dest.sample(center, 5 + grid.side / 2) & 0xffffff, 0xbd7235);
                 assert_eq!(dest.sample(4, 5 + grid.side / 2), 0);
                 assert_eq!(dest.sample(r.right, 5 + grid.side / 2), 0);
                 card.draw(r, &rows, 0, false, false);
-                assert_eq!(
-                    dest.sample(center, 5 + pixels(4, dpi)) & 0xffffff,
-                    rgb(panel(&t).0).0
-                );
+                assert_eq!(dest.sample(center, line) & 0xffffff, rgb(panel(&t).0).0);
                 unsafe {
                     assert!(RestoreDC(dc, saved).as_bool());
                 }
@@ -535,13 +534,12 @@ mod tests {
     #[test]
     fn cards_scale_with_the_available_area_and_keep_a_gap() {
         let g = Grid::fit(1040, 757, USUAL, 96);
-        assert_eq!((g.side, g.dx, g.dy), (314, 333, 367));
+        assert_eq!((g.side, g.dx, g.dy), (314, 333, 371));
         for dpi in [96, 120, 144, 168, 192] {
             for height in [148, 200, 448, 757] {
                 for (width, size) in (280..=2700).flat_map(|w| [0, USUAL, 1000].map(|s| (w, s))) {
                     let g = Grid::fit(width, height, size, dpi);
-                    let (_, top) = Grid::insets(height);
-                    assert!(g.dy <= pixels(height - top, dpi));
+                    assert!(g.dy <= pixels(height, dpi));
                     assert!(g.dx - g.side >= pixels(17, dpi));
                     assert!(g.dy - g.side >= pixels(51, dpi));
                     assert!(g.dx < pixels(width, dpi));

@@ -1440,7 +1440,7 @@ impl Screen for Files {
             Event::Button(PATH_MENU) => self.path_menu(win, None)?,
             Event::Beside(None, at) => self.path_menu(win, Some(at))?,
             Event::Beside(Some(folder), at) => self.ask_beside(win, folder, at),
-            Event::Button(VIEW_LIST) => self.switch_view(win, false),
+            Event::Button(id @ (VIEW_LIST | GALLERY)) => self.switch_view(win, id == GALLERY),
             Event::Crumb(path) if self.archive_shown() => self.browse_address(win, path),
             Event::Crumb(path) if self.phone_shown() => self.phone_crumb(win, path),
             Event::Crumb(path) => {

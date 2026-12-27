@@ -229,6 +229,9 @@ fn gallery_is_a_presentation_only_and_preserves_native_group_and_anchors() -> Re
     f.event(&win, Event::Button(GALLERY))?;
     assert!(f.pane().gallery);
     assert!(!f.tab().unchanged(&saved));
+    // Another press on the chosen view changes nothing.
+    f.event(&win, Event::Button(GALLERY))?;
+    assert!(f.pane().gallery);
     assert!(std::rc::Rc::ptr_eq(&source, &f.pane().view));
     assert!(grid(list).is_some());
     assert_eq!(view(&win, LIST), LV_VIEW_ICON);
@@ -237,6 +240,12 @@ fn gallery_is_a_presentation_only_and_preserves_native_group_and_anchors() -> Re
     assert_eq!(names(&win, &f), ["folder", "b.pdf"]);
     assert_eq!(Selection::read(list), selection);
     let first = row_bounds(list, 0).unwrap();
+    // Windows paints a changed item inside these bounds only.
+    let card = grid(list).unwrap().target(first);
+    assert!(
+        card.top >= first.top && card.bottom <= first.bottom,
+        "{card:?} {first:?}"
+    );
     let second = row_bounds(list, 1).unwrap();
     assert!(first.right <= second.left && first.top == second.top);
     assert!(row_bounds(list, 3).unwrap().top >= first.bottom);
@@ -370,7 +379,8 @@ fn marquee_geometry_matches_native_slots_at_the_end_of_a_hundred_thousand_items(
     controls::table(list, LIST, rows, &Selection::default(), false);
     let usual = Some(controls::gallery::USUAL);
     for (w, h) in [(620, 217), (1040, 757), (1842, 1016), (430, 320)] {
-        controls::gallery::configure(list, LIST, usual, w, h, win.dpi());
+        let shape = [w, h, controls::gallery::ABOVE];
+        controls::gallery::configure(list, LIST, usual, shape, win.dpi());
         win.place(LIST, 0, 0, w - 20, h - 8);
         let g = grid(list).unwrap();
         for n in [0, 53, 89_800, 99_999, 22_120, 8] {

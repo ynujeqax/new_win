@@ -689,6 +689,10 @@ impl Files {
         self.cancel_handoff(win);
         self.hint.dismiss(win);
         let id = self.list();
+        if self.pane().gallery == gallery {
+            win.focus(id);
+            return;
+        }
         let pane = self.pane_mut();
         pane.top = win.first_row(id);
         let visible_focus = pane.selection.focus.filter(|&n| win.row_visible(id, n));

@@ -1371,20 +1371,11 @@ impl Files {
                 tiles = (width, rows_height);
             }
             let size = grid.then_some(self.tiles.value);
-            let changed = gallery::configure(handle, id, size, width, rows_height, win.dpi());
+            let shape = [width, rows_height, gallery::ABOVE];
+            let changed = gallery::configure(handle, id, size, shape, win.dpi());
             let active_grid = gallery::grid(handle);
-            let (left, top) = if active_grid.is_some() {
-                gallery::Grid::insets(rows_height)
-            } else {
-                (0, 0)
-            };
-            win.place(
-                id,
-                x + left,
-                y + head + top,
-                width - left,
-                rows_height - top,
-            );
+            let left = active_grid.map_or(0, |_| gallery::BESIDE);
+            win.place(id, x + left, y + head, width - left, rows_height);
             let reflow = before != active_grid.map(|g| g.columns(handle));
             if (changed || reflow) && p.view.len() > 0 {
                 win.restore_first_row(id, prior.min(p.view.len() - 1));
