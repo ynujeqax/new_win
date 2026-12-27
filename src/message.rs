@@ -1250,6 +1250,22 @@ pub(crate) mod tests {
         panic!("Windows brings no window to the front now");
     }
 
+    /// At times Windows lets no program bring a window to the front, also on
+    /// this desktop. What needs that cannot be checked then.
+    pub(crate) fn may_come_forward(window: HWND) -> bool {
+        let allowed = (0..30).any(|_| {
+            let front = unsafe { SetForegroundWindow(window) }.as_bool();
+            if !front {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            front
+        });
+        if !allowed {
+            eprintln!("not checked: Windows brings no window to the front now");
+        }
+        allowed
+    }
+
     thread_local! {
         static ASKED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
     }

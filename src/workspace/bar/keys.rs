@@ -244,17 +244,7 @@ mod tests {
                 let other =
                     CreateWindowExW(ex, class, None, style, 0, 0, 9, 9, None, None, None, None)?;
                 crate::message::tests::activate(other);
-                // At times Windows lets no program bring a window to the front,
-                // also on this desktop. The bar could not do it either.
-                let allowed = (0..30).any(|_| {
-                    let front = SetForegroundWindow(other).as_bool();
-                    if !front {
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                    front
-                });
-                if !allowed {
-                    eprintln!("not checked: Windows brings no window to the front now");
+                if !crate::message::tests::may_come_forward(other) {
                     return DestroyWindow(other);
                 }
                 bar.front = other;

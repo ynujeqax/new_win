@@ -1495,10 +1495,12 @@ mod tests {
             let bar = window(WS_EX_NOACTIVATE);
             let program = window(WINDOW_EX_STYLE(0));
             message::tests::activate(program);
-            assert_ne!(SetTimer(Some(bar), 1, 50, Some(look)), 0);
-            let place = Place::Above(POINT { x: 100, y: 100 });
-            assert_eq!(system(bar, &[row(1)], place).unwrap(), 0);
-            assert_eq!(ACTIVE.get(), bar);
+            if message::tests::may_come_forward(program) {
+                assert_ne!(SetTimer(Some(bar), 1, 50, Some(look)), 0);
+                let place = Place::Above(POINT { x: 100, y: 100 });
+                assert_eq!(system(bar, &[row(1)], place).unwrap(), 0);
+                assert_eq!(ACTIVE.get(), bar);
+            }
             DestroyWindow(program).unwrap();
             DestroyWindow(bar).unwrap();
         });
