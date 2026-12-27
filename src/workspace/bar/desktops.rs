@@ -35,6 +35,8 @@ const PLUS: i32 = 64;
 const CROSS: i32 = 28;
 /// Room for the outline and the focus ring around the windows.
 const FRAME: i32 = 4;
+/// The panel does not wait longer for the pictures of the desktops.
+const READ: Duration = Duration::from_millis(250);
 
 pub type Wallpaper = (PathBuf, SystemTime);
 pub type Pictures = HashMap<Wallpaper, Option<Rc<Raster>>>;
@@ -632,6 +634,12 @@ impl Bar {
         self.desktop_named(win, current);
         self.load_pictures(&reading);
         if opening {
+            // The panel comes with the pictures. They are read only once.
+            let began = Instant::now();
+            while self.unread > 0 && began.elapsed() < READ {
+                std::thread::sleep(Duration::from_millis(1));
+                self.ready(win);
+            }
             self.dismiss(win);
             self.hide_panel(win);
             let from = self.desktops_source();
@@ -702,10 +710,11 @@ impl Bar {
                 continue;
             }
             self.pictures.insert(key.clone(), None);
-            self.jobs.submit(move || {
+            let asked = self.jobs.submit(move || {
                 let picture = image::wallpaper(&key.0);
                 Reply::Wallpaper(key, picture.ok())
             });
+            self.unread += usize::from(asked);
         }
     }
 
@@ -715,6 +724,7 @@ impl Bar {
         key: Wallpaper,
         bitmap: Option<image::Bitmap>,
     ) -> Result<()> {
+        self.unread = self.unread.saturating_sub(1);
         let picture = bitmap.and_then(|b| Raster::from_image(&b)).map(Rc::new);
         if let Some(slot) = self.pictures.get_mut(&key) {
             *slot = picture;
@@ -1049,6 +1059,36 @@ mod tests {
             current,
             drawn: None,
         }
+    }
+
+    #[test]
+    fn the_panel_comes_with_the_pictures_of_the_desktops() -> Result<()> {
+        let file = std::env::temp_dir().join(format!("new_win-wall-{}.png", std::process::id()));
+        let picture = image::Bitmap {
+            source: (30, 20),
+            width: 30,
+            height: 20,
+            pixels: vec![200; 30 * 20 * 4],
+        };
+        std::fs::write(&file, image::png_of(&picture).unwrap()).unwrap();
+        let mut win = Window::isolated(Surface::Bar)?;
+        let mut bar = Bar::build(&mut win, None, Writers::new())?;
+        win.resize_hidden(1440, 48)?;
+        bar.layout(&win);
+        let mut reading = reading(&[1, 2], 0);
+        let key = (file.clone(), SystemTime::UNIX_EPOCH);
+        reading.desktops[0].wallpaper = Some(key.clone());
+        // One that is gone holds up nobody.
+        let gone = (file.with_extension("gone"), key.1);
+        reading.desktops[1].wallpaper = Some(gone.clone());
+        bar.opening = true;
+        let done = bar.desktops_ready(&win, true, Ok(reading));
+        std::fs::remove_file(&file).unwrap();
+        done?;
+        assert!(bar.desktops_view().is_some());
+        assert!(bar.pictures[&key].is_some() && bar.pictures[&gone].is_none());
+        assert_eq!(bar.unread, 0);
+        Ok(())
     }
 
     #[test]

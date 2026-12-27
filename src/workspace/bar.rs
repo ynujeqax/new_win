@@ -309,6 +309,8 @@ struct Bar {
     /// The desktops panel waits for its first answer.
     opening: bool,
     pictures: desktops::Pictures,
+    /// So many of them are still being read.
+    unread: usize,
     /// The last answers for quick settings, so that they open filled in.
     known: quick::Known,
     /// Hears when a program takes a camera. No test asks for it.
@@ -441,6 +443,7 @@ impl Bar {
             mixed: Default::default(),
             opening: false,
             pictures: HashMap::new(),
+            unread: 0,
             known: Default::default(),
             camera: (!cfg!(test)).then(new_win::native::camera::watch).flatten(),
             loads: Default::default(),
