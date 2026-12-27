@@ -949,8 +949,11 @@ impl Screen for Manager {
                     self.section_selected(win, section);
                 }
             }
-            Event::Focus(id) if id == Section::Storage.list() && !by_mouse() => {
-                self.choose_first_volume(win)
+            Event::Focus(id) if !by_mouse() => {
+                let bare = [Section::Storage, Section::Hardware];
+                if let Some(section) = bare.into_iter().find(|s| s.list() == id) {
+                    self.choose_first(win, section);
+                }
             }
             Event::Context(_, Some(point)) if self.over_header(win, point) => {
                 self.sort_menu(win, Some(point))?;

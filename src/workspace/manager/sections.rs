@@ -1521,11 +1521,7 @@ impl Manager {
         self.performance.board.release();
         // Whoever comes back has done with the settings of Windows.
         self.sections.launch.elsewhere = false;
-        let page = self.page(Startup);
-        if section == Startup && page.selected.is_none() {
-            // The names that came since the reading have moved the lines.
-            page.selected = page.lines.first().map(|l| l.key.clone());
-        }
+
         self.sections.shown = Some(section);
         self.show_query(win);
         self.layout(win);
@@ -1813,12 +1809,6 @@ impl Manager {
                         self.several = Default::default();
                     }
                     page.selected = None;
-                    let shown = self.sections.shown == Some(section);
-                    if section == Hardware || section == Startup && shown {
-                        // Hardware has no header that could show the focus, and
-                        // more about a program stands below the table.
-                        page.selected = page.lines.first().map(|l| l.key.clone());
-                    }
                 }
             }
             // The last good list stays readable beside the reason.

@@ -290,7 +290,7 @@ fn image_fields(win: &Window, image: &DetailImage) -> Vec<Field> {
                     Depth::Index(bits) => (bits, win.tr("bits/index", "біт/індекс")),
                 };
                 let alpha = if tile.encoding.alpha {
-                    win.tr(", alpha", ", альфа-канал")
+                    win.tr(", alpha", ", альфа")
                 } else {
                     ""
                 };
