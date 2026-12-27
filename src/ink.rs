@@ -1634,8 +1634,8 @@ pub fn folder(dc: HDC, r: RECT, active: bool) {
 }
 
 /// The same with a picture in it instead of the paper. The front is lower, so
-/// that most of the picture is seen.
-pub fn filled_folder(dc: HDC, r: RECT, active: bool, cover: &crate::surface::Surface) {
+/// that most of the picture is seen. It comes out of the folder with its share.
+pub fn filled_folder(dc: HDC, r: RECT, active: bool, cover: &crate::surface::Surface, share: f32) {
     // Under a picture with clear parts. It must not look out behind the others.
     const SHEET: &str = "M5 2.5h14a1 1 0 0 1 1 1v10H4v-10a1 1 0 0 1 1-1z";
     const FRONT: &str = "M2.9 11.6h18.2a1.8 1.8 0 0 1 1.8 1.8v5.2a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2v-5.2a1.8 1.8 0 0 1 1.8-1.8z";
@@ -1648,11 +1648,12 @@ pub fn filled_folder(dc: HDC, r: RECT, active: bool, cover: &crate::surface::Sur
         &[(FOLDER_BACK, [0.0, 3.6, 0.0, 20.4], back), sheet],
     );
     let at = |v: i32| (r.right - r.left) * v / 240;
+    let hidden = ((1.0 - share) * at(64) as f32).round() as i32;
     let place = RECT {
         left: r.left + at(37),
-        top: r.top + at(22),
+        top: r.top + at(22) + hidden,
         right: r.left + at(203),
-        bottom: r.top + at(133),
+        bottom: r.top + at(133) + hidden,
     };
     picture(dc, place, at(20), cover, true);
     layers(dc, r, 24.0, &[(FRONT, [0.0, 11.6, 0.0, 20.6], front)]);

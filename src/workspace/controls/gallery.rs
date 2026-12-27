@@ -1,8 +1,10 @@
 //! Alternate view of the same owner-data list. Windows owns focus, scrolling
 //! and accessibility. Hit testing uses the bounds of the painted cards.
 use super::*;
+mod arrival;
 mod marquee;
 use crate::workspace::chrome::{Emblem, block, empty_tile, fills, kind_tile, label, panel};
+pub(in crate::workspace) use arrival::arrive;
 pub(super) use marquee::outline;
 pub(in crate::workspace) use marquee::{Band, Mode, Slots, preview};
 
@@ -242,6 +244,7 @@ pub(super) fn draw(
             dc: info.hdc,
             t: theme,
             grid,
+            share: arrival::share(info.hdr.hwndFrom, row),
         };
         let saved = unsafe { SaveDC(info.hdc) };
         if saved == 0 {
@@ -270,6 +273,8 @@ struct Card<'a> {
     dc: HDC,
     t: &'a Theme,
     grid: Grid,
+    /// How much of its picture is there.
+    share: f32,
 }
 
 impl Card<'_> {
@@ -375,17 +380,24 @@ impl Card<'_> {
                 bottom: top + size,
             };
             if let Some(cover) = rows.cover(row) {
-                crate::ink::filled_folder(self.dc, r, !rows.cut(row), &cover);
+                crate::ink::filled_folder(self.dc, r, !rows.cut(row), &cover, self.share);
             } else {
                 let glyph = rows.icon(row).map_or("", |(glyph, _)| glyph);
                 crate::ink::signed_folder(self.dc, r, !rows.cut(row), glyph, t.symbol);
             }
-        } else if !match rows.cover(row) {
+        } else if match rows.cover(row) {
             Some(image) => self.covered(area(0), &image, rows, row),
             None => rows
                 .thumbnail(row)
                 .is_some_and(|image| self.picture(area(0), &image)),
         } {
+            if self.share < 1.0 && !t.contrast {
+                // What is left of the empty tile.
+                let rest = ((1.0 - self.share) * 255.0) as u32;
+                let color = crate::theme::rgba(0x11111100 | rest);
+                crate::ink::rounded(self.dc, area(0), px(22), color);
+            }
+        } else {
             let sign = rows.sign(row, true);
             let (glyph, tint) = rows.icon(row).unwrap_or(("\u{e7c3}", 0xc0c0c0));
             let mark = sign
@@ -512,7 +524,12 @@ mod tests {
             for high_contrast in [false, true] {
                 t.contrast = high_contrast;
                 t.accent = rgb(0x77adfa);
-                let card = Card { dc, t: &t, grid };
+                let card = Card {
+                    dc,
+                    t: &t,
+                    grid,
+                    share: 1.0,
+                };
                 let saved = unsafe { SaveDC(dc) };
                 assert_ne!(saved, 0);
                 card.draw(r, &rows, 0, true, false);
@@ -554,6 +571,7 @@ mod tests {
                 dc: dest.destination(),
                 t: &t,
                 grid,
+                share: 1.0,
             };
             card.draw(r, &Plain, 0, false, false);
             let tile = grid.image(r);
