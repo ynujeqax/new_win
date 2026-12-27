@@ -255,8 +255,8 @@ pub(super) struct Finished {
     /// Files that were cut can be pasted once.
     cut: Option<u32>,
     result: io::Result<Outcome>,
-    /// What became of the items that were renamed together.
-    group: Option<rename::Report>,
+    /// What became of items that were changed together.
+    group: Option<(Together, rename::Report)>,
     /// None after Ctrl+Z and Ctrl+Y.
     undo: Option<Undo>,
     turned: Option<Turned>,
@@ -264,6 +264,13 @@ pub(super) struct Finished {
     /// A file that another program kept from being removed, or the item that
     /// did not get its new name.
     refused: Option<(Source, Change)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Together {
+    Renamed,
+    /// Pictures got a copy in another format or size.
+    Copied,
 }
 
 /// After Ctrl+Z or Ctrl+Y.
@@ -276,6 +283,25 @@ struct Turned {
 }
 
 impl Finished {
+    /// Pictures in `folder` or below it got copies, the last one with the name
+    /// `reveal`.
+    pub(super) fn copied(
+        folder: PathBuf,
+        report: rename::Report,
+        reveal: Option<String>,
+        undo: Undo,
+    ) -> Self {
+        let result = Ok(match report.failed.is_empty() {
+            true => Outcome::Done,
+            false => Outcome::Partial,
+        });
+        Self {
+            reveal,
+            group: Some((Together::Copied, report)),
+            ..Self::transfer(folder, None, (result, undo), None)
+        }
+    }
+
     pub(super) fn transfer(
         folder: PathBuf,
         cut: Option<u32>,
@@ -438,6 +464,7 @@ impl Files {
         }
         menu.action(PACK, win.tr("Create archive…", "Створити архів…"))
             .mark("\u{f012}");
+        self.copies_command(win, menu);
         self.share_command(win, menu);
         menu.separator();
     }
@@ -819,7 +846,7 @@ impl Files {
                 failed.any(|(old, _)| *old == name.to_string_lossy())
             };
             let first = sources.iter().position(|source| !kept(source));
-            let reveal = first.filter(|_| report.renamed > 0);
+            let reveal = first.filter(|_| report.done > 0);
             Reply::Changed(Box::new(Finished {
                 labels: labels::Update::follow(store.as_ref(), &undo.shifts),
                 folder,
@@ -829,7 +856,7 @@ impl Files {
                 cut: None,
                 result: Ok(outcome),
                 refused: None,
-                group: Some(report),
+                group: Some((Together::Renamed, report)),
                 undo: Some(undo),
                 turned: None,
             }))
@@ -837,13 +864,19 @@ impl Files {
         self.operations.holding += usize::from(started);
     }
 
-    /// Tells which items of a group have their old names, and why.
-    fn not_renamed(&self, win: &Window, report: &rename::Report) {
+    /// Tells which items of a group are as they were, and why.
+    fn not_changed(&self, win: &Window, what: Together, report: &rename::Report) {
         const SHOWN: usize = 5;
-        let title = if report.renamed > 0 {
-            win.tr("Some items were not renamed", "Перейменовано не все")
-        } else {
-            win.tr("Nothing was renamed", "Нічого не перейменовано")
+        let title = match (what, report.done > 0) {
+            (Together::Renamed, true) => {
+                win.tr("Some items were not renamed", "Перейменовано не все")
+            }
+            (Together::Renamed, false) => win.tr("Nothing was renamed", "Нічого не перейменовано"),
+            (Together::Copied, true) => win.tr(
+                "Some pictures have no copy",
+                "Копії зроблено не з усіх зображень",
+            ),
+            (Together::Copied, false) => win.tr("No copy was made", "Копію не зроблено"),
         };
         let mut text = title.to_owned();
         for (name, error) in report.failed.iter().take(SHOWN) {
@@ -859,6 +892,10 @@ impl Files {
                 (_, Some(32 | 33)) => {
                     win.tr("open in another program", "відкрито в іншій програмі")
                 }
+                (io::ErrorKind::Unsupported, _) if what == Together::Copied => win.tr(
+                    "the picture cannot be read",
+                    "зображення не вдалося прочитати",
+                ),
                 (io::ErrorKind::PermissionDenied, _) => win.tr("no permission", "немає дозволу"),
                 _ => "",
             };
@@ -985,15 +1022,18 @@ impl Files {
         };
         if let Some(undo) = done.undo {
             if !undo.is_empty() {
-                let renamed = done.group.as_ref().map(|report| report.renamed);
-                let text = renamed.map(|n| {
-                    if win.uk() {
-                        format!("Перейменовано: {n}")
-                    } else {
-                        format!(
+                let text = done.group.as_ref().map(|(what, report)| {
+                    let n = report.done;
+                    match (what, win.uk()) {
+                        (Together::Renamed, true) => format!("Перейменовано: {n}"),
+                        (Together::Copied, true) if n == 1 => "Копію створено".into(),
+                        (Together::Copied, true) => format!("Створено копій: {n}"),
+                        (Together::Renamed, false) => format!(
                             "{n} {} renamed",
                             win.noun(n as u64, ["item", "items"], [""; 3])
-                        )
+                        ),
+                        (Together::Copied, false) if n == 1 => "Copy created".into(),
+                        (Together::Copied, false) => format!("{n} copies created"),
                     }
                 });
                 self.end_offer(win);
@@ -1045,8 +1085,8 @@ impl Files {
         if let Some(update) = labels {
             self.labels_ready(win, update);
         }
-        if let Some(report) = done.group.filter(|report| !report.failed.is_empty()) {
-            self.not_renamed(win, &report);
+        if let Some((what, report)) = done.group.filter(|(_, report)| !report.failed.is_empty()) {
+            self.not_changed(win, what, &report);
         }
         if let Some((source, action)) = done.refused.filter(|_| unnamed.is_none()) {
             return self.file_in_use(win, source, action);

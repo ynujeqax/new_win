@@ -69,6 +69,13 @@ impl Undo {
         self.steps.is_empty()
     }
 
+    /// Everything that `later` did was done after this.
+    pub fn extend(&mut self, later: Self) {
+        self.steps.extend(later.steps);
+        self.incomplete |= later.incomplete;
+        self.shifts.extend(later.shifts);
+    }
+
     /// None if there is nothing to take back or the items differ.
     pub fn kind(&self) -> Option<Kind> {
         let mut kinds = self.steps.iter().map(|step| match step {

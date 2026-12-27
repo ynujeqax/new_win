@@ -127,10 +127,7 @@ fn a_chain_is_renamed_and_taken_back() {
     let all = ["n01", "n02", "n03"];
     let new = strings(&["n02", "n03", "N04"]);
     let (report, done) = rename(&room.0, &room.sources(&all), &new);
-    assert!(
-        report.renamed == 3 && report.failed.is_empty(),
-        "{report:?}"
-    );
+    assert!(report.done == 3 && report.failed.is_empty(), "{report:?}");
     let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
     let moved = [
         pair("N04", "n03"),
@@ -146,7 +143,7 @@ fn a_chain_is_renamed_and_taken_back() {
     assert_eq!(back.len(), 4);
     // Only the case changes.
     let (report, done) = rename(&room.0, &room.sources(&["keep"]), &strings(&["KEEP"]));
-    assert_eq!(report.renamed, 1);
+    assert_eq!(report.done, 1);
     assert_eq!(room.state()[0].0, "KEEP");
     undo(&done).0.unwrap();
 }
@@ -157,7 +154,7 @@ fn a_name_that_was_taken_meanwhile_stops_everything() {
     let before = room.state();
     let new = strings(&["new a", "new b"]);
     let (report, done) = rename(&room.0, &room.sources(&["a", "b"]), &new);
-    assert_eq!(report.renamed, 0);
+    assert_eq!(report.done, 0);
     let [(name, error)] = &report.failed[..] else {
         panic!("{report:?}")
     };
@@ -165,12 +162,9 @@ fn a_name_that_was_taken_meanwhile_stops_everything() {
     assert!(done.is_empty() && room.state() == before);
     // The same for an item that is gone and for a name with a path in it.
     let sources = room.sources(&["a", "absent"]);
-    assert_eq!(
-        rename(&room.0, &sources, &strings(&["x", "y"])).0.renamed,
-        0
-    );
+    assert_eq!(rename(&room.0, &sources, &strings(&["x", "y"])).0.done, 0);
     let (report, _) = rename(&room.0, &room.sources(&["a"]), &strings(&[r"..\x"]));
-    assert!(report.renamed == 0 && room.state() == before);
+    assert!(report.done == 0 && room.state() == before);
 }
 
 #[test]
@@ -185,7 +179,7 @@ fn a_file_in_use_keeps_its_name_and_the_others_can_be_taken_back() {
     // The first one waits for the name of the second, which stays.
     let new = strings(&["b", "x", "y"]);
     let (report, done) = rename(&room.0, &room.sources(&["a", "b", "c"]), &new);
-    assert_eq!(report.renamed, 1);
+    assert_eq!(report.done, 1);
     let failed: Vec<_> = report.failed.iter().map(|(name, _)| &**name).collect();
     assert_eq!(failed, ["b", "a"]);
     assert_eq!(report.failed[0].1.raw_os_error(), Some(32));

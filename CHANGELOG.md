@@ -14,6 +14,7 @@ Everything is compared with 2.2.1. The installer updates an installed new_win an
 | **Markdown files as pages:** headings, lists, tables, code with colours, links | <kbd>Space</kbd> on a `.md` file. A button below shows the source |
 | **The gallery shows what is inside:** a picture of a video, the first page of a PDF, the cover of a song. The first picture of a folder looks out of it | The *Gallery* view |
 | **The album cover, the title and the artist** in the player and in the details | <kbd>Space</kbd> on a song |
+| **A copy of a picture as JPEG, PNG or half the size,** for several files at once. The original stays, and the copy does not tell the place or the camera | *Save a copy* in the menu of the file |
 | **The folders beside one in the address** | The arrow between the parts of the address |
 | **Files go to a folder of the address** | Drag them onto its name |
 | **The middle button of the mouse, as in a browser:** opens a folder in a tab behind, closes a tab | Press the wheel |
@@ -37,6 +38,7 @@ Everything is compared with 2.2.1. The installer updates an installed new_win an
 | The artist in FLAC files | Was written twice | Once |
 | The address, the search and other fields | Answered only to the text itself | Answer over their whole height, and the part of the address under the mouse is lit |
 | *Gallery* | Pictures ended a little below the upper line, the last row touched the bottom | They go right under the line, the last row has room below |
+| Pictures that the *Gallery* reads while you scroll | Popped up | Come softly to their tile, and rise out of their folder |
 | An empty folder in several panes | Only one pane said so | Each one says so |
 | The window of all commands, <kbd>F1</kbd> | The first row was marked before you typed anything | Nothing is marked, and the field says what to type |
 
