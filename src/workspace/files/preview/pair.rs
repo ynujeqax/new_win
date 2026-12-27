@@ -443,8 +443,16 @@ fn card(win: &Window, both: Both, items: [Item; 2]) -> picture::State {
         Content::Text(found) => text = Some(found.text),
         Content::Words(words) => notice = Some(words),
     }
+    // A screen reader says what was found.
+    let found = |own: usize| {
+        let told = outcome.iter().map(|Fact(name, value)| {
+            let name = [name.0, name.1][own];
+            format!("{name}: {}", value[own])
+        });
+        told.collect::<Vec<_>>().join(", ")
+    };
     let facts = Facts {
-        brief: Fact::plain(("", ""), String::new()),
+        brief: Fact(("", ""), [found(0), found(1)]),
         rows: Vec::new(),
         text: text.is_some(),
     };
@@ -471,4 +479,28 @@ fn plain(text: &str) -> String {
         None => line.replace([difference::BEGIN, difference::END], ""),
     };
     text.split('\n').map(line).collect::<Vec<_>>().join("\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_names_stand_after_their_folders_and_marks_stay_out_of_the_clipboard() {
+        let named = |one, other| names([Path::new(one), Path::new(other)]);
+        assert_eq!(named(r"C:\x\a.txt", r"C:\y\b.txt"), ["a.txt", "b.txt"]);
+        assert_eq!(
+            named(r"C:\x\a.txt", r"C:\y\A.txt"),
+            [r"x\a.txt", r"y\A.txt"]
+        );
+        assert_eq!(named(r"C:\a.txt", r"D:\x\a.txt"), [r"C:\a.txt", r"x\a.txt"]);
+        let text = " same\n-\u{1}old\u{2} word\n+\u{1}new\u{2} word\n~12 same lines";
+        assert_eq!(
+            plain(text),
+            " same\r\n-old word\r\n+new word\r\n… same lines"
+        );
+        assert_eq!(percent(0.), ["None", "Немає"]);
+        assert_eq!(percent(0.0004), ["< 0.1%", "< 0.1\u{a0}%"]);
+        assert_eq!(percent(0.0432)[0], "4.3%");
+    }
 }

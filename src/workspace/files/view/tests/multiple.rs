@@ -11,6 +11,7 @@ mod document;
 mod gallery;
 mod live;
 mod media;
+mod pair;
 mod picture;
 
 struct Sample(PathBuf);

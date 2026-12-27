@@ -497,3 +497,59 @@ fn the_cover_of_a_folder_is_its_first_picture_that_is_whole_seen_and_large_enoug
     assert_eq!(found.pixels[..4], [0, 0, 255, 255]);
     fs::remove_dir_all(root)
 }
+
+#[test]
+fn a_difference_counts_only_seen_pixels_of_equal_sizes() -> io::Result<()> {
+    let folder = std::env::temp_dir().join(format!("nw-image-differs-{}", std::process::id()));
+    fs::create_dir(&folder)?;
+    // Two rows of two pixels as BMP, one shade for each pixel.
+    let read = |name: &str, (width, height): (u32, u32), shades: &[u8]| {
+        let size = height * (width * 3).next_multiple_of(4);
+        let mut data = b"BM".to_vec();
+        for word in [
+            54 + size,
+            0,
+            54,
+            40,
+            width,
+            height,
+            0x0018_0001,
+            0,
+            size,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            data.extend(word.to_le_bytes());
+        }
+        for row in shades.chunks(width as usize) {
+            let start = data.len();
+            data.extend(row.iter().flat_map(|&shade| [shade; 3]));
+            data.resize(start + (row.len() * 3).next_multiple_of(4), 0);
+        }
+        let path = folder.join(name);
+        fs::write(&path, data)?;
+        let link = Query::parse(path.to_str().unwrap());
+        picture_item(&link.unwrap().unwrap().resolve().unwrap(), || false)
+    };
+    let one = read("one.bmp", (2, 2), &[10, 100, 200, 0])?;
+    assert_eq!(
+        one.differs(&read("same.bmp", (2, 2), &[10, 100, 200, 0])?),
+        Some(0.)
+    );
+    // What only the packing of a photo changes is not a difference.
+    assert_eq!(
+        one.differs(&read("near.bmp", (2, 2), &[14, 97, 205, 3])?),
+        Some(0.)
+    );
+    assert_eq!(
+        one.differs(&read("far.bmp", (2, 2), &[10, 100, 150, 0])?),
+        Some(0.25)
+    );
+    assert_eq!(
+        one.differs(&read("wide.bmp", (4, 1), &[10, 100, 200, 0])?),
+        None
+    );
+    fs::remove_dir_all(folder)
+}

@@ -14,7 +14,7 @@ use windows::Win32::{
 };
 
 #[path = "../../../../../../tests/fixtures/media.rs"]
-mod samples;
+pub(super) mod samples;
 
 fn player(f: &Files) -> &Player {
     canvas(f).player.get().expect("no player")
