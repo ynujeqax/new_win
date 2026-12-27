@@ -188,6 +188,8 @@ pub(super) fn fade(hwnd: HWND, state: &State) -> Option<HWND> {
         return None;
     }
     let clock = Clock::new(shadow, STEP, LATE)?;
+    // It stays below the bar that it would darken.
+    let below = place(shadow).and_then(|r| bar(hwnd, r));
     state.stale.set(true);
     with_dc(hwnd, |page| backed(hwnd, page, || follow(hwnd, state)));
     // The next time the panel gets another shadow.
@@ -197,7 +199,8 @@ pub(super) fn fade(hwnd: HWND, state: &State) -> Option<HWND> {
     unsafe {
         let _ = SetWindowSubclass(shadow, Some(fading), SUBCLASS, 0);
         // The window that is active next comes to the front and would cover it.
-        let _ = SetWindowPos(shadow, Some(HWND_TOPMOST), 0, 0, 0, 0, still);
+        let above = below.unwrap_or(HWND_TOPMOST);
+        let _ = SetWindowPos(shadow, Some(above), 0, 0, 0, 0, still);
     }
     Some(shadow)
 }
@@ -210,7 +213,7 @@ pub(super) fn last() -> Option<HWND> {
 /// The panel has its new size, so its old picture can go. It lies above a
 /// smaller one. Below a larger one it stays until nothing shines through, and
 /// takes the clicks that the panel would get.
-pub(super) fn part(old: HWND, state: &State, larger: bool) {
+pub(super) fn part(old: HWND, hwnd: HWND, state: &State, larger: bool) {
     let (wait, above) = match larger {
         true => (LONG.mul_f32(SOLID), state.hwnd.get()),
         false => (Duration::ZERO, HWND_TOPMOST),
@@ -225,6 +228,17 @@ pub(super) fn part(old: HWND, state: &State, larger: bool) {
         if larger {
             let style = GetWindowLongW(old, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as i32);
             SetWindowLongW(old, GWL_EXSTYLE, style);
+        } else if let Some(r) = place(old)
+            && let Some(bar) = bar(hwnd, r).and_then(place)
+        {
+            // Above the panel it is above the bar too, so that part is cut off.
+            let all = CreateRectRgn(0, 0, r.right - r.left, r.bottom - r.top);
+            let (x, y) = (bar.left - r.left, bar.top - r.top);
+            let cut = CreateRectRgn(x, y, bar.right - r.left, bar.bottom - r.top);
+            CombineRgn(Some(all), Some(all), Some(cut), RGN_DIFF);
+            let _ = DeleteObject(cut.into());
+            // Windows owns the region from now on.
+            SetWindowRgn(old, Some(all), false);
         }
         let _ = SetWindowPos(old, Some(above), 0, 0, 0, 0, still);
     }

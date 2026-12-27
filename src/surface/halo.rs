@@ -576,7 +576,7 @@ pub fn swap(hwnd: HWND, larger: bool, set: impl FnOnce()) -> bool {
         // The screen takes the size a frame earlier than what is painted.
         let _ = unsafe { DwmFlush() };
     }
-    rise::part(old, state, larger);
+    rise::part(old, hwnd, state, larger);
     true
 }
 
@@ -591,7 +591,7 @@ pub fn instead(hwnd: HWND) {
         if !larger {
             rise::end(hwnd, state);
         }
-        rise::part(old, state, larger);
+        rise::part(old, hwnd, state, larger);
     }
 }
 
