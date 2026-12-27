@@ -817,6 +817,12 @@ impl Bar {
             return view.close_whole(win, list, view.panel.keyboard());
         };
         let (one, pinned) = (copied.id, copied.pinned);
+        let way = view.whole.as_ref().and_then(|page| page.way(id));
+        if let Some(way) = way {
+            let content = Content::Text(way.to_owned(), Vec::new());
+            self.paste_content(win, content, true);
+            return Ok(());
+        }
         match id {
             whole::PASTE => self.paste_copied(win, one, false),
             whole::OTHER => match &copied.content {
@@ -925,9 +931,12 @@ impl Bar {
     }
 
     fn paste_copied(&mut self, win: &Window, id: u32, plain: bool) {
-        let Some(content) = self.copies.list.get(id).map(|one| one.content.clone()) else {
-            return;
-        };
+        if let Some(content) = self.copies.list.get(id).map(|one| one.content.clone()) {
+            self.paste_content(win, content, plain);
+        }
+    }
+
+    fn paste_content(&mut self, win: &Window, content: Content, plain: bool) {
         self.hide_panel(win);
         if cfg!(any(test, feature = "test-profile")) {
             return;
