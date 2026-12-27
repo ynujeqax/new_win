@@ -104,7 +104,8 @@ struct Shared {
 }
 
 /// Windows keeps something of every player it has made until the program ends,
-/// also of a closed one. So the players that played well are used again.
+/// also of a closed one. So the players of sounds are used again. One that has
+/// shown a video would hold the graphics card.
 static IDLE: Mutex<Vec<MediaPlayer>> = Mutex::new(Vec::new());
 /// One for the quick look and one for the details.
 const IDLE_MOST: usize = 2;
@@ -116,13 +117,14 @@ type Silence = Box<dyn Fn(&MediaPlayer) -> windows::core::Result<()> + Send>;
 fn retire(player: &MediaPlayer, calls: &[Silence]) -> windows::core::Result<()> {
     player.Pause()?;
     calls.iter().try_for_each(|silence| silence(player))?;
-    player.SetIsVideoFrameServerEnabled(false)?;
     player.SetSource(None)
 }
 
 pub struct Media {
     player: MediaPlayer,
     calls: Vec<Silence>,
+    /// It never showed a video.
+    sound: bool,
     source: MediaSource,
     shared: Arc<Shared>,
     pub details: Details,
@@ -136,10 +138,10 @@ impl Drop for Media {
         let (player, source) = (self.player.clone(), self.source.clone());
         let calls = std::mem::take(&mut self.calls);
         // A late word about this file must not reach the next one.
-        let settled = self.shared.opened.load(Ordering::Acquire) && !self.failed();
+        let again = self.sound && self.shared.opened.load(Ordering::Acquire) && !self.failed();
         // Closing waits for the threads of the player. The window does not.
         std::thread::spawn(move || {
-            let kept = settled
+            let kept = again
                 && retire(&player, &calls).is_ok()
                 && IDLE.lock().is_ok_and(|mut idle| {
                     let room = idle.len() < IDLE_MOST;
@@ -207,10 +209,13 @@ pub fn open(
         apartment()?;
         let source = MediaSource::CreateFromStream(&stream::open(file)?, &HSTRING::from(mime))?;
         let play = MediaPlaybackItem::Create(&source)?;
-        let idle = IDLE.lock().ok().and_then(|mut idle| idle.pop());
+        let sound = kind == Kind::Audio;
+        let idle = IDLE.lock().ok().filter(|_| sound);
+        let idle = idle.and_then(|mut idle| idle.pop());
         let mut media = Media {
             player: idle.map_or_else(MediaPlayer::new, Ok)?,
             calls: Vec::new(),
+            sound,
             source,
             shared: Arc::default(),
             details: Details::default(),
@@ -268,7 +273,7 @@ pub fn open(
         if kind == Kind::Video {
             player.SetIsVideoFrameServerEnabled(true)?;
             let (shared, say) = (media.shared.clone(), tell(&media.shared));
-            let token = player.VideoFrameAvailable(&TypedEventHandler::new(
+            player.VideoFrameAvailable(&TypedEventHandler::new(
                 move |player: windows::core::Ref<MediaPlayer>, _| {
                     if !shared.closed.load(Ordering::Relaxed)
                         && let Ok(mut frame) = shared.frame.lock()
@@ -281,10 +286,10 @@ pub fn open(
                     Ok(())
                 },
             ))?;
-            calls.push(Box::new(move |p| p.RemoveVideoFrameAvailable(token)));
+
             // The picture comes before the end of a jump or right after it.
             let (shared, say) = (media.shared.clone(), tell(&media.shared));
-            let token = session.SeekCompleted(&TypedEventHandler::new(
+            session.SeekCompleted(&TypedEventHandler::new(
                 move |session: windows::core::Ref<MediaPlaybackSession>, _| {
                     if !shared.closed.load(Ordering::Relaxed)
                         && let Ok(mut frame) = shared.frame.lock()
@@ -297,9 +302,6 @@ pub fn open(
                     Ok(())
                 },
             ))?;
-            calls.push(Box::new(move |p| {
-                p.PlaybackSession()?.RemoveSeekCompleted(token)
-            }));
         }
         player.SetSource(&play)?;
         let start = Instant::now();
