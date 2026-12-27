@@ -264,7 +264,7 @@ fn found(city: &City, there: Elsewhere, uk: bool) -> Answer {
     let far = match (hours, minutes, uk) {
         (hours, 0, true) => format!("{hours} год"),
         (0, minutes, true) => format!("{minutes} хв"),
-        (_, _, true) => format!("{hours} год {minutes} хв"),
+        (_, _, true) => format!("{hours}:{minutes:02} год"),
         (hours, 0, false) => format!("{hours} h"),
         (0, minutes, false) => format!("{minutes} min"),
         (_, _, false) => format!("{hours} h {minutes} min"),
@@ -272,8 +272,8 @@ fn found(city: &City, there: Elsewhere, uk: bool) -> Answer {
     let far = match (there.ahead, uk) {
         (0, true) => "той самий час, що й тут".into(),
         (0, false) => "the same time as here".into(),
-        (1.., true) => format!("на {far} більше, ніж тут"),
-        (_, true) => format!("на {far} менше, ніж тут"),
+        (1.., true) => format!("на {far} попереду"),
+        (_, true) => format!("на {far} позаду"),
         (1.., false) => format!("{far} ahead of here"),
         (_, false) => format!("{far} behind here"),
     };
@@ -392,12 +392,14 @@ mod tests {
         let city = |name| CITIES.iter().find(|c| c.0 == name).unwrap();
         let uk = found(city("Tokyo"), there(420), true);
         assert_eq!(uk.display, "01:30");
-        assert_eq!(uk.detail, "Понеділок · на 7 год більше, ніж тут");
+        assert_eq!(uk.detail, "Понеділок · на 7 год попереду");
         assert_eq!(uk.about, About::Time("Час у Токіо".into()));
         let osaka = found(city("Osaka"), there(0), true);
         assert_eq!(osaka.about, About::Time("Час в Осаці".into()));
         let far = found(city("Kathmandu"), there(225), false);
         assert_eq!(far.detail, "Monday · 3 h 45 min ahead of here");
+        let far = found(city("Kathmandu"), there(225), true);
+        assert_eq!(far.detail, "Понеділок · на 3:45 год попереду");
         let near = found(city("London"), there(-120), false);
         assert_eq!(near.detail, "Monday · 2 h behind here");
     }
