@@ -159,6 +159,10 @@ impl Files {
             self.encoding_menu(win);
             return;
         }
+        if id == PIC_SOURCE {
+            self.toggle_source(win);
+            return;
+        }
         if matches!(id, PIC_TRACK..PIC_END) {
             self.player_button(win, id);
             return;

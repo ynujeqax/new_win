@@ -140,6 +140,8 @@ pub enum Event {
     GalleryViewport,
     /// A folder in the address was clicked.
     Crumb(PathBuf),
+    /// A link in a text was clicked.
+    Link(u16, String),
     Column(u16, usize),
     /// The header of the first column was dragged to the place of the second.
     ColumnMoved(u16, usize, usize),

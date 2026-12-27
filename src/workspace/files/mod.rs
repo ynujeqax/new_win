@@ -228,7 +228,8 @@ const PIC_LEFT: u16 = PIC_COLOR_END;
 const PIC_RIGHT: u16 = PIC_LEFT + 1;
 const PIC_GRAB: u16 = PIC_RIGHT + 1;
 /// The tools under a text: the choice of its encoding is one of them.
-const PIC_BEFORE: u16 = PIC_GRAB + 1;
+const PIC_SOURCE: u16 = PIC_GRAB + 1;
+const PIC_BEFORE: u16 = PIC_SOURCE + 1;
 const PIC_AFTER: u16 = PIC_BEFORE + 1;
 const PIC_CODE: u16 = PIC_AFTER + 1;
 /// The field that looks for words, and the one with the number of the page.
@@ -477,6 +478,7 @@ impl Files {
             arrival: None,
             details: true,
             preview: None,
+            source: false,
             behind: None,
             facts: preview::View::default(),
             loudness: (1., false),
@@ -627,6 +629,8 @@ struct Files {
     arrival: Option<handoff::Arrival>,
     details: bool,
     preview: Option<Preview>,
+    /// A Markdown file is shown as it is written and not as a page.
+    source: bool,
     /// The folder as it looks under the card of a preview.
     behind: Option<preview::Behind>,
     facts: preview::View,
@@ -1478,6 +1482,7 @@ impl Screen for Files {
                 self.phone_menu(win, id, point)?
             }
             Event::Context(PREVIEW, point) => self.text_menu(win, point)?,
+            Event::Link(PREVIEW, link) => self.follow_link(win, &link),
             Event::Timer(PLAY_TIMER) => self.refresh_player(win),
             Event::Timer(FILM_TIMER) => self.advance_film(win),
             Event::Timer(ARCHIVE_TIMER) => self.browse_timer(win),

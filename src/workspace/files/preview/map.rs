@@ -139,7 +139,12 @@ impl Files {
             self.read(win, folder, Move::Open);
             return win.focus(self.content_focus());
         };
-        let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
+        self.show_place(win, &file);
+    }
+
+    /// Opens the folder of a file or a folder, where it is chosen.
+    pub(super) fn show_place(&mut self, win: &Window, place: &Path) {
+        let (Some(folder), Some(name)) = (place.parent(), place.file_name()) else {
             return;
         };
         self.start_read(win, folder.to_owned(), Move::Open, None);

@@ -88,6 +88,8 @@ pub(in crate::workspace::files) struct State {
     pub(super) remark: Option<Caption>,
     pending: Option<Token>,
     pub(super) details: bool,
+    /// Of a text that can be shown as a page: whether its source is on show.
+    pub(super) source: Option<bool>,
     drag: Option<Drag>,
     wheel: i32,
     /// The page that is being drawn and the one that was asked for last.
@@ -123,6 +125,7 @@ impl State {
             remark: None,
             pending: None,
             details: false,
+            source: None,
             drag: None,
             wheel: 0,
             turning: None,
@@ -436,7 +439,9 @@ impl State {
         let encoding = win.tr("Encoding…", "Кодування…");
         let wide = controls::button_width(encoding).unwrap_or(70) + 32;
         // 36 pixels from its words to the mark of copying.
-        let code = right - size::MARKS - 13 - wide;
+        let source = self.source.filter(|_| text);
+        let marks = if source.is_some() { 2 } else { 1 };
+        let code = right - marks * size::MARKS - 13 - wide;
         // Without room beside the buttons that go from match to match it
         // comes back after the search.
         let guess = self.text.as_ref().filter(|_| text);
@@ -448,7 +453,8 @@ impl State {
             (PIC_MINUS..PIC_DETAILS, shown || text),
             (PIC_LEFT..PIC_RIGHT, image || map.is_some()),
             (PIC_RIGHT..PIC_GRAB, image),
-            (PIC_GRAB..PIC_BEFORE, shown || text),
+            (PIC_GRAB..PIC_SOURCE, shown || text),
+            (PIC_SOURCE..PIC_BEFORE, source.is_some()),
             (PIC_BEFORE..PIC_CODE, looking),
             (PIC_CODE..PIC_FIND, guess),
             (PIC_FIND..PIC_PAGE, text),
@@ -499,6 +505,17 @@ impl State {
         if text {
             right -= size::MARKS;
             tool(PIC_GRAB, right, mark, copy);
+            if let Some(source) = source {
+                let (glyph, name) = if source {
+                    ("\u{e8a5}", win.tr("Show as a page", "Показати як сторінку"))
+                } else {
+                    (
+                        "\u{e943}",
+                        win.tr("Show the source text", "Показати вихідний текст"),
+                    )
+                };
+                tool(PIC_SOURCE, right - size::MARKS, glyph, name);
+            }
             let [x, _, w, _] = field;
             controls::small(win.child(PIC_FIND));
             let cue = win.tr("Find in the text", "Знайти в тексті");

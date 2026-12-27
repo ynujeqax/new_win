@@ -246,21 +246,117 @@ pub(super) fn facts(content: &Text, chosen: bool) -> Facts {
     }
 }
 
-fn look(path: &Path) -> Look {
+/// `source` is the wish to see a page as it is written.
+fn look(path: &Path, source: bool) -> Look {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if local::contents::is_table(path) || archive::stem(&name).is_some() {
         Look::Table
     } else if local::contents::is_document(path) {
         Look::Prose
-    } else if format(path)[0] == "Markdown" {
-        Look::Markdown
+    } else if is_page(path) {
+        if source { Look::Markdown } else { Look::Page }
     } else {
         let extension = path.extension().unwrap_or_default();
         Language::of(&extension.to_string_lossy()).map_or(Look::Lines, Look::Code)
     }
 }
 
+/// A text that is read as a page.
+pub(super) fn is_page(path: &Path) -> bool {
+    format(path)[0] == "Markdown"
+}
+
+/// The place that a link inside of a file leads to, seen from its folder.
+/// Another disk or computer is never asked because of a click in a text.
+fn beside(folder: &Path, link: &str) -> Option<PathBuf> {
+    let link = link.split(['#', '?']).next().unwrap_or_default();
+    let mut bytes = Vec::with_capacity(link.len());
+    let mut rest = link.as_bytes();
+    while let [first, after @ ..] = rest {
+        rest = after;
+        let hex = |b: u8| char::from(b).to_digit(16);
+        let sign = match after {
+            [a, b, ..] if *first == b'%' => hex(*a).zip(hex(*b)),
+            _ => None,
+        };
+        bytes.push(match sign {
+            Some((a, b)) => {
+                rest = &after[2..];
+                (a * 16 + b) as u8
+            }
+            None => *first,
+        });
+    }
+    let name = String::from_utf8(bytes).ok()?.replace('/', "\\");
+    let bad = |c: char| c.is_control() || "<>:\"|?*".contains(c);
+    if name.is_empty() || name.starts_with('\\') || name.contains(bad) {
+        return None;
+    }
+    let mut place = folder.to_owned();
+    for part in name.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if !place.pop() {
+                    return None;
+                }
+            }
+            name => place.push(name),
+        }
+    }
+    (place != folder).then_some(place)
+}
+
 impl Files {
+    /// Another look at the same Markdown file, and at those after it.
+    pub(super) fn toggle_source(&mut self, win: &Window) {
+        self.source = !self.source;
+        win.turn_softly();
+        self.show_content(win);
+    }
+
+    fn show_content(&mut self, win: &Window) {
+        let Some(Preview::Picture(s)) = &mut self.preview else {
+            return;
+        };
+        s.source = is_page(s.canvas.path()).then_some(self.source);
+        let Some(content) = &s.text else {
+            return;
+        };
+        let look = look(s.canvas.path(), self.source);
+        reader::show(win.child(PREVIEW), &content.text, look);
+        self.layout(win);
+        self.find_text(win);
+        win.repaint(PICTURE);
+    }
+
+    /// A web page opens in the browser, a heading comes into sight, and a file
+    /// is shown in its folder. Anything else does nothing.
+    pub(in crate::workspace::files) fn follow_link(&mut self, win: &Window, link: &str) {
+        if let Some(name) = link.strip_prefix('#') {
+            return reader::go_to(win.child(PREVIEW), name);
+        }
+        if link.contains("://") {
+            if let Some(site) = new_win::start::web::Site::parse(link) {
+                self.submit_open(win, move || {
+                    // Tests never start a program.
+                    if cfg!(test) {
+                        return Ok(());
+                    }
+                    shell::open_uri(site.url()).map_err(io::Error::other)
+                });
+            }
+            return;
+        }
+        let Some(Preview::Picture(s)) = &self.preview else {
+            return;
+        };
+        let folder = s.canvas.path().parent();
+        if let Some(place) = folder.and_then(|folder| beside(folder, link)) {
+            self.show_place(win, &place);
+        }
+    }
+
     pub(in crate::workspace::files) fn show_text(
         &mut self,
         win: &Window,
@@ -297,7 +393,9 @@ impl Files {
             empty,
         } = sheet;
         let path = item.path();
-        reader::show(win.child(PREVIEW), &content.text, look(path));
+        let look = look(path, self.source);
+        let source = is_page(path).then_some(self.source);
+        reader::show(win.child(PREVIEW), &content.text, look);
         let facts = own.unwrap_or_else(|| facts(&content, false));
         let focus = win.focused() == PICTURE;
         self.open_card(win, item, None, facts, version, None);
@@ -313,6 +411,7 @@ impl Files {
             s.canvas.notice.set(empty.or(Some(text)));
         }
         s.text = Some(content);
+        s.source = source;
         self.layout(win);
         if !win.value(PIC_FIND).is_empty() {
             self.find_text(win);
@@ -366,11 +465,7 @@ impl Files {
         content.encoding = Some(encoding);
         s.canvas.notice.set(None);
         s.canvas.describe(facts(content, true));
-        let path = s.canvas.path();
-        reader::show(win.child(PREVIEW), &content.text, look(path));
-        self.layout(win);
-        self.find_text(win);
-        win.repaint(PICTURE);
+        self.show_content(win);
     }
 
     /// Whether a piece of the text is chosen, so the keys to copy belong to it.
@@ -477,8 +572,17 @@ impl Files {
     ) -> Result<()> {
         const COPY: u16 = 1;
         const ALL: u16 = 2;
+        const LINK: u16 = 3;
         let field = win.child(PREVIEW);
         let mut menu = Menu::default();
+        let link = match point {
+            Some(point) => reader::link_at(field, point).map(|link| link.1),
+            None => reader::link_chosen(field),
+        };
+        if link.is_some() {
+            menu.action(LINK, win.tr("Open link", "Відкрити посилання"))
+                .mark("\u{e71b}");
+        }
         let some = !reader::selected(field).is_empty();
         let copy = win.tr("Copy\tCtrl+C", "Копіювати\tCtrl+C");
         menu.option(COPY, copy, false, some).mark("\u{e8c8}");
@@ -490,6 +594,7 @@ impl Files {
         match chosen {
             COPY => reader::copy(field),
             ALL => win.select_all(PREVIEW),
+            LINK => self.follow_link(win, &link.unwrap_or_default()),
             _ => {}
         }
         Ok(())

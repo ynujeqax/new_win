@@ -245,7 +245,7 @@ impl Hint {
         self.keyboard = false;
         self.dismiss(win);
         self.last = Some((id, msg.pt));
-        let named = (LIST..LABEL).contains(&id) || has_name(win, id);
+        let named = (LIST..LABEL).contains(&id) || id == PREVIEW || has_name(win, id);
         if hover && named && (off.is_some() || msg.hwnd == win.child(id)) {
             self.schedule(win, id, Some(msg.pt), DELAY);
         }
@@ -295,6 +295,17 @@ impl Files {
             return None;
         }
         let id = if id == 0 { win.focused() } else { id };
+        // A link says where it leads.
+        if id == PREVIEW {
+            let at = cursor.filter(|&pt| pt == pointer)?;
+            let (area, mut address) = controls::reader::link_at(win.child(id), at)?;
+            const MOST: usize = 90;
+            if let Some((end, _)) = address.char_indices().nth(MOST) {
+                address.truncate(end);
+                address.push('…');
+            }
+            return Some(Target::Name(area, address));
+        }
         if !(LIST..LABEL).contains(&id) {
             return self.name_target(win, id, cursor, pointer);
         }
