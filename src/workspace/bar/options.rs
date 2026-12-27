@@ -573,6 +573,7 @@ impl View {
     fn open_page(&mut self, win: &Window, page: u16, keyboard: bool) -> Result<Action> {
         let from = std::mem::replace(&mut self.page, page);
         let focus = if page == 0 { from } else { BACK };
+        self.panel.turns = true;
         self.render(win, focus, keyboard)?;
         Ok(Action::Stay)
     }

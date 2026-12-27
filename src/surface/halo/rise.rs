@@ -180,16 +180,14 @@ thread_local! {
     static GONE: RefCell<Vec<(HWND, Clock, Instant)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Right before the panel is hidden or destroyed.
-pub(super) fn fade(hwnd: HWND, state: &State) {
+/// Right before the panel is hidden or destroyed, or gets another size.
+pub(super) fn fade(hwnd: HWND, state: &State) -> Option<HWND> {
     let shadow = state.hwnd.get();
     let shown = !shadow.is_invalid() && unsafe { IsWindowVisible(shadow) }.as_bool();
     if !shown || state.way.borrow().is_some() || !moves() || hidden(hwnd, false) {
-        return;
+        return None;
     }
-    let Some(clock) = Clock::new(shadow, STEP, LATE) else {
-        return;
-    };
+    let clock = Clock::new(shadow, STEP, LATE)?;
     state.stale.set(true);
     with_dc(hwnd, |page| backed(hwnd, page, || follow(hwnd, state)));
     // The next time the panel gets another shadow.
@@ -200,6 +198,27 @@ pub(super) fn fade(hwnd: HWND, state: &State) {
         let _ = SetWindowSubclass(shadow, Some(fading), SUBCLASS, 0);
         // The window that is active next comes to the front and would cover it.
         let _ = SetWindowPos(shadow, Some(HWND_TOPMOST), 0, 0, 0, 0, still);
+    }
+    Some(shadow)
+}
+
+/// The panel has its new size, so its old picture can go. Below a larger one it
+/// stays until nothing shines through, and takes the clicks that the panel
+/// would get.
+pub(super) fn part(old: HWND, state: &State, larger: bool) {
+    let wait = if larger { SOLID } else { 0.0 };
+    GONE.with_borrow_mut(|gone| {
+        for (_, _, start) in gone.iter_mut().filter(|g| g.0 == old) {
+            *start = Instant::now() + LONG.mul_f32(wait);
+        }
+    });
+    if larger {
+        let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        unsafe {
+            let style = GetWindowLongW(old, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as i32);
+            SetWindowLongW(old, GWL_EXSTYLE, style);
+            let _ = SetWindowPos(old, Some(state.hwnd.get()), 0, 0, 0, 0, still);
+        }
     }
 }
 

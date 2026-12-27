@@ -490,6 +490,7 @@ impl View {
             self.data.peak = None;
         }
         self.page = page;
+        self.panel.turns = true;
         self.render(win, focus, keyboard)?;
         self.refresh(win);
         Ok(())
@@ -531,6 +532,7 @@ impl View {
                     .collect();
                 if !self.reset.is_empty() {
                     self.page = Page::Reset;
+                    self.panel.turns = true;
                     self.render(win, CANCEL, keyboard)?;
                 }
             }

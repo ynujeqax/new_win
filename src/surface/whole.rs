@@ -74,24 +74,41 @@ pub fn refresh(hwnd: HWND) {
     all(hwnd, size(hwnd), |_| {});
 }
 
+/// The same as `resize` for a panel, but softly. A new `page` that is larger
+/// comes over the old one.
+pub fn turn(hwnd: HWND, to: RECT, shapes: &[Shape], page: bool) {
+    let mut from = RECT::default();
+    let _ = unsafe { GetWindowRect(hwnd, &mut from) };
+    let within = |a: RECT, b: RECT| {
+        a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom
+    };
+    let larger = within(from, to);
+    let soft = !halo::covered(hwnd) && if larger { page } else { within(to, from) };
+    if !soft || !halo::swap(hwnd, larger, || set(hwnd, to, shapes)) {
+        resize(hwnd, to, shapes);
+    }
+}
+
+fn set(hwnd: HWND, to: RECT, shapes: &[Shape]) {
+    let (w, h) = (to.right - to.left, to.bottom - to.top);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
+    halo::expect(hwnd, shapes);
+    let _ = unsafe { SetWindowPos(hwnd, None, to.left, to.top, w, h, flags) };
+    halo::reshape(hwnd, shapes);
+}
+
 /// Gives the window another place, size and outline. The screen takes the size a frame earlier
 /// than what is painted after it, so for that time a finished picture of the
 /// window lies above it.
 pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
     halo::settle(hwnd);
     let size = (to.right - to.left, to.bottom - to.top);
-    let set = || unsafe {
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
-        halo::expect(hwnd, shapes);
-        let _ = SetWindowPos(hwnd, None, to.left, to.top, size.0, size.1, flags);
-        halo::reshape(hwnd, shapes);
-    };
     if halo::covered(hwnd) {
-        return set();
+        return set(hwnd, to, shapes);
     }
     halo::prepare(hwnd, shapes);
     let mut lid = None;
-    let place = |picture| unsafe {
+    let ready = |picture| unsafe {
         lid = Lid::new(hwnd, picture, to, shapes);
         // A whole frame of the screen is left for all steps.
         let _ = DwmFlush();
@@ -101,10 +118,10 @@ pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
             let _ = GetWindowRect(hwnd, &mut old);
             halo::tuck(hwnd, shapes, (to.left - old.left, to.top - old.top));
         }
-        set();
+        set(hwnd, to, shapes);
     };
     NEXT.set(Some((hwnd, size)));
-    all(hwnd, size, place);
+    all(hwnd, size, ready);
     NEXT.set(None);
     if lid.is_some() {
         unsafe {

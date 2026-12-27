@@ -554,6 +554,32 @@ pub fn dissolved(hwnd: HWND) {
     }
 }
 
+/// Gives a panel another size with `set`. A larger page comes over the old one,
+/// and a smaller one shows through it. False when nothing can move.
+pub fn swap(hwnd: HWND, larger: bool, set: impl FnOnce()) -> bool {
+    let Some(state) = state(hwnd, false) else {
+        return false;
+    };
+    let Some(old) = rise::fade(hwnd, state) else {
+        return false;
+    };
+    if larger {
+        cover(hwnd, true);
+        set();
+        rise(hwnd, 0);
+        uncover(hwnd);
+    } else {
+        // The old picture is on the screen before anything changes below it.
+        let _ = unsafe { DwmFlush() };
+        set();
+        draw(hwnd);
+        // The screen takes the size a frame earlier than what is painted.
+        let _ = unsafe { DwmFlush() };
+    }
+    rise::part(old, state, larger);
+    true
+}
+
 /// A window that is still coming is there at once.
 pub fn settle(hwnd: HWND) {
     if let Some(state) = state(hwnd, false) {

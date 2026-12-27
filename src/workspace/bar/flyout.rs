@@ -436,8 +436,8 @@ pub struct Panel {
     max_scroll: i32,
     /// Shown during a drag of another program, which keeps the foreground.
     pub passive: bool,
-    /// The next update is another page of the same size: it comes through the
-    /// one before, as the pages of a window do.
+    /// The next update is another page: it comes through the one
+    /// before, as the pages of a window do.
     pub turns: bool,
     /// How far below its place it starts to appear. None is there at once.
     pub rises: Option<i32>,
@@ -591,7 +591,8 @@ impl Panel {
             return Ok(());
         }
         let shown = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
-        let turns = turns && shown && !resize;
+        let page = turns && shown;
+        let turns = page && !resize;
         if turns {
             surface::halo::dissolve(self.hwnd);
         }
@@ -662,7 +663,7 @@ impl Panel {
                 match parts {
                     _ if resize => {
                         let shape = surface::halo::Shape::all((width, height), win.px(32));
-                        surface::whole::resize(self.hwnd, loc, &[shape]);
+                        surface::whole::turn(self.hwnd, loc, &[shape], page);
                     }
                     None => surface::whole::refresh(self.hwnd),
                     Some(parts) => {
