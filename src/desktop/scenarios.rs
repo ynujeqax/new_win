@@ -1105,7 +1105,7 @@ fn a_reminder_is_kept_from_its_words() -> Result<()> {
         let one = kept.iter().next().unwrap();
         assert_eq!(
             (one.at.clock().as_str(), one.text.as_str()),
-            ("10:00", "Call Ann")
+            (new_win::native::clock::at(600).as_str(), "Call Ann")
         );
         Ok(())
     })

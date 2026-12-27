@@ -86,7 +86,17 @@ fn alone(text: String) -> String {
 pub fn moment(seconds: u64, uk: bool) -> Option<String> {
     let (date, here) = here(seconds)?;
     let date = date_text(date, uk, w!("d MMMM yyyy"));
-    Some(format!("{date}, {:02}:{:02}", here.wHour, here.wMinute))
+    Some(format!("{date}, {}", time_text(&here, false)))
+}
+
+/// A minute of any day as Windows writes it: "15:30" or "3:30 PM".
+pub fn at(minute: u16) -> String {
+    let time = SYSTEMTIME {
+        wHour: minute / 60,
+        wMinute: minute % 60,
+        ..Default::default()
+    };
+    time_text(&time, false)
 }
 
 /// The time between two moments in seconds since 1970. Up to an hour ago only
@@ -95,9 +105,9 @@ pub fn moment(seconds: u64, uk: bool) -> Option<String> {
 pub fn span(from: u64, to: u64, uk: bool, near: bool) -> Option<String> {
     let text = |seconds, day: bool| {
         let (date, at) = here(seconds)?;
-        let clock = format!("{:02}:{:02}", at.wHour, at.wMinute);
+        let clock = time_text(&at, near);
         Some(match (near, day) {
-            (true, _) => format!("{clock}:{:02}", at.wSecond),
+            (true, _) => clock,
             (false, true) => format!("{}, {clock}", date_text(date, uk, w!("d MMM"))),
             (false, false) => clock,
         })
@@ -116,7 +126,7 @@ pub fn mark(seconds: u64, uk: bool, days: bool) -> Option<String> {
     Some(if days {
         date_text(date, uk, w!("d MMM"))
     } else {
-        format!("{:02}:{:02}", at.wHour, at.wMinute)
+        time_text(&at, false)
     })
 }
 
@@ -198,7 +208,7 @@ pub fn written(uk: bool) -> Vec<String> {
     });
     let long = Date::new(now.wYear, now.wMonth, now.wDay).map(|date| {
         let date = date_text(date, uk, w!("d MMMM yyyy"));
-        format!("{date}, {:02}:{:02}", now.wHour, now.wMinute)
+        format!("{date}, {}", time_text(&now, false))
     });
     short.into_iter().chain(long).collect()
 }
@@ -229,13 +239,7 @@ pub fn invalidate() {
     }
 }
 
-/// The time now as the program writes it itself, whatever the format of Windows.
-pub fn time() -> String {
-    let now = unsafe { GetLocalTime() };
-    format!("{:02}:{:02}", now.wHour, now.wMinute)
-}
-
-/// The same as seconds since midnight.
+/// The time now as seconds since midnight.
 pub fn second() -> u32 {
     let now = unsafe { GetLocalTime() };
     let [hour, minute, second] = [now.wHour, now.wMinute, now.wSecond].map(u32::from);
@@ -249,10 +253,22 @@ pub fn now() -> Option<(Date, u16)> {
     Some((day, now.wHour * 60 + now.wMinute))
 }
 
-/// The time as Windows writes it.
-fn time_text(time: &SYSTEMTIME) -> String {
+/// The time as Windows writes it, with 12 or 24 hours.
+pub(super) fn time_text(time: &SYSTEMTIME, seconds: bool) -> String {
     let null = PCWSTR::null();
-    value(|out| unsafe { GetTimeFormatEx(null, TIME_NOSECONDS, Some(time), null, Some(out)) })
+    let flags = match seconds {
+        true => TIME_FORMAT_FLAGS(0),
+        false => TIME_NOSECONDS,
+    };
+    // Only the time counts, but the day has to be a real one.
+    let time = SYSTEMTIME {
+        wYear: 2026,
+        wMonth: 1,
+        wDay: 1,
+        wDayOfWeek: 4,
+        ..*time
+    };
+    value(|out| unsafe { GetTimeFormatEx(null, flags, Some(&time), null, Some(out)) })
         .unwrap_or_else(|| format!("{:02}:{:02}", time.wHour, time.wMinute))
 }
 
@@ -289,7 +305,7 @@ fn by(
     let ((there, a), (_, b)) = (at(Some(&zone_of(zone)?))?, at(here)?);
     Some(Elsewhere {
         day: Date::new(there.wYear, there.wMonth, there.wDay)?,
-        time: time_text(&there),
+        time: time_text(&there, false),
         ahead: (a - b) as i32,
         days: (a.div_euclid(DAY) - b.div_euclid(DAY)) as i32,
     })
@@ -317,7 +333,7 @@ pub fn local(uk: bool) -> Option<Reading> {
     }
     let result = Reading {
         today: date,
-        clock: time_text(&now),
+        clock: time_text(&now, false),
         date: date_text(date, uk, w!("ddd, d MMM")),
     };
     *cache = Some((key, result.clone()));
@@ -334,6 +350,27 @@ mod tests {
         assert!(moment(noon, true).unwrap().ends_with(&clock));
         let day = mark(noon, true, true).unwrap();
         assert!(day.starts_with("20") && !day.contains(':'), "{day}");
+    }
+
+    #[test]
+    fn every_time_is_written_as_the_clock_of_windows() {
+        // One reading can be on each side of a full minute.
+        let same = (0..3).any(|_| {
+            let now = unsafe { GetLocalTime() };
+            invalidate();
+            local(false).unwrap().clock == at(now.wHour * 60 + now.wMinute)
+        });
+        assert!(same);
+        let noon = 1_766_232_015;
+        let (_, here) = here(noon).unwrap();
+        let minute = at(here.wHour * 60 + here.wMinute);
+        assert_eq!(mark(noon, false, false).unwrap(), minute);
+        let near = span(noon, noon, false, true).unwrap();
+        assert!(
+            near.contains("15") && near.len() >= minute.len() + 3,
+            "{near}"
+        );
+        assert!(at(0) != at(720) && at(65) != at(785));
     }
 
     #[test]

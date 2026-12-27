@@ -1116,7 +1116,11 @@ mod tests {
         m.render_performance(&win);
         pin(&mut m);
         assert_eq!(win.value(ROWS), "demo.exe, 1 min");
-        assert!(win.value(SIDE).contains(":00 – "), "{}", win.value(SIDE));
+        let hour = |n: u64| (usage::hour() + n) * 3600;
+        let ago = |n| clock::span(hour(0) - n, hour(1) - n, win.uk(), false).unwrap();
+        let title = win.value(SIDE);
+        // The hour can end while the test runs.
+        assert!([0, 3600].map(ago).contains(&title), "{title}");
         assert!(win.placed(SINCE).is_none());
         Ok(())
     }

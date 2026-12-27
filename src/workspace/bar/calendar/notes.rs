@@ -116,9 +116,12 @@ impl Notes {
         let (year, month, day) = one.at.day.ymd();
         let when = match (one.again, Moment::now()) {
             (Again::Never, _) | (_, None) => {
-                format!("{day}.{month:02}.{year} {}", one.at.clock())
+                format!("{day}.{month:02}.{year} {}", one.at.typed())
             }
-            (_, Some(now)) => one.written(now, win.uk()),
+            (_, Some(now)) => {
+                let (said, typed) = (one.at.clock(), one.at.typed());
+                one.written(now, win.uk()).replace(&said, &typed)
+            }
         };
         self.write(format!("{when} {}", one.text).trim_end());
         self.changes = Some(one);
@@ -250,6 +253,13 @@ impl Notes {
             v.push(cross.button(CROSS + n as u16, remove));
         }
         if count == 0 {
+            let typed = |minute| {
+                Moment {
+                    day: self.day,
+                    minute,
+                }
+                .typed()
+            };
             let lines = [
                 win.tr("Nothing to be reminded of", "Поки що нагадувань немає"),
                 win.tr(
@@ -257,9 +267,17 @@ impl Notes {
                     "Напишіть, що й коли, наприклад:",
                 ),
                 win.tr("tea in 20 min", "чай через 20 хв"),
-                win.tr("meeting on Friday at 14:30", "зустріч у п’ятницю о 14:30"),
+                &format!(
+                    "{} {}",
+                    win.tr("meeting on Friday at", "зустріч у п’ятницю о"),
+                    typed(870)
+                ),
                 win.tr("Ann’s birthday 5 May", "день народження Олі 5 травня"),
-                win.tr("a walk every day at 18:00", "прогулянка щодня о 18:00"),
+                &format!(
+                    "{} {}",
+                    win.tr("a walk every day at", "прогулянка щодня о"),
+                    typed(1080)
+                ),
             ];
             let mut y = TOP + 2;
             for (n, text) in lines.into_iter().enumerate() {

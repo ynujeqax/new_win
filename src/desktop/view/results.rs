@@ -177,7 +177,7 @@ fn item(
                 }
                 timer::Length::Until(at) => {
                     let until = tr("Timer until", "Таймер до");
-                    format!("{until} {:02}:{:02}", at / 60, at % 60)
+                    format!("{until} {}", new_win::native::clock::at(at as u16))
                 }
             };
             if !asked.name.is_empty() {

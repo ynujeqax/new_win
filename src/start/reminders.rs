@@ -52,7 +52,18 @@ impl Moment {
     }
 
     pub fn clock(self) -> String {
-        format!("{:02}:{:02}", self.minute / 60, self.minute % 60)
+        clock::at(self.minute)
+    }
+
+    /// The same for a field, which has to understand it again: some languages
+    /// have their own words for the halves of a day.
+    pub fn typed(self) -> String {
+        let said = self.clock();
+        let read = fold(&said);
+        match timer::moment(&read) {
+            Some((timer::Length::Until(at), "")) if at == u32::from(self.minute) => said,
+            _ => format!("{:02}:{:02}", self.minute / 60, self.minute % 60),
+        }
     }
 
     /// The day as people say it: «Tomorrow, 10:00», «12 Jan, 10:00».
@@ -538,7 +549,25 @@ mod tests {
     fn ask(text: &str) -> Option<(String, String)> {
         let found = parse(text, now())?;
         let (_, month, day) = found.at.day.ymd();
-        Some((format!("{day}.{month} {}", found.at.clock()), found.text))
+        let (hour, minute) = (found.at.minute / 60, found.at.minute % 60);
+        Some((format!("{day}.{month} {hour:02}:{minute:02}"), found.text))
+    }
+
+    /// "Tomorrow, 10:00" with the time as Windows writes it here.
+    fn here(written: &str) -> String {
+        let (day, time) = written.rsplit_once(", ").unwrap();
+        let (hour, minute) = time.split_once(':').unwrap();
+        let minute = hour.parse::<u16>().unwrap() * 60 + minute.parse::<u16>().unwrap();
+        format!("{day}, {}", clock::at(minute))
+    }
+
+    #[test]
+    fn a_field_understands_every_time_that_is_written_into_it() {
+        for minute in [0, 5, 59, 60, 719, 720, 725, 785, 1439] {
+            let one = moment(2027, 1, 12, minute);
+            let again = on_day(&format!("{} tea", one.typed()), now(), one.day);
+            assert_eq!(again.unwrap().at, one, "{}", one.typed());
+        }
     }
 
     #[test]
@@ -609,6 +638,7 @@ mod tests {
             assert_eq!(ask(text), Some((at.to_owned(), name.to_owned())), "{text}");
             let one = parse(text, now()).unwrap();
             let uk = text.starts_with('н');
+            let written = here(written);
             assert_eq!(one.written(now(), uk), written);
             // The field of the calendar takes the same words again.
             let again = on_day(&format!("{written} {name}"), now(), now().day);
@@ -786,11 +816,11 @@ mod tests {
     #[test]
     fn a_moment_is_written_as_people_say_it() {
         let text = |at: Moment| at.written(now(), false);
-        assert_eq!(text(moment(2026, 12, 28, 600)), "Tomorrow, 10:00");
-        assert_eq!(text(moment(2026, 12, 26, 65)), "Yesterday, 01:05");
-        assert_eq!(text(moment(2026, 12, 30, 600)), "Wed, 30 Dec, 10:00");
-        assert_eq!(text(moment(2027, 1, 12, 600)), "Tue, 12 Jan, 10:00");
-        assert_eq!(text(moment(2027, 12, 12, 600)), "12 Dec 2027, 10:00");
+        assert_eq!(text(moment(2026, 12, 28, 600)), here("Tomorrow, 10:00"));
+        assert_eq!(text(moment(2026, 12, 26, 65)), here("Yesterday, 01:05"));
+        assert_eq!(text(moment(2026, 12, 30, 600)), here("Wed, 30 Dec, 10:00"));
+        assert_eq!(text(moment(2027, 1, 12, 600)), here("Tue, 12 Jan, 10:00"));
+        assert_eq!(text(moment(2027, 12, 12, 600)), here("12 Dec 2027, 10:00"));
         assert_eq!(now().until(moment(2026, 12, 28, 0)), 820);
         assert_eq!(now().after(820), Some(moment(2026, 12, 28, 0)));
     }
