@@ -171,7 +171,7 @@ enum PressedTarget {
     Command(Command),
     Window(tasks::Target),
     Site(String),
-    Timer(u32),
+    Timer(new_win::start::timer::Asked),
 }
 
 struct Ui {
@@ -515,8 +515,12 @@ impl Ui {
                 let site = site.clone();
                 self.perform(move || cfg!(test) || shell::open_uri(site.url()).is_ok());
             }
-            Some(Slot::Timer(seconds)) => {
-                self.perform(move || cfg!(test) || tasks::start_timer(seconds));
+            Some(Slot::Timer(asked)) => {
+                let asked = asked.clone();
+                self.perform(move || {
+                    let seconds = asked.length.seconds(new_win::native::clock::second());
+                    cfg!(test) || tasks::start_timer(seconds, &asked.name)
+                });
             }
             _ => {}
         }
@@ -940,7 +944,7 @@ impl Ui {
             Slot::Name(candidate) => PressedTarget::Name(self.paths.revision(), candidate.clone()),
             Slot::Window(task, _) => PressedTarget::Window(task.target),
             Slot::Site(site) => PressedTarget::Site(site.url().into()),
-            Slot::Timer(seconds) => PressedTarget::Timer(seconds),
+            Slot::Timer(asked) => PressedTarget::Timer(asked.clone()),
         })
     }
 

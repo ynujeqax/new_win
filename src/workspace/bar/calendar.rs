@@ -2,7 +2,7 @@ use super::{
     flyout::{self, Item, Style},
     *,
 };
-use crate::theme::size;
+use crate::{theme::size, workspace::controls};
 use new_win::{
     native::clock,
     taskbar::calendar::{Calendar, Date, WEEKS},
@@ -13,6 +13,16 @@ const NEXT: u16 = PREV + 1;
 const TODAY: u16 = PREV + 2;
 const DAY: u16 = PREV + 3;
 const FINAL_DAY: u16 = DAY + WEEKS * 7 - 1;
+const HEAD: u16 = FINAL_DAY + 1;
+pub(super) const TIMERS: u16 = HEAD + 1;
+/// The months of a year, or as many years.
+const PART: u16 = TIMERS + 1;
+const PARTS: u16 = 12;
+const FINAL_PART: u16 = PART + PARTS - 1;
+/// They fill the place of the days: the first one, the steps and the columns.
+const CORNER: [i32; 2] = [20, 67];
+const APART: [i32; 2] = [108, 73];
+const ACROSS: u16 = 3;
 
 /// The first day, and from one day to the next. The place of a day is the same
 /// in every month, and so are the panel and its arrows under the pointer.
@@ -22,35 +32,128 @@ const STEP: [i32; 2] = [46, 43];
 const LINE: i32 = FIRST[1] + STEP[1] * WEEKS as i32 + 11;
 const SIZE: (i32, i32) = (360, LINE + 65);
 
-fn items(win: &Window, c: &Calendar) -> Vec<Item> {
-    let uk = win.uk();
-    let mut v = Vec::with_capacity(57);
-    v.push(Item::label(
-        [20, 17, 253, 22],
-        Style::Heading,
-        clock::month(c.selected, uk),
-    ));
-    for (id, x, mark, name, delta) in [
-        (
-            PREV,
-            286,
-            "\u{e76b}",
-            win.tr("Previous month", "Попередній місяць"),
-            -1,
+/// A click on the heading goes from the days to the months and the years.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Days,
+    Months,
+    Years,
+}
+
+impl Page {
+    /// How many months an arrow goes.
+    fn step(self) -> i16 {
+        match self {
+            Self::Days => 1,
+            Self::Months => 12,
+            Self::Years => 12 * PARTS as i16,
+        }
+    }
+
+    fn arrows(self, win: &Window) -> [&'static str; 2] {
+        match self {
+            Self::Days => [
+                win.tr("Previous month", "Попередній місяць"),
+                win.tr("Next month", "Наступний місяць"),
+            ],
+            Self::Months => [
+                win.tr("Previous year", "Попередній рік"),
+                win.tr("Next year", "Наступний рік"),
+            ],
+            Self::Years => [
+                win.tr("Earlier years", "Раніші роки"),
+                win.tr("Later years", "Пізніші роки"),
+            ],
+        }
+    }
+
+    /// The month or the year in one of the twelve places.
+    fn part(self, c: &Calendar, n: u16) -> Option<Date> {
+        let (year, month, _) = c.selected.ymd();
+        match self {
+            Self::Days => None,
+            Self::Months => Date::new(year, n + 1, 1),
+            Self::Years => Date::new(year - year % PARTS + n, month, 1),
+        }
+    }
+}
+
+/// Before the days: where the time is and the way to another one.
+fn head(win: &Window, c: &Calendar, page: Page) -> Vec<Item> {
+    let year = c.selected.ymd().0;
+    let (title, wider) = match page {
+        Page::Days => (
+            clock::month(c.selected, win.uk()),
+            win.tr("Choose a month", "Вибрати місяць"),
         ),
-        (
-            NEXT,
-            316,
-            "\u{e76c}",
-            win.tr("Next month", "Наступний місяць"),
-            1,
-        ),
-    ] {
-        if c.selected.month_by(delta).is_some() {
+        Page::Months => (year.to_string(), win.tr("Choose a year", "Вибрати рік")),
+        Page::Years => {
+            let first = year - year % PARTS;
+            let back = win.tr("Back to the days", "Назад до днів");
+            (format!("{first} – {}", first + PARTS - 1), back)
+        }
+    };
+    let wide = controls::themed(|t, dpi, _| {
+        let wide = crate::ink::measure(t.heading, &title).map_or(180, |(w, _)| w);
+        (wide * 96 + dpi as i32 - 1) / dpi as i32
+    }) + 36;
+    let mut v = Vec::with_capacity(60);
+    let head = Item::label(
+        [12, 13, wide, 30],
+        Style::Title(page == Page::Years),
+        &title,
+    );
+    v.push(head.button(HEAD, format!("{title} · {wider}")));
+    let marks = [(PREV, 286, "\u{e76b}", -1), (NEXT, 316, "\u{e76c}", 1)];
+    for ((id, x, mark, way), name) in marks.into_iter().zip(page.arrows(win)) {
+        if c.selected.month_by(way * page.step()).is_some() {
             // Their grounds are 26 wide, so 4 is between them.
             v.push(Item::label([x, 13, 30, 30], Style::Glyph(15), mark).button(id, name));
         }
     }
+    v
+}
+
+/// The twelve months or years.
+fn parts(win: &Window, c: &Calendar, page: Page) -> impl Iterator<Item = Item> {
+    let same = move |a: Date, b: Date| {
+        let ((ay, am, _), (by, bm, _)) = (a.ymd(), b.ymd());
+        ay == by && (am == bm || page == Page::Years)
+    };
+    (0..PARTS).filter_map(move |n| {
+        let date = page.part(c, n)?;
+        let name = match page {
+            Page::Years => date.ymd().0.to_string(),
+            _ => clock::month_name(date, win.uk()),
+        };
+        let (column, row) = (i32::from(n % ACROSS), i32::from(n / ACROSS));
+        let place = [
+            CORNER[0] + APART[0] * column,
+            CORNER[1] + APART[1] * row,
+            APART[0] - size::APART,
+            APART[1] - size::APART,
+        ];
+        let style = Style::Period {
+            current: same(date, c.today),
+            selected: same(date, c.selected),
+        };
+        Some(Item::label(place, style, &name).button(PART + n, name))
+    })
+}
+
+fn items(win: &Window, c: &Calendar, page: Page) -> Vec<Item> {
+    let mut v = head(win, c, page);
+    match page {
+        Page::Days => v.extend(days(win, c)),
+        _ => v.extend(parts(win, c, page)),
+    }
+    v.extend(foot(win, c));
+    v
+}
+
+fn days(win: &Window, c: &Calendar) -> Vec<Item> {
+    let uk = win.uk();
+    let mut v = Vec::with_capacity(49);
     for i in 0..7 {
         v.push(Item::label(
             [20 + STEP[0] * i32::from(i), 67, 44, 18],
@@ -89,21 +192,27 @@ fn items(win: &Window, c: &Calendar) -> Vec<Item> {
             .button(DAY + i, name),
         );
     }
-    v.push(Item::label([20, LINE, 320, 1], Style::Rule, ""));
-    v.push(Item::label(
-        [20, LINE + 11, 240, 20],
-        Style::Text,
-        clock::long_date(c.selected, uk),
-    ));
-    v.push(Item::label(
-        [20, LINE + 32, 240, 18],
-        Style::Muted,
-        about(win, c),
-    ));
+    v
+}
+
+/// The chosen day in words, the way back to today and the timers.
+fn foot(win: &Window, c: &Calendar) -> Vec<Item> {
+    let mut v = vec![
+        Item::label([20, LINE, 320, 1], Style::Rule, ""),
+        Item::label(
+            [20, LINE + 11, 208, 20],
+            Style::Text,
+            clock::long_date(c.selected, win.uk()),
+        ),
+        Item::label([20, LINE + 32, 208, 18], Style::Muted, about(win, c)),
+    ];
     if c.selected != c.today {
         let today = win.tr("Today", "Сьогодні");
-        v.push(Item::label([269, LINE + 15, 72, 32], Style::Link, today).button(TODAY, today));
+        v.push(Item::label([232, LINE + 15, 72, 32], Style::Link, today).button(TODAY, today));
     }
+    let timers = win.tr("Timers", "Таймери");
+    let place = [310, LINE + 15, 32, 32];
+    v.push(Item::label(place, Style::Tool(17), "\u{e916}").button(TIMERS, timers));
     v
 }
 
@@ -131,16 +240,23 @@ fn about(win: &Window, c: &Calendar) -> String {
 pub struct View {
     pub panel: flyout::Panel,
     state: Calendar,
+    page: Page,
     wheel: i32,
 }
 
 impl View {
     fn selected(&self) -> u16 {
-        DAY + self.state.slot(self.state.selected)
+        let (year, month, _) = self.state.selected.ymd();
+        match self.page {
+            Page::Days => DAY + self.state.slot(self.state.selected),
+            Page::Months => PART + month - 1,
+            Page::Years => PART + year % PARTS,
+        }
     }
     pub fn render(&mut self, win: &Window, focus: u16, keyboard: bool) -> Result<()> {
-        let v = items(win, &self.state);
-        let focus = if matches!(focus, PREV | NEXT | TODAY) && self.available(focus) {
+        let v = items(win, &self.state, self.page);
+        let own = matches!(focus, PREV | NEXT | TODAY | HEAD | TIMERS);
+        let focus = if own && self.available(focus) {
             focus
         } else {
             self.selected()
@@ -149,11 +265,14 @@ impl View {
     }
     fn available(&self, id: u16) -> bool {
         match id {
-            PREV => self.state.selected.month_by(-1).is_some(),
-            NEXT => self.state.selected.month_by(1).is_some(),
+            PREV => self.month_by(-1).is_some(),
+            NEXT => self.month_by(1).is_some(),
             TODAY => self.state.selected != self.state.today,
             _ => true,
         }
+    }
+    fn month_by(&self, way: i16) -> Option<Date> {
+        self.state.selected.month_by(way * self.page.step())
     }
     pub fn midnight(&mut self, win: &Window, day: Date) -> Result<()> {
         if day != self.state.today {
@@ -162,23 +281,52 @@ impl View {
         }
         Ok(())
     }
-    /// The wheel turns the months.
+    /// The wheel turns the months, or what the page shows.
     pub fn scroll(&mut self, win: &Window, delta: i16) -> Result<()> {
         self.wheel += i32::from(delta);
         let steps = self.wheel / 120;
         self.wheel %= 120;
         let id = if steps > 0 { PREV } else { NEXT };
         if steps != 0 && self.available(id) {
-            self.state.page(-steps as i16);
+            self.state.page(-steps as i16 * self.page.step());
             self.render(win, self.selected(), false)?;
         }
         Ok(())
     }
+    /// Back to the days, true if they were not there.
+    pub fn back(&mut self, win: &Window) -> Result<bool> {
+        let before = std::mem::replace(&mut self.page, Page::Days);
+        if before != Page::Days {
+            self.render(win, self.selected(), self.panel.keyboard())?;
+        }
+        Ok(before != Page::Days)
+    }
     pub fn click(&mut self, win: &Window, id: u16, keyboard: bool) -> Result<()> {
         match id {
-            PREV => self.state.page(-1),
-            NEXT => self.state.page(1),
-            TODAY => self.state.reset(),
+            PREV => self.state.page(-self.page.step()),
+            NEXT => self.state.page(self.page.step()),
+            TODAY => {
+                self.page = Page::Days;
+                self.state.reset()
+            }
+            HEAD => {
+                self.page = match self.page {
+                    Page::Days => Page::Months,
+                    Page::Months => Page::Years,
+                    Page::Years => Page::Days,
+                }
+            }
+            PART..=FINAL_PART => {
+                let Some(date) = self.page.part(&self.state, id - PART) else {
+                    return Ok(());
+                };
+                self.state.turn(date.ymd().0, date.ymd().1);
+                self.page = match self.page {
+                    Page::Years => Page::Months,
+                    _ => Page::Days,
+                };
+                return self.render(win, self.selected(), keyboard);
+            }
             DAY..=FINAL_DAY => self.state.choose(self.state.cell(id - DAY)),
             _ => return Ok(()),
         }
@@ -189,7 +337,7 @@ impl View {
         let col = self.state.column(selected) as i16;
         let jump = match key {
             VK_TAB => {
-                let mut order = vec![PREV, NEXT, self.selected(), TODAY];
+                let mut order = vec![HEAD, PREV, NEXT, self.selected(), TODAY, TIMERS];
                 order.retain(|id| self.available(*id));
                 self.panel.tab(win, &order, shift);
                 return Ok(true);
@@ -199,10 +347,23 @@ impl View {
                 return Ok(true);
             }
             VK_PRIOR | VK_NEXT => {
-                self.state.page(if key == VK_PRIOR { -1 } else { 1 });
+                let way = if key == VK_PRIOR { -1 } else { 1 };
+                self.state.page(way * self.page.step());
                 self.render(win, self.selected(), true)?;
                 return Ok(true);
             }
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if self.page != Page::Days => {
+                let one = if self.page == Page::Months { 1 } else { 12 };
+                self.state.page(match key {
+                    VK_LEFT => -one,
+                    VK_RIGHT => one,
+                    VK_UP => -one * ACROSS as i16,
+                    _ => one * ACROSS as i16,
+                });
+                self.render(win, self.selected(), true)?;
+                return Ok(true);
+            }
+            _ if self.page != Page::Days => return Ok(false),
             VK_LEFT => -1,
             VK_RIGHT => 1,
             VK_UP => -7,
@@ -232,6 +393,7 @@ impl Bar {
         let mut view = View {
             panel,
             state: Calendar::new(today, clock::week_start()),
+            page: Page::Days,
             wheel: 0,
         };
         view.render(win, view.selected(), false)?;
@@ -290,6 +452,25 @@ mod tests {
         assert_eq!(r.right, p(2560) - p(12));
         assert_eq!(r.bottom, p(1392) - p(12));
         assert_eq!(view.panel.focused(), DAY + 20);
+        // Each month has its place, and a click goes back to its days.
+        view.click(&win, HEAD, false)?;
+        assert_eq!((view.page, view.panel.focused()), (Page::Months, HEAD));
+        assert!(view.key(&win, VK_UP, false)?);
+        assert_eq!(view.state.selected, day(9, 20));
+        view.click(&win, HEAD, false)?;
+        assert_eq!((view.page, view.panel.focused()), (Page::Years, HEAD));
+        view.click(&win, NEXT, false)?;
+        assert_eq!(view.state.selected, Date::new(2038, 9, 20).unwrap());
+        view.click(&win, PREV, false)?;
+        view.click(&win, PART + 11, false)?;
+        assert_eq!(view.page, Page::Months);
+        view.click(&win, PART + 1, false)?;
+        assert_eq!(view.state.selected, Date::new(2027, 2, 20).unwrap());
+        assert_eq!((view.page, rect(hwnd)), (Page::Days, r));
+        view.click(&win, HEAD, false)?;
+        assert!(view.back(&win)? && !view.back(&win)?);
+        view.state = Calendar::new(day(12, 20), 0);
+        view.render(&win, 0, false)?;
         assert!(view.key(&win, VK_TAB, true)?);
         assert_eq!(view.panel.focused(), NEXT);
         assert!(view.key(&win, VK_TAB, false)?);

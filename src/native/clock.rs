@@ -68,6 +68,11 @@ fn date_text(date: Date, uk: bool, format: PCWSTR) -> String {
 pub fn month(date: Date, uk: bool) -> String {
     alone(date_text(date, uk, w!("MMMM yyyy")))
 }
+/// The same without its year.
+pub fn month_name(date: Date, uk: bool) -> String {
+    // Without a day the name of the month stands in its first case.
+    alone(date_text(date, uk, w!("MMMM")))
+}
 /// Ukrainian names of months and days begin with a small letter, but not in a
 /// line of their own.
 fn alone(text: String) -> String {
@@ -219,6 +224,13 @@ pub fn invalidate() {
 pub fn time() -> String {
     let now = unsafe { GetLocalTime() };
     format!("{:02}:{:02}", now.wHour, now.wMinute)
+}
+
+/// The same as seconds since midnight.
+pub fn second() -> u32 {
+    let now = unsafe { GetLocalTime() };
+    let [hour, minute, second] = [now.wHour, now.wMinute, now.wSecond].map(u32::from);
+    (hour * 60 + minute) * 60 + second
 }
 
 pub fn local(uk: bool) -> Option<Reading> {

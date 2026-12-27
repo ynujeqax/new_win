@@ -155,9 +155,20 @@ fn item(
             c.hint = true;
             Reason::Literal
         }
-        Slot::Timer(seconds) => {
-            let time = timer::written(seconds, uk);
-            c.text = format!("{} {time}", tr("Timer for", "Таймер на"));
+        Slot::Timer(asked) => {
+            c.text = match asked.length {
+                timer::Length::For(seconds) => {
+                    let time = timer::written(seconds, uk);
+                    format!("{} {time}", tr("Timer for", "Таймер на"))
+                }
+                timer::Length::Until(at) => {
+                    let until = tr("Timer until", "Таймер до");
+                    format!("{until} {:02}:{:02}", at / 60, at % 60)
+                }
+            };
+            if !asked.name.is_empty() {
+                c.text += &format!(" · {}", asked.name);
+            }
             c.mark = "\u{e916}";
             c.subtitle = tr("Counts down on the taskbar", "Відлік буде на панелі").into();
             Reason::Literal

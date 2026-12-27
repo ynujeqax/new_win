@@ -116,7 +116,7 @@ pub enum Event {
     Displays,
     Reveal,
     /// Start asks for a timer of so many seconds.
-    CountDown(u32),
+    CountDown(u32, String),
     /// There is something else in the clipboard.
     Copied,
     Navigation,
@@ -980,7 +980,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             tasks::LOCATIONS_CHANGED if !bar && !manager => emit(Event::LocationsChanged),
             tasks::PINS_CHANGED if bar => emit(Event::PinsChanged),
             tasks::REVEAL_BAR if bar => emit(Event::Reveal),
-            tasks::COUNT_DOWN if bar => emit(Event::CountDown(w.0 as u32)),
+            tasks::COUNT_DOWN if bar => emit(Event::CountDown(w.0 as u32, tasks::timer_name(l))),
             tasks::WITH_START if bar && w.0 == 0 => emit(Event::WithStart),
             // Here and not in the loop, or it would miss the frame of Start.
             tasks::WITH_START if bar => {

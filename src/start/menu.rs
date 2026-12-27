@@ -45,8 +45,8 @@ pub enum Slot<'a> {
     Command(Command, Reason),
     /// The query itself is an address.
     Site(&'a Site),
-    /// The query asks for a countdown of so many seconds.
-    Timer(u32),
+    /// The query asks for a countdown.
+    Timer(&'a timer::Asked),
 }
 impl<'a> Slot<'a> {
     pub fn app(self) -> Option<&'a App> {
@@ -152,7 +152,7 @@ pub struct Menu {
     #[cfg(windows)]
     windows: Vec<Task>,
     site: Option<Site>,
-    timer: Option<u32>,
+    timer: Option<timer::Asked>,
     catalog: bool,
     descending: bool,
     query: String,
@@ -583,7 +583,7 @@ impl Menu {
             #[cfg(windows)]
             Hit::Window(m) => Slot::Window(self.windows.get(m.index)?, m.reason),
             Hit::Site => Slot::Site(self.site.as_ref()?),
-            Hit::Timer => Slot::Timer(self.timer?),
+            Hit::Timer => Slot::Timer(self.timer.as_ref()?),
         })
     }
 

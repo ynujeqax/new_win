@@ -168,7 +168,7 @@ fn names(ui: &Ui) -> Vec<String> {
             Slot::Name(_) => "file".into(),
             Slot::Window(task, _) => task.label().into(),
             Slot::Site(site) => site.url().into(),
-            Slot::Timer(seconds) => format!("{seconds} s"),
+            Slot::Timer(asked) => format!("{} s", asked.length.seconds(0)),
         })
         .collect()
 }

@@ -33,6 +33,8 @@ const REST: Duration = Duration::from_millis(200);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Style {
     Heading,
+    /// A heading that opens a choice, and whether it closes it again.
+    Title(bool),
     Weekday,
     /// An icon with its side, and the same in a quiet colour.
     Glyph(i32),
@@ -109,6 +111,10 @@ pub enum Style {
     Meter(u8),
     /// A level that only shows itself.
     Bar(u8),
+    /// A time that runs, in large digits, and whether it stands still now.
+    Digits(bool),
+    /// How much of a timer is left.
+    Left(super::timers::Left),
     /// How much of the transfers is done.
     Progress(super::transfers::Progress),
     /// The same in words, on the right.
@@ -156,6 +162,11 @@ pub enum Style {
         current: bool,
         selected: bool,
         adjacent: bool,
+    },
+    /// A month or a year in the place of the days.
+    Period {
+        current: bool,
+        selected: bool,
     },
 }
 
@@ -283,7 +294,12 @@ struct Frame {
     keyboard: bool,
 }
 
-thread_local! {static FRAME:RefCell<Frame>=RefCell::default();}
+// The volume can come beside the card of a screenshot.
+thread_local! {static FRAMES: RefCell<HashMap<isize, Frame>> = RefCell::default();}
+
+fn framed<T>(panel: HWND, work: impl FnOnce(&mut Frame) -> T) -> T {
+    FRAMES.with_borrow_mut(|all| work(all.entry(panel.0 as isize).or_default()))
+}
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -446,11 +462,12 @@ impl Panel {
             let (wanted, system) = win.glass();
             let glass = surface::backdrop(hwnd, system);
             surface::glass::follow(hwnd, Some(surface::glass::CHANGED));
-            FRAME.set(Frame {
+            let frame = Frame {
                 glass,
                 own: (wanted && !glass).then_some(hwnd),
                 ..Default::default()
-            });
+            };
+            framed(hwnd, |f| *f = frame);
             Ok(Self {
                 hwnd,
                 from,
@@ -488,7 +505,7 @@ impl Panel {
             .iter()
             .filter(|item| item.id != 0 && (item.label.starts_with(sign) || more(item.style)));
         self.signs = signs.map(|item| item.id).collect();
-        let (resize, layout, changed, names, parts) = FRAME.with_borrow_mut(|frame| {
+        let (resize, layout, changed, names, parts) = framed(self.hwnd, |frame| {
             // The bar can get another height below an open panel.
             let changed = (frame.width, frame.height) != (width, height)
                 || frame.at.1 + frame.height != loc.bottom;
@@ -568,7 +585,7 @@ impl Panel {
                 if let Some(&hwnd) = self.children.get(&id) {
                     SetWindowTextW(hwnd, &name)?;
                 } else {
-                    let r = FRAME.with_borrow(|frame| {
+                    let r = framed(self.hwnd, |frame| {
                         let item = frame.items.iter().find(|item| item.id == id);
                         item.map_or_else(RECT::default, |item| item.bounds(win.dpi(), frame.scroll))
                     });
@@ -618,7 +635,7 @@ impl Panel {
                     }
                 }
             } else if !cfg!(test) && (free || IsWindowVisible(win.handle).as_bool()) {
-                if FRAME.with_borrow(|frame| frame.own.is_some()) {
+                if framed(self.hwnd, |frame| frame.own.is_some()) {
                     // The panel can grow later.
                     let top = win.bounds.get().top.min(loc.top);
                     surface::glass::arrive(self.hwnd, RECT { top, ..loc });
@@ -645,7 +662,7 @@ impl Panel {
 
     fn arrange(&self, win: &Window) -> Result<()> {
         let dpi = win.dpi();
-        let positions: Vec<_> = FRAME.with_borrow(|frame| {
+        let positions: Vec<_> = framed(self.hwnd, |frame| {
             frame
                 .items
                 .iter()
@@ -672,7 +689,7 @@ impl Panel {
 
     fn ensure_visible(&self, win: &Window, id: u16) -> bool {
         let dpi = win.dpi();
-        FRAME.with_borrow_mut(|f| {
+        framed(self.hwnd, |f| {
             let Some(item) = f.items.iter().find(|v| v.id == id) else {
                 return false;
             };
@@ -700,14 +717,14 @@ impl Panel {
         };
         let delta = if reverse { order.len() - 1 } else { 1 };
         let id = order[(index + delta) % order.len()];
-        FRAME.with_borrow_mut(|f| f.keyboard = true);
+        framed(self.hwnd, |f| f.keyboard = true);
         if self.ensure_visible(win, id) {
             let _ = self.arrange(win);
         }
         self.focus(id)
     }
     pub fn keyboard(&self) -> bool {
-        FRAME.with_borrow(|f| f.keyboard)
+        framed(self.hwnd, |f| f.keyboard)
     }
     pub fn child(&self, id: u16) -> Option<HWND> {
         self.children.get(&id).copied()
@@ -819,7 +836,7 @@ impl Panel {
         let mut r = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut r) }.ok()?;
         let inside = (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y);
-        let scroll = FRAME.with_borrow(|f| f.scroll);
+        let scroll = framed(self.hwnd, |f| f.scroll);
         let scale = |v: i32| v * 96 / win.dpi() as i32;
         inside.then(|| (scale(p.x - r.left), scale(p.y - r.top + scroll)))
     }
@@ -834,7 +851,7 @@ impl Panel {
         let step = self.wheel / 120;
         self.wheel %= 120;
         if step != 0 {
-            FRAME.with_borrow_mut(|f| {
+            framed(self.hwnd, |f| {
                 f.scroll = (f.scroll - step * win.px(43)).clamp(0, self.max_scroll)
             });
             let _ = self.arrange(win);
@@ -842,7 +859,7 @@ impl Panel {
     }
     pub fn pointer(&mut self, id: u16, msg: u32) {
         if msg == WM_LBUTTONDOWN {
-            FRAME.with_borrow_mut(|f| f.keyboard = false);
+            framed(self.hwnd, |f| f.keyboard = false);
             if self.children.contains_key(&id) {
                 self.focus = id;
             }
@@ -942,7 +959,7 @@ impl Drop for Panel {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
-        FRAME.set(Frame::default());
+        FRAMES.with_borrow_mut(|all| all.remove(&(self.hwnd.0 as isize)));
     }
 }
 

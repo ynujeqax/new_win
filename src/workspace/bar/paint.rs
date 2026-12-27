@@ -332,6 +332,45 @@ fn cell(dc: HDC, (x, y, w, h): (i32, i32, i32, i32), radius: i32, color: COLORRE
     crate::ink::rounded(dc, area, radius * 2, color);
 }
 
+/// Every digit in a place as wide as the widest one, so that a time does not
+/// tremble while it runs.
+fn places(font: HFONT, text: &str) -> impl Iterator<Item = (String, i32)> {
+    let wide =
+        move |c: char| crate::ink::measure(font, c.encode_utf8(&mut [0; 4])).map_or(8, |v| v.0);
+    let digit = ('0'..='9').map(wide).max().unwrap_or(8);
+    text.chars().map(move |c| {
+        let wide = if c.is_ascii_digit() { digit } else { wide(c) };
+        (c.to_string(), wide)
+    })
+}
+
+pub(super) fn digits_width(font: HFONT, text: &str) -> i32 {
+    places(font, text).map(|(_, wide)| wide).sum()
+}
+
+pub(super) fn digits(
+    dc: HDC,
+    r: RECT,
+    text: &str,
+    font: HFONT,
+    color: COLORREF,
+    align: DRAW_TEXT_FORMAT,
+) {
+    let free = r.right - r.left - digits_width(font, text);
+    let mut left = r.left + if align == DT_CENTER { free / 2 } else { 0 };
+    for (one, wide) in places(font, text) {
+        // A letter can be a little wider than its place.
+        let place = RECT {
+            left: left - 2,
+            right: left + wide + 2,
+            ..r
+        };
+        let how = DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX;
+        crate::ink::text(dc, place, &one, font, color, how);
+        left += wide;
+    }
+}
+
 /// One line for the button and the card. A pause ends it with two bars, a
 /// question breaks it, so that neither is told by its colour alone.
 pub(super) fn progress(
@@ -786,11 +825,22 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
                 );
                 text(0, cy, w, px(17), &item.detail, theme.hint, quiet, DT_CENTER);
             }
-            Role::Cpu | Role::Gpu | Role::Timer => {
+            Role::Timer => {
+                let color = tone(if item.alert { 0xffca89ff } else { 0xdfdfdfff });
+                mark(px(16), "\u{e916}", px(LOAD + 8), color);
+                let left = px(LOAD + 16);
+                let r = RECT {
+                    left,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                };
+                digits(dc, r, &b.label, theme.small, ink, DT_CENTER);
+            }
+            Role::Cpu | Role::Gpu => {
                 let (glyph, side, color) = match item.role {
                     Role::Cpu => ("\u{eea1}", 15, 0xbdb0ffff),
-                    Role::Timer if item.alert => ("\u{e916}", 16, 0xffca89ff),
-                    Role::Timer => ("\u{e916}", 16, 0xdfdfdfff),
+
                     _ => ("\u{e950}", 16, 0x6be1bdff),
                 };
                 mark(px(side), glyph, px(LOAD + 8), tone(color));

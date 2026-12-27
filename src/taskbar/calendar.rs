@@ -126,6 +126,16 @@ impl Calendar {
             self.selected = next;
         }
     }
+    /// To this month of the same year, or to the same month of this year.
+    pub fn turn(&mut self, year: u16, month: u16) {
+        let from = i32::from(self.selected.year) * 12 + i32::from(self.selected.month);
+        let to = i32::from(year) * 12 + i32::from(month);
+        if let Ok(delta) = i16::try_from(to - from)
+            && delta != 0
+        {
+            self.page(delta);
+        }
+    }
     pub fn reset(&mut self) {
         self.preferred_day = None;
         self.selected = self.today;

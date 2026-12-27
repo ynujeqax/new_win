@@ -21,12 +21,13 @@ use windows::{
             Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
         },
         System::{
+            DataExchange::{GlobalAddAtomW, GlobalDeleteAtom, GlobalGetAtomNameW},
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
             Threading::*,
         },
         UI::{Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
     },
-    core::{BOOL, PCWSTR, Result, s, w},
+    core::{BOOL, HSTRING, PCWSTR, Result, s, w},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,10 +390,33 @@ pub fn bars_below(hwnd: HWND) {
 }
 
 /// Asks the bar to count down so many seconds. False without a bar.
-pub fn start_timer(seconds: u32) -> bool {
+pub fn start_timer(seconds: u32, name: &str) -> bool {
     own_window(Surface::Bar).is_some_and(|bar| {
-        unsafe { PostMessageW(Some(bar), COUNT_DOWN, WPARAM(seconds as usize), LPARAM(0)) }.is_ok()
+        // The bar may run in another process, which can read an atom.
+        // Windows takes at most 255 letters.
+        let name: String = name.chars().take(100).collect();
+        let atom = match name.is_empty() {
+            true => 0,
+            false => unsafe { GlobalAddAtomW(&HSTRING::from(name)) },
+        };
+        let (seconds, atom) = (WPARAM(seconds as usize), LPARAM(atom as isize));
+        unsafe { PostMessageW(Some(bar), COUNT_DOWN, seconds, atom) }.is_ok()
     })
+}
+
+/// The name of a timer that came with `COUNT_DOWN`.
+pub fn timer_name(atom: LPARAM) -> String {
+    let mut text = [0; 256];
+    // Smaller numbers are no names but numbers.
+    let atom = u16::try_from(atom.0).ok().filter(|&atom| atom >= 0xc000);
+    let Some(atom) = atom else {
+        return String::new();
+    };
+    unsafe {
+        let len = GlobalGetAtomNameW(atom, &mut text) as usize;
+        GlobalDeleteAtom(atom);
+        String::from_utf16_lossy(&text[..len])
+    }
 }
 
 /// Start calls a bar that has hidden itself, so that it is painted in time.

@@ -27,6 +27,7 @@ mod shot;
 mod sound;
 mod status;
 mod switcher;
+mod timers;
 mod transfers;
 mod tray;
 mod visibility;
@@ -223,6 +224,7 @@ enum Overlay {
     Transfers(transfers::View),
     Copies(Box<copies::View>),
     Shot(Box<shot::View>),
+    Timers(timers::View),
     Windows(Box<switcher::View>),
 }
 struct Bar {
@@ -240,6 +242,7 @@ struct Bar {
     foreground: usize,
     last: Instant,
     status: status::Status,
+    timers: Vec<timers::Timer>,
     icons: HashMap<Target, Option<Rc<Icon>>>,
     held: Option<(u16, Option<Target>)>,
     /// The button whose panel closes with the present press.
@@ -372,6 +375,7 @@ impl Bar {
             foreground: 0,
             last: Instant::now(),
             status: Default::default(),
+            timers: Vec::new(),
             icons: HashMap::new(),
             held: None,
             closing: None,
@@ -745,6 +749,7 @@ impl Bar {
             Overlay::Transfers(v) => Some(&v.panel),
             Overlay::Copies(v) => Some(&v.panel),
             Overlay::Shot(v) => Some(&v.panel),
+            Overlay::Timers(v) => Some(&v.panel),
             Overlay::Windows(v) => Some(&v.panel),
         }
     }
@@ -761,6 +766,7 @@ impl Bar {
             Overlay::Transfers(v) => Some(&mut v.panel),
             Overlay::Copies(v) => Some(&mut v.panel),
             Overlay::Shot(v) => Some(&mut v.panel),
+            Overlay::Timers(v) => Some(&mut v.panel),
             Overlay::Windows(v) => Some(&mut v.panel),
         }
     }
@@ -774,6 +780,7 @@ impl Bar {
             Overlay::Icons(_) => Some(TRAY),
             Overlay::Language(_) => Some(LANGUAGE),
             Overlay::Transfers(v) => Some(v.panel.from),
+            Overlay::Timers(v) => (!v.card).then_some(v.panel.from),
             Overlay::Settings(_)
             | Overlay::Jump(_)
             | Overlay::Copies(_)
@@ -781,10 +788,14 @@ impl Bar {
             | Overlay::Windows(_) => None,
         }
     }
-    /// A panel that somebody has opened, not the card of a screenshot.
+    /// A panel that somebody has opened, not the card of a screenshot or of a
+    /// timer.
     fn busy(&self) -> bool {
-        let passing = |v: &Overlay| matches!(v, Overlay::Shot(_));
-        self.overlay.as_ref().is_some_and(|v| !passing(v))
+        self.overlay.as_ref().is_some_and(|v| match v {
+            Overlay::Shot(_) => false,
+            Overlay::Timers(v) => !v.card,
+            _ => true,
+        })
     }
     fn hide_panel(&mut self, win: &Window) {
         let Some(from) = self.panel().map(|p| p.from) else {
@@ -1052,6 +1063,8 @@ impl Bar {
                 }
             } else if let Some(Overlay::Shot(_)) = &self.overlay {
                 self.shot_click(win, id);
+            } else if let Some(Overlay::Timers(_)) = &self.overlay {
+                self.timers_click(win, id);
             } else if let Some(Overlay::Windows(_)) = &self.overlay {
                 self.windows_click(win, id);
             } else if let Some(Overlay::Sound(v)) = &mut self.overlay {
@@ -1060,10 +1073,13 @@ impl Bar {
             } else if let Some(Overlay::Settings(v)) = &mut self.overlay {
                 let action = v.click(win, id, false);
                 self.settings_action(win, action);
-            } else if let Some(Overlay::Calendar(view)) = &mut self.overlay
-                && view.click(win, id, false).is_err()
-            {
-                self.hide_panel(win)
+            } else if let Some(Overlay::Calendar(view)) = &mut self.overlay {
+                if id == calendar::TIMERS {
+                    let from = view.panel.from;
+                    self.timers_panel(win, from);
+                } else if view.click(win, id, false).is_err() {
+                    self.hide_panel(win)
+                }
             }
             return Ok(());
         }
@@ -1160,8 +1176,8 @@ impl Screen for Bar {
             Event::Timer(switcher::SHOW) => self.open_windows(win),
             Event::Timer(loud::LEAVE) => self.volume_leaves(win),
             Event::Change(copies::SEARCH) => self.copies_typed(win),
-            Event::CountDown(seconds) => self.count_down(win, seconds),
-            Event::Timer(status::COUNT) => self.renew_timer(win),
+            Event::CountDown(seconds, name) => self.count_down(win, seconds, name),
+            Event::Timer(timers::COUNT) => self.renew_timers(win),
             Event::Timer(POLL) => {
                 if !super::window::held(VK_LBUTTON) {
                     self.held = None;
@@ -1185,6 +1201,7 @@ impl Screen for Bar {
                     self.hide_panel(win)
                 }
                 self.visibility(win, true);
+                self.timers_ring(win);
                 self.tick(win, false);
                 self.look_later(win);
             }
@@ -1256,6 +1273,9 @@ impl Screen for Bar {
                     // the click that follows must not open it again.
                     let pressed = self.held.map(|(id, _)| id);
                     self.closing = self.toggle().filter(|&id| pressed == Some(id));
+                    if let Some(Overlay::Timers(_)) = &self.overlay {
+                        self.timers_seen();
+                    }
                     self.hide_panel(win)
                 }
             }
@@ -1278,6 +1298,7 @@ impl Screen for Bar {
                     Some(Overlay::Language(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Jump(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Transfers(v)) => v.panel.scroll(win, delta),
+                    Some(Overlay::Timers(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Shot(_) | Overlay::Windows(_)) => {}
                     Some(Overlay::Copies(_)) => {
                         if self.copies_scroll(win, delta).is_err() {
@@ -1374,6 +1395,7 @@ impl Screen for Bar {
             Some(Overlay::Language(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Jump(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Transfers(v)) => v.panel.pointer(id, msg),
+            Some(Overlay::Timers(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Shot(_)) => self.shot_pointer(win, id, msg),
             Some(Overlay::Windows(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Copies(_)) => {
@@ -1511,6 +1533,12 @@ impl Screen for Bar {
             self.shot_key(win, key, mods.shift);
             return true;
         }
+        if let Some(Overlay::Timers(view)) = &self.overlay
+            && (!view.card || id >= flyout::FIRST_ID)
+        {
+            self.timers_key(win, key, mods.shift);
+            return true;
+        }
         if let Some(Overlay::Quick(_)) = &self.overlay {
             if self.quick_key(win, key, mods.shift).is_err() {
                 self.hide_panel(win);
@@ -1528,6 +1556,15 @@ impl Screen for Bar {
             return true;
         }
         if let Some(Overlay::Calendar(view)) = &mut self.overlay {
+            let enter = matches!(key, VK_RETURN | VK_SPACE);
+            if enter && view.panel.focused() == calendar::TIMERS {
+                let from = view.panel.from;
+                self.timers_panel(win, from);
+                return true;
+            }
+            if key == VK_ESCAPE && view.back(win).unwrap_or(false) {
+                return true;
+            }
             if key != VK_ESCAPE
                 && let Ok(handled) = view.key(win, key, mods.shift)
             {

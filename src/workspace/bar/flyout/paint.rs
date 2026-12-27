@@ -487,6 +487,28 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             };
             label(dc, words, &node.detail, t.note, t.text, DT_LEFT);
         }
+        Style::Digits(quiet) => {
+            let ink = if quiet { t.muted } else { t.text };
+            super::super::paint::digits(dc, r, &node.label, t.number, ink, DT_LEFT);
+        }
+        Style::Left(left) => {
+            use super::super::timers::Left;
+            let (share, color) = match left {
+                Left::Runs(share) => (share, t.accent),
+                Left::Paused(share) => (share, t.edge(0xffffff73)),
+                Left::Over => (10_000, t.edge(0xffca89ff)),
+            };
+            let round = r.bottom - r.top;
+            block(dc, r, round, t.fill(0xffffff1f));
+            if t.contrast {
+                crate::ink::ring(dc, r, round, 1, t.text);
+            }
+            let wide = ((r.right - r.left) * i32::from(share) + 5_000) / 10_000;
+            if wide > 0 {
+                let right = r.left + wide.max(round);
+                block(dc, RECT { right, ..r }, round, color);
+            }
+        }
         Style::Progress(now) => {
             let line = (r.left, r.top, r.right - r.left, r.bottom - r.top);
             super::super::paint::progress(dc, line, now, t, t.text, 0xffffff1e);
@@ -603,6 +625,8 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Shot
         | Style::Window(..)
         | Style::Search(_)
+        | Style::Digits(_)
+        | Style::Left(_)
         | Style::Progress(_)
         | Style::Meter(_)
         | Style::Bar(_)
@@ -611,6 +635,18 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
             ground(dc, r, node, t, dpi, &state, current);
             match node.style {
                 Style::Heading => (t.heading, ink, DT_LEFT),
+                Style::Title(open) => {
+                    let wide = crate::ink::measure(t.heading, &node.label).map_or(0, |(w, _)| w);
+                    r.left += p(8);
+                    let arrow = RECT {
+                        left: r.left + wide + p(7),
+                        right: r.left + wide + p(21),
+                        ..r
+                    };
+                    let mark = if open { "\u{e70e}" } else { "\u{e70d}" };
+                    sign(dc, arrow, mark, t, p(13), muted);
+                    (t.heading, ink, DT_LEFT)
+                }
                 Style::Weekday => (t.tiny, faint, DT_CENTER),
                 Style::Glyph(side) | Style::Tool(side) => {
                     let color = match node.style {
@@ -951,6 +987,22 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                         _ => (t.body, ink, DT_CENTER),
                     }
                 }
+                Style::Period {
+                    current,
+                    selected: chosen,
+                } => {
+                    if current {
+                        let fill = if t.contrast { t.selected } else { accent };
+                        block(dc, r, p(14), fill);
+                    } else if chosen {
+                        crate::ink::ring(dc, r, p(14), p(2), accent);
+                    }
+                    match current {
+                        true if t.contrast => (t.value, t.selected_text, DT_CENTER),
+                        true => (t.value, rgb(0x1c1c1c), DT_CENTER),
+                        false => (t.body, ink, DT_CENTER),
+                    }
+                }
                 _ => return,
             }
         }
@@ -1149,7 +1201,14 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
 /// True when the picture has every button of the panel in it.
 pub(super) fn draw(dst: HDC, scope: Scope) -> bool {
     controls::themed(|t, dpi, hover| {
-        FRAME.with_borrow_mut(|f| render(dst, scope, f, t, dpi, hover))
+        let panel = match scope {
+            Scope::Page(panel) => panel,
+            Scope::Button(ctrl) => unsafe { GetParent(ctrl.hwndItem) }.unwrap_or_default(),
+        };
+        FRAMES.with_borrow_mut(|all| {
+            let frame = all.get_mut(&(panel.0 as isize));
+            frame.is_some_and(|f| render(dst, scope, f, t, dpi, hover))
+        })
     })
 }
 

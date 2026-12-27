@@ -24,7 +24,7 @@ const PREPARED: Duration = Duration::from_millis(300);
 pub(super) struct Visibility {
     hidden: bool,
     since: Option<Instant>,
-    fullscreen: bool,
+    pub fullscreen: bool,
     start_open: bool,
     /// The bar hides only from windows, and there is none in its place.
     free: bool,

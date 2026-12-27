@@ -4,7 +4,6 @@ use new_win::{
         camera, clock, desktops as native, input,
         quick::{self, Network},
     },
-    start::timer,
     taskbar::audio::Level,
 };
 
@@ -35,17 +34,6 @@ pub(super) struct Status {
     pub watching: Vec<String>,
     /// When they were last asked for.
     seen: Option<Instant>,
-    pub timer: Option<Timer>,
-}
-
-/// Comes with every second of a timer.
-pub(super) const COUNT: usize = 17;
-
-/// A countdown. After its end it stays until somebody clicks it.
-pub(super) struct Timer {
-    end: Instant,
-    label: String,
-    pub rang: bool,
 }
 
 impl Status {
@@ -202,52 +190,6 @@ impl Bar {
         }
     }
 
-    pub(super) fn count_down(&mut self, win: &Window, seconds: u32) {
-        if (1..=timer::LONGEST).contains(&seconds) {
-            self.status.timer = Some(Timer {
-                end: Instant::now() + Duration::from_secs(seconds.into()),
-                label: String::new(),
-                rang: false,
-            });
-            self.renew_timer(win);
-        }
-    }
-
-    pub(super) fn end_timer(&mut self, win: &Window) {
-        self.status.timer = None;
-        win.stop_timer(COUNT);
-        self.reword(win, &[]);
-    }
-
-    /// Shows the next second, and rings after the last one.
-    pub(super) fn renew_timer(&mut self, win: &Window) {
-        let Some(timer) = &mut self.status.timer else {
-            return;
-        };
-        let left = timer.end.saturating_duration_since(Instant::now());
-        // The last second is over only at its end.
-        let label = timer::left(left.as_millis().div_ceil(1000) as u64);
-        let rings = left.is_zero() && !timer.rang;
-        if left.is_zero() {
-            win.stop_timer(COUNT);
-        } else {
-            win.timer(COUNT, left.subsec_millis() + 1);
-        }
-        if !rings && timer.label == label {
-            return;
-        }
-        timer.label = label;
-        timer.rang |= rings;
-        if rings {
-            // A bar that hides itself shows what rings.
-            self.visibility.request(Instant::now());
-            if !cfg!(test) {
-                new_win::native::audio::ring();
-            }
-        }
-        self.reword(win, &[Role::Timer]);
-    }
-
     pub(super) fn desktop_named(&mut self, win: &Window, desktop: Option<(usize, String)>) {
         if self.status.desktop != desktop {
             self.status.desktop = desktop;
@@ -264,7 +206,7 @@ impl Bar {
             text.chars().map(zero).collect()
         };
         let (time, date) = (zeros(&self.status.clock), zeros(&self.status.date));
-        let timer = self.status.timer.as_ref().map(|t| zeros(&t.label));
+        let timer = timers::widest(&self.timers);
         let bell = self.known.notifies();
         crate::workspace::controls::themed(|t, dpi, _| {
             let width = |font, text: &str| {
@@ -278,7 +220,10 @@ impl Bar {
                 time: width(t.caption, &time),
                 date: width(t.hint, &date),
                 load: width(t.small, &win.percent("00")),
-                timer: timer.as_ref().map_or(0, |label| width(t.small, label)),
+                timer: timer.as_ref().map_or(0, |label| {
+                    let (wide, dpi) = (paint::digits_width(t.small, label), dpi as i32);
+                    (wide * 96 + dpi - 1) / dpi
+                }),
                 microphone: !self.status.listening.is_empty(),
                 camera: !self.status.watching.is_empty(),
                 bell,
@@ -303,6 +248,8 @@ impl Bar {
             return self.icon_button(win, id(slot.role), n);
         }
         let tr = |en, uk| win.tr(en, uk);
+        let timer = timers::first(&self.timers);
+        let left = timer.map_or(String::new(), timers::Timer::text);
         let desktop = desktops::short(win, self.status.desktop.as_ref());
         let networks = self.status.networks.as_deref();
         let network = networks.and_then(|n| n.first());
@@ -336,8 +283,11 @@ impl Bar {
                 },
             ),
             Role::Timer => (
-                self.status.timer.as_ref().map_or("", |t| t.label.as_str()),
-                tr("Timer", "Таймер"),
+                left.as_str(),
+                match self.timers.len() {
+                    0 | 1 => tr("Timer", "Таймер"),
+                    _ => tr("Timers", "Таймери"),
+                },
             ),
             Role::Microphone => ("\u{e720}", tr("Microphone in use", "Мікрофон слухає")),
             Role::Camera => ("\u{e714}", tr("Camera in use", "Камера працює")),
@@ -373,7 +323,7 @@ impl Bar {
         };
         let mut extra = paint::Item::new(slot.role);
         extra.insert = slot.role == Role::Tray && self.lands_last();
-        let rang = self.status.timer.as_ref().is_some_and(|t| t.rang);
+        let rang = timer.is_some_and(timers::Timer::over);
         extra.alert = slot.role == Role::Network && self.status.network().1
             || slot.role == Role::Timer && rang;
         let name = match slot.role {
@@ -384,8 +334,15 @@ impl Bar {
                 format!("{} · {} {}", name, self.status.clock, self.status.date)
             }
             Role::Language => format!("{name} · {label}"),
-            Role::Timer if rang => format!("{name} · {}", tr("Time is up", "Час вийшов")),
-            Role::Timer => format!("{name} · {} {label}", tr("left", "залишилося")),
+            Role::Timer => {
+                // Which one it is, when it has a name.
+                let one = timer.map_or("", |t| t.name.as_str());
+                let gap = if one.is_empty() { "" } else { " · " };
+                match rang {
+                    true => format!("{name}{gap}{one} · {}", tr("Time is up", "Час вийшов")),
+                    false => format!("{name}{gap}{one} · {} {label}", tr("left", "залишилося")),
+                }
+            }
             Role::Microphone => format!("{name} · {}", self.status.listening.join(", ")),
             Role::Camera => format!("{name} · {}", self.status.watching.join(", ")),
             Role::Desktops if self.status.desktop.is_some() => format!("{name} · {label}"),
