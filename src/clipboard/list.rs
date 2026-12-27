@@ -561,6 +561,156 @@ mod tests {
         }
     }
 
+    /// What another program finds or does. Windows Forms stands for all of
+    /// them: its formats are those of documents and browsers.
+    fn other(script: &str) -> String {
+        const START: &str = "$ErrorActionPreference = 'Stop'; \
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \
+            $C = [Windows.Forms.Clipboard]; $T = [Windows.Forms.TextDataFormat]; \
+            function Put($d) { $o = [Windows.Forms.DataObject]::new(); \
+                foreach ($k in $d.Keys) { $o.SetData($k, $d[$k]) }; \
+                $C::SetDataObject($o, $true, 10, 50) }; \
+            function Number($n) { , [IO.MemoryStream]::new([byte[]]($n, 0, 0, 0)) }; ";
+        let mut run = std::process::Command::new("powershell");
+        let run = run.args(["-NoProfile", "-STA", "-Command"]);
+        let done = run.arg(format!("{START}{script}")).output().unwrap();
+        let wrong = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{script}: {wrong}");
+        String::from_utf8_lossy(&done.stdout).trim().to_owned()
+    }
+
+    /// The window goes at once: nobody would answer other programs for it.
+    fn with_owner<T>(act: impl FnOnce(HWND) -> Result<T>) -> T {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let style = WINDOW_STYLE::default();
+        let owner = unsafe {
+            let parent = Some(HWND_MESSAGE);
+            let class = w!("STATIC");
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                class,
+                None,
+                style,
+                0,
+                0,
+                0,
+                0,
+                parent,
+                None,
+                None,
+                None,
+            )
+        };
+        let owner = owner.unwrap();
+        let done = act(owner);
+        unsafe { DestroyWindow(owner) }.unwrap();
+        done.unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a window station of its own, with a clipboard that nobody uses"]
+    fn other_programs_and_this_one_understand_each_other() {
+        assert!(super::super::allowed(), "this is the clipboard of the user");
+        let read = || with_owner(|owner| read(owner, true)).map(|(content, _)| content);
+        let put = |content: &Content, plain| with_owner(|owner| write(owner, content, plain));
+
+        // Words with a look: a bold second word.
+        other(
+            r"Put @{ 'UnicodeText' = 'two wörds';
+                'Rich Text Format' = '{\rtf1\ansi two \b w\''f6rds\b0}';
+                'HTML Format' = '<b>two</b>' }",
+        );
+        let words = read().unwrap();
+        let Content::Text(text, looks) = &words else {
+            panic!("{words:?}");
+        };
+        let kinds: Vec<_> = looks.iter().map(|(look, _)| *look).collect();
+        assert_eq!((&**text, &*kinds), ("two wörds", &Look::ALL[..]));
+        let bold = "$r = [Windows.Forms.RichTextBox]::new(); [void]$r.Handle; \
+            $r.Paste(); $r.Select(4, 5); [int[]][char[]]$r.SelectedText -join ' '; \
+            $r.SelectionFont.Bold; $C::ContainsText($T::Html)";
+        let lines = |said: String| said.lines().map(str::to_owned).collect::<Vec<_>>();
+        put(&words, false);
+        assert_eq!(lines(other(bold)), ["119 246 114 100 115", "True", "True"]);
+        put(&words, true);
+        assert_eq!(
+            lines(other(bold)),
+            ["119 246 114 100 115", "False", "False"]
+        );
+
+        // Passwords.
+        for mark in [
+            "'ExcludeClipboardContentFromMonitorProcessing' = (Number 1)",
+            "'CanIncludeInClipboardHistory' = (Number 0)",
+        ] {
+            other(&format!("Put @{{ 'UnicodeText' = 'secret'; {mark} }}"));
+            assert!(read().is_none(), "{mark}");
+            assert_eq!(
+                other("$C::GetText()"),
+                "secret",
+                "only the list is without it"
+            );
+        }
+
+        // Files, copied and cut, in both directions.
+        let files = [r"C:\Windows\explorer.exe", r"C:\Windows\Media"].map(PathBuf::from);
+        let list = "$l = [Collections.Specialized.StringCollection]::new(); \
+            [void]$l.AddRange([string[]]('C:\\Windows\\explorer.exe', 'C:\\Windows\\Media')); ";
+        other(&format!("{list} $C::SetFileDropList($l)"));
+        assert_eq!(read(), Some(Content::Files(files.to_vec(), None)));
+        let found = with_owner(super::super::read_files);
+        assert_eq!(found, (files.to_vec(), false));
+        other(&format!(
+            "{list} $o = [Windows.Forms.DataObject]::new(); $o.SetFileDropList($l); \
+                $o.SetData('Preferred DropEffect', (Number 2)); $C::SetDataObject($o, $true)"
+        ));
+        assert_eq!(with_owner(super::super::read_files), (files.to_vec(), true));
+        let seen = "$C::GetFileDropList() -join '|'; \
+            $C::GetDataObject().GetData('Preferred DropEffect').ReadByte()";
+        let names = r"C:\Windows\explorer.exe|C:\Windows\Media";
+        put(&Content::Files(files.to_vec(), None), false);
+        assert_eq!(lines(other(seen)), [names, "5"]);
+        let paths = files.each_ref().map(PathBuf::as_path);
+        with_owner(|owner| super::super::copy_files(owner, &paths, true));
+        assert_eq!(lines(other(seen)), [names, "2"]);
+
+        // A picture, and one that is half clear.
+        other(
+            "$b = [Drawing.Bitmap]::new(40, 24); $g = [Drawing.Graphics]::FromImage($b); \
+                $g.Clear([Drawing.Color]::Coral); $C::SetImage($b)",
+        );
+        let coral = read().unwrap();
+        let Content::Picture(one) = &coral else {
+            panic!("{coral:?}");
+        };
+        assert_eq!(one.size, (40, 24));
+        let pixel = "$i = $C::GetImage(); \"$($i.Width) $($i.Height) $($i.GetPixel(9, 9).Name)\"";
+        put(&coral, false);
+        assert_eq!(other(pixel), "40 24 ffff7f50");
+        let clear = image::Bitmap {
+            source: (2, 1),
+            width: 2,
+            height: 1,
+            pixels: vec![0, 0, 128, 128, 255, 255, 255, 255],
+        };
+        let clear = Content::Picture(picture(image::png_of(&clear).unwrap()).unwrap());
+        put(&clear, false);
+        let png = "$i = [Drawing.Bitmap]::new($C::GetDataObject().GetData('PNG')); \
+            \"$($i.GetPixel(0, 0).Name) $($i.GetPixel(1, 0).Name)\"";
+        assert_eq!(other(png), "80ff0000 ffffffff");
+        assert_eq!(read(), Some(clear));
+
+        // Cleared, there is nothing for anybody.
+        let before = super::super::sequence();
+        with_owner(|owner| {
+            super::super::clear(owner);
+            Ok(())
+        });
+        assert_ne!(super::super::sequence(), before);
+        assert_eq!(other("$C::GetDataObject().GetFormats().Count"), "0");
+        assert!(read().is_none());
+    }
+
     #[test]
     fn a_marked_password_is_never_read() {
         let named = |a: PCWSTR, b: &str| unsafe { a.to_string() }.unwrap() == b;
