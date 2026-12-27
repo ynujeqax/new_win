@@ -2,8 +2,10 @@
 
 <p align="center">
 <picture>
+<source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/media/en/hero-small-still.webp">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/hero-still.webp">
 <source media="(max-width: 600px)" srcset="docs/media/en/hero-small.webp">
-<img alt="new_win on a desktop: the taskbar, Start with pinned apps, Files with a gallery of pictures and Task Manager with its charts" src="docs/media/en/hero.webp" width="100%">
+<img alt="A short film of new_win: Start opens and finds Blender after a typo, a timer counts down on the taskbar, Files shows a list, a gallery and a quick look, a screenshot waits on a card, Alt+Tab shows all windows, a copied text is found by a word, Task Manager names the app that keeps a file open" src="docs/media/en/hero.webp" width="100%">
 </picture>
 </p>
 
@@ -27,24 +29,52 @@
 
 <p align="center">The files are not signed, so Windows warns about an unknown publisher. <a href="#install">What to do about it</a></p>
 
+<p align="center"><sub>The films on this page are put together from pictures of the real windows of new_win with made-up files. Windows of other programs in them are drawn. They show what is there, not how fast it is. <a href="docs/media/en/hero.mp4?raw=true">Download the first one as MP4</a></sub></p>
+
+## New in 2.2
+
+The taskbar took over four more things from Windows: the list of what you copied, <kbd>Alt</kbd> <kbd>Tab</kbd>, new screenshots and the volume sign. Start finds open windows, opens sites and sets a timer.
+
 <p align="center">
-<a href="docs/media/en/tour.webp"><picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/tour-still.webp">
-<img alt="A tour of 19 seconds: Start works out a sum and finds Blender after a typo, Files shows a list, a gallery and a quick look, Task Manager names the app that keeps a file open" src="docs/media/en/tour.webp" width="100%">
-</picture></a>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-tab-still.webp">
+<img alt="Alt+Tab shows large pictures of all windows. The choice moves from one to the next, and a typed word leaves only the window with the coffee shop" src="docs/media/en/new-tab.webp" width="100%">
+</picture>
 </p>
 
-<p align="center"><sub>Put together from pictures of the real windows with made-up files and programs. It shows what is there, not how fast it is. <a href="docs/media/en/tour.mp4?raw=true">Download it as MP4</a></sub></p>
-
-## New in 2.1
-
-Files has all its commands in one window, looks inside documents and archives, and finds words inside files. Task Manager got a page with 13 settings of Windows and a tree of processes. Lists scroll smoothly, and Task Manager does far less work while it only stands open.
-
 <p align="center">
-<img alt="All commands with F1. The list of commands with their keys" src="docs/media/en/new-commands.webp" width="408">
-<img alt="Inside an archive with Space. Names and sizes of the files in a ZIP archive" src="docs/media/en/new-archive.webp" width="408">
-<img alt="Windows settings, 13 switches in one place" src="docs/media/en/new-windows.webp" width="408">
-<img alt="Which process started another one. Processes as a tree" src="docs/media/en/new-tree.webp" width="408">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-copies-still.webp">
+<img alt="What you copied, found by a word. The list of copies is searched and Enter pastes the text into a chat" src="docs/media/en/new-copies.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-shot-still.webp">
+<img alt="A new screenshot waits on a card above the taskbar and is saved with a button" src="docs/media/en/new-shot.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-timer-still.webp">
+<img alt="A timer typed into Start counts down on the taskbar" src="docs/media/en/new-timer.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-window-still.webp">
+<img alt="An open window is found in Start by a word of its title" src="docs/media/en/new-window.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-volume-still.webp">
+<img alt="The volume sign above the taskbar in the style of new_win" src="docs/media/en/new-volume.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-media-still.webp">
+<img alt="Pause, previous and next above the button of a player" src="docs/media/en/new-media.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-light-still.webp">
+<img alt="A light runs below a program until it opens" src="docs/media/en/new-light.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-signs-still.webp">
+<img alt="Signs for the microphone and the camera with the name of the app that uses them" src="docs/media/en/new-signs.webp" width="408">
+</picture>
 </p>
 
 <p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.2.0</b></a></p>
@@ -54,10 +84,22 @@ Files has all its commands in one window, looks inside documents and archives, a
 Press the Windows key and type. Apps, files, settings and sums share one field, and nothing you type leaves the computer.
 
 <p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/start-sum-still.webp">
 <img alt="Sums, worked out while you type. A sum typed into Start with its result" src="docs/media/en/start-sum.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/start-units-still.webp">
 <img alt="Units, in plain words. 100 km in miles gives 62.1371 mi" src="docs/media/en/start-units.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/start-typo-still.webp">
 <img alt="Typos still lead to the app. blenfer finds Blender" src="docs/media/en/start-typo.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/start-layout-still.webp">
 <img alt="The wrong keyboard layout too. Firefox typed with the Ukrainian layout is found" src="docs/media/en/start-layout.webp" width="408">
+</picture>
 </p>
 
 - Pinned apps, folders and groups on as many pages as you need.
@@ -70,13 +112,26 @@ Press the Windows key and type. Apps, files, settings and sums share one field, 
 
 Tabs, up to four folders side by side, colour labels and a gallery. Space opens a quick look at pictures, video, sound, PDF, text and code, and at the words of Word, Excel, PowerPoint, OpenDocument and EPUB files. Delete sends the shown file to the Recycle Bin and goes on to the next one, Ctrl+Z brings it back.
 
-<p align="center"><img alt="Quick look at a picture with its size, colours and brightness" src="docs/media/en/files-look.webp" width="100%"></p>
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/files-look-still.webp">
+<img alt="Space opens a quick look at a picture with its size, colours and brightness, an arrow key goes to the next file, code is shown in colour" src="docs/media/en/files-look.webp" width="100%">
+</picture>
+</p>
 
 <p align="center">
 <img alt="Side by side, two to four folders. Two folders next to each other in one window" src="docs/media/en/files-split.webp" width="408">
 <img alt="Labels and types at a glance. Search results with colour labels" src="docs/media/en/files-find.webp" width="408">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/files-zip-still.webp">
 <img alt="Archives open like folders. A ZIP archive opened in Files" src="docs/media/en/files-zip.webp" width="408">
+</picture>
 <img alt="Text and code in colour, with line numbers. A configuration file in the quick look" src="docs/media/en/files-code.webp" width="408">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/files-commands-still.webp">
+<img alt="All commands with F1. The list of commands with their keys" src="docs/media/en/files-commands.webp" width="408">
+</picture>
+<img alt="Inside an archive with Space. Names and sizes of the files in a ZIP archive" src="docs/media/en/files-archive.webp" width="408">
 </p>
 
 <details>
@@ -102,7 +157,7 @@ Tabs, up to four folders side by side, colour labels and a gallery. Space opens 
 
 ### Who uses this file?
 
-Windows says that a file is open in another program and leaves you to guess in which one. Files and Task Manager name the program, show what else it has open and take you to its window.
+Windows usually says only that a file is open in another program. Files and Task Manager name the program, show what else it has open and take you to its window.
 
 <p align="center"><img alt="Task Manager shows that Blender and Photos have Orbit_Hero.png open" src="docs/media/en/who-uses.webp" width="100%"></p>
 
@@ -110,13 +165,20 @@ Windows says that a file is open in another program and leaves you to guess in w
 
 Fourteen pages, and each answers one question: what is running, what starts with Windows, who talks to the network, is the disk healthy.
 
-<p align="center"><img alt="The list of processes with their share of processor, memory, graphics card and disk" src="docs/media/en/processes.webp" width="100%"></p>
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/manager-tour-still.webp">
+<img alt="Processes with their share of the processor, memory, graphics card and disk, then the charts of performance, the history of apps, the network and the storage" src="docs/media/en/manager-tour.webp" width="100%">
+</picture>
+</p>
 
 <p align="center">
 <img alt="Performance, live or for up to 30 days. Charts of the processor, memory and graphics card" src="docs/media/en/manager-load.webp" width="408">
 <img alt="Network, speed and every connection. Chart of received and sent data" src="docs/media/en/manager-network.webp" width="408">
 <img alt="Storage, health and wear of the disk. Health, temperature and total writes of a disk" src="docs/media/en/manager-disk.webp" width="408">
 <img alt="App history, where the time went. Time in front for every day of a month" src="docs/media/en/manager-history.webp" width="408">
+<img alt="Windows settings, 13 switches in one place" src="docs/media/en/manager-windows.webp" width="408">
+<img alt="Which process started another one. Processes as a tree" src="docs/media/en/manager-tree.webp" width="408">
 </p>
 
 <details>
@@ -155,6 +217,13 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 
 <p align="center"><img alt="The calendar, the sound panel and quick settings above the taskbar" src="docs/media/en/panels.webp" width="100%"></p>
 
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/keyboard-still.webp">
+<img alt="A keyboard on which the keys of new_win go down one after another: Win opens Start, Win+E Files, Win+V the list of copies, Alt+Tab all windows, Print Screen a screenshot, Win+A quick settings, Ctrl+Shift+Esc Task Manager" src="docs/media/en/keyboard.webp" width="100%">
+</picture>
+</p>
+
 <details>
 <summary><b>Keys that open new_win while its bar runs</b></summary>
 
@@ -184,14 +253,14 @@ All other keys stay with Windows.
 
 ## Speed
 
-Files against Windows Explorer, with the same folder on the same computer. Shorter is better. In the last row Explorer wins.
+Files against Windows Explorer, with the same folder on the same computer. The bars grow for as long as each step took. Shorter is better. In the last row Explorer wins.
 
 <p align="center">
 <picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/en/speed-dark-small.webp">
-<source media="(max-width: 600px)" srcset="docs/media/en/speed-light-small.webp">
-<source media="(prefers-color-scheme: dark)" srcset="docs/media/en/speed-dark.webp">
-<img alt="Bars: open a window 336 against 494 ms, go into the folder 187 against 1,385 ms, sort 48 against 926 ms, jump to the last file 44 against 18 ms" src="docs/media/en/speed-light.webp" width="100%">
+<source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/media/en/race-small-still.webp">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/race-still.webp">
+<source media="(max-width: 600px)" srcset="docs/media/en/race-small.webp">
+<img alt="Bars: open a window 336 against 494 ms, go into the folder 187 against 1,385 ms, sort 48 against 926 ms, jump to the last file 44 against 18 ms" src="docs/media/en/race.webp" width="100%">
 </picture>
 </p>
 
@@ -232,6 +301,8 @@ To check a download, compare its SHA-256 with the one in the [release](https://g
 Get-FileHash .\new_win-setup-x64.exe
 ```
 
+**To update**, open the newest installer, your settings stay. From 2.2.0 on there is also *Check for updates* in the settings of Task Manager.
+
 **To go back**, right-click the bar, open *Taskbar settings* and choose the last row, *Switch back to the Windows taskbar*. new_win asks once more, then the Windows taskbar returns. To remove everything, use *Installed apps* in Windows settings.
 
 > [!NOTE]
@@ -249,7 +320,7 @@ Get-FileHash .\new_win-setup-x64.exe
 - Some things that are new in 2.2.0 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
 - The interface has two languages: English, which it starts with, and Ukrainian. The gear in Start changes it later.
 
-Found something else? [Tell me about it](https://github.com/ynujeqax/new_win/issues/new).
+Found something else? [Tell me about it](https://github.com/ynujeqax/new_win/issues/new). If new_win is useful to you, a star helps others find it.
 
 ## Privacy
 

@@ -2,8 +2,10 @@
 
 <p align="center">
 <picture>
+<source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/media/uk/hero-small-still.webp">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/hero-still.webp">
 <source media="(max-width: 600px)" srcset="docs/media/uk/hero-small.webp">
-<img alt="new_win на робочому столі: панель завдань, «Пуск» із закріпленими програмами, Провідник із галереєю зображень і Диспетчер завдань із графіками" src="docs/media/uk/hero.webp" width="100%">
+<img alt="Короткий фільм про new_win: «Пуск» відкривається й знаходить Blender попри помилку, таймер іде на панелі завдань, Провідник показує список, галерею та швидкий перегляд, знімок екрана чекає на картці, Alt+Tab показує всі вікна, скопійований текст знаходиться за словом, Диспетчер завдань називає програму, яка тримає файл відкритим" src="docs/media/uk/hero.webp" width="100%">
 </picture>
 </p>
 
@@ -27,24 +29,52 @@
 
 <p align="center">Файли не підписані, тому Windows попереджає про невідомого видавця. <a href="#встановлення">Що з цим робити</a></p>
 
+<p align="center"><sub>Фільми на цій сторінці складено зі знімків справжніх вікон new_win із вигаданими файлами. Вікна інших програм у них намальовано. Вони показують, що тут є, а не наскільки це швидко. <a href="docs/media/uk/hero.mp4?raw=true">Завантажити перший як MP4</a></sub></p>
+
+## Нове у 2.2
+
+Панель завдань перебрала у Windows іще чотири речі: список скопійованого, <kbd>Alt</kbd> <kbd>Tab</kbd>, нові знімки екрана та знак гучності. «Пуск» знаходить відкриті вікна, відкриває сайти й ставить таймер.
+
 <p align="center">
-<a href="docs/media/uk/tour.webp"><picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/tour-still.webp">
-<img alt="Огляд на 19 секунд: «Пуск» рахує приклад і знаходить Blender попри помилку в назві, Провідник показує список, галерею та швидкий перегляд, Диспетчер завдань називає програму, яка тримає файл відкритим" src="docs/media/uk/tour.webp" width="100%">
-</picture></a>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-tab-still.webp">
+<img alt="Alt+Tab показує великі зображення всіх вікон. Вибір переходить від одного до іншого, а набране слово лишає тільки вікно з кав’ярнею" src="docs/media/uk/new-tab.webp" width="100%">
+</picture>
 </p>
 
-<p align="center"><sub>Складено зі знімків справжніх вікон із вигаданими файлами та програмами. Показує, що тут є, а не наскільки це швидко. <a href="docs/media/uk/tour.mp4?raw=true">Завантажити як MP4</a></sub></p>
-
-## Нове у 2.1
-
-Провідник має всі команди в одному вікні, показує вміст документів та архівів і шукає слова всередині файлів. У Диспетчері завдань з’явилися сторінка з 13 параметрами Windows і дерево процесів. Списки прокручуються плавно, а відкритий Диспетчер у спокої працює значно ощадливіше.
-
 <p align="center">
-<img alt="Усі команди з F1. Список команд із їхніми клавішами" src="docs/media/uk/new-commands.webp" width="408">
-<img alt="Усередині архіву з Пробілом. Назви й розміри файлів в архіві ZIP" src="docs/media/uk/new-archive.webp" width="408">
-<img alt="Параметри Windows, 13 перемикачів в одному місці" src="docs/media/uk/new-windows.webp" width="408">
-<img alt="Який процес запустив інший. Процеси деревом" src="docs/media/uk/new-tree.webp" width="408">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-copies-still.webp">
+<img alt="Що ви копіювали, за одним словом. Список скопійованого шукає слово, а Enter вставляє текст у розмову" src="docs/media/uk/new-copies.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-shot-still.webp">
+<img alt="Знімок екрана чекає на картці над панеллю, кнопка зберігає його" src="docs/media/uk/new-shot.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-timer-still.webp">
+<img alt="Таймер, набраний у «Пуску», рахує час на панелі завдань" src="docs/media/uk/new-timer.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-window-still.webp">
+<img alt="Відкрите вікно знаходиться в «Пуску» за словом із назви" src="docs/media/uk/new-window.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-volume-still.webp">
+<img alt="Знак гучності над панеллю в стилі new_win" src="docs/media/uk/new-volume.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-media-still.webp">
+<img alt="Пауза, назад і далі над кнопкою програвача" src="docs/media/uk/new-media.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-light-still.webp">
+<img alt="Вогник біжить під програмою, доки вона не відкриється" src="docs/media/uk/new-light.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-signs-still.webp">
+<img alt="Знаки мікрофона й камери з назвою програми, яка ними користується" src="docs/media/uk/new-signs.webp" width="408">
+</picture>
 </p>
 
 <p align="center"><a href="CHANGELOG.uk.md"><b>Усе нове, покращене й виправлене у 2.2.0</b></a></p>
@@ -54,10 +84,22 @@
 Натисніть клавішу Windows і пишіть. Програми, файли, параметри й приклади мають одне поле, і нічого з написаного не покидає комп'ютер.
 
 <p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/start-sum-still.webp">
 <img alt="Приклади: рахує, поки ви пишете. Приклад у полі «Пуску» і його результат" src="docs/media/uk/start-sum.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/start-units-still.webp">
 <img alt="Одиниці простими словами. 100 км у милях це 62,1371 милі" src="docs/media/uk/start-units.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/start-typo-still.webp">
 <img alt="Помилка в назві не заважає знайти. blenfer знаходить Blender" src="docs/media/uk/start-typo.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/start-layout-still.webp">
 <img alt="Не та розкладка? Усе одно знайде. Firefox, написаний українською розкладкою" src="docs/media/uk/start-layout.webp" width="408">
+</picture>
 </p>
 
 - Закріплені програми, папки та групи на стількох сторінках, скільки потрібно.
@@ -70,13 +112,26 @@
 
 Вкладки, до чотирьох папок поруч, кольорові мітки й галерея. Пробіл відкриває швидкий перегляд зображень, відео, звуку, PDF, тексту та коду, а також слів із файлів Word, Excel, PowerPoint, OpenDocument та EPUB. Delete відправляє показаний файл до Кошика й переходить до наступного, Ctrl+Z повертає його.
 
-<p align="center"><img alt="Швидкий перегляд зображення з його розміром, кольорами та яскравістю" src="docs/media/uk/files-look.webp" width="100%"></p>
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/files-look-still.webp">
+<img alt="Пробіл відкриває швидкий перегляд зображення з його розміром, кольорами та яскравістю, стрілка переходить до наступного файла, код показано в кольорі" src="docs/media/uk/files-look.webp" width="100%">
+</picture>
+</p>
 
 <p align="center">
 <img alt="Поруч від двох до чотирьох папок. Дві папки поруч в одному вікні" src="docs/media/uk/files-split.webp" width="408">
 <img alt="Мітки й типи видно відразу. Результати пошуку з кольоровими мітками" src="docs/media/uk/files-find.webp" width="408">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/files-zip-still.webp">
 <img alt="Архіви відкриваються як папки. ZIP, відкритий у Провіднику" src="docs/media/uk/files-zip.webp" width="408">
+</picture>
 <img alt="Текст і код у кольорі, з номерами рядків. Файл налаштувань у швидкому перегляді" src="docs/media/uk/files-code.webp" width="408">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/files-commands-still.webp">
+<img alt="Усі команди з F1. Список команд із їхніми клавішами" src="docs/media/uk/files-commands.webp" width="408">
+</picture>
+<img alt="Усередині архіву з Пробілом. Назви й розміри файлів в архіві ZIP" src="docs/media/uk/files-archive.webp" width="408">
 </p>
 
 <details>
@@ -102,7 +157,7 @@
 
 ### Хто використовує файл?
 
-Windows каже, що файл відкрито в іншій програмі, і лишає вас гадати, в якій. Провідник і Диспетчер завдань new_win називають програму, показують, що ще вона тримає відкритим, і переводять до її вікна.
+Windows зазвичай каже лише, що файл відкрито в іншій програмі. Провідник і Диспетчер завдань new_win називають програму, показують, що ще вона тримає відкритим, і переводять до її вікна.
 
 <p align="center"><img alt="Диспетчер завдань показує, що Orbit_Hero.png відкрито в Blender і Photos" src="docs/media/uk/who-uses.webp" width="100%"></p>
 
@@ -110,13 +165,20 @@ Windows каже, що файл відкрито в іншій програмі,
 
 Чотирнадцять сторінок, і кожна відповідає на одне запитання: що працює, що запускається разом із Windows, хто звертається до мережі, чи здоровий диск.
 
-<p align="center"><img alt="Список процесів із їхньою часткою процесора, пам'яті, відеокарти та диска" src="docs/media/uk/processes.webp" width="100%"></p>
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/manager-tour-still.webp">
+<img alt="Процеси з їхньою часткою процесора, пам’яті, відеокарти та диска, потім графіки продуктивності, історія програм, мережа й накопичувачі" src="docs/media/uk/manager-tour.webp" width="100%">
+</picture>
+</p>
 
 <p align="center">
 <img alt="Продуктивність наживо або до 30 днів. Графіки процесора, пам'яті та відеокарти" src="docs/media/uk/manager-load.webp" width="408">
 <img alt="Мережа: швидкість і всі з'єднання. Графік отриманих і надісланих даних" src="docs/media/uk/manager-network.webp" width="408">
 <img alt="Накопичувачі: стан і зношення диска. Стан, температура й обсяг записаного" src="docs/media/uk/manager-disk.webp" width="408">
 <img alt="Історія програм: на що пішов час. Час у фокусі за кожен день місяця" src="docs/media/uk/manager-history.webp" width="408">
+<img alt="Параметри Windows, 13 перемикачів в одному місці" src="docs/media/uk/manager-windows.webp" width="408">
+<img alt="Який процес запустив інший. Процеси деревом" src="docs/media/uk/manager-tree.webp" width="408">
 </p>
 
 <details>
@@ -155,6 +217,13 @@ Windows каже, що файл відкрито в іншій програмі,
 
 <p align="center"><img alt="Календар, панель звуку та швидкі налаштування над панеллю завдань" src="docs/media/uk/panels.webp" width="100%"></p>
 
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/keyboard-still.webp">
+<img alt="Клавіатура, на якій по черзі натискаються клавіші new_win: Win відкриває «Пуск», Win+E Провідник, Win+V список скопійованого, Alt+Tab усі вікна, Print Screen знімок, Win+A швидкі налаштування, Ctrl+Shift+Esc Диспетчер завдань" src="docs/media/uk/keyboard.webp" width="100%">
+</picture>
+</p>
+
 <details>
 <summary><b>Клавіші, що відкривають new_win, поки працює її панель</b></summary>
 
@@ -184,14 +253,14 @@ Windows каже, що файл відкрито в іншій програмі,
 
 ## Швидкість
 
-Провідник new_win проти Провідника Windows: та сама папка, той самий комп'ютер. Що коротше, то краще. В останньому рядку виграє Windows.
+Провідник new_win проти Провідника Windows: та сама папка, той самий комп'ютер. Смуги ростуть стільки, скільки тривала кожна дія. Що коротше, то краще. В останньому рядку виграє Windows.
 
 <p align="center">
 <picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/uk/speed-dark-small.webp">
-<source media="(max-width: 600px)" srcset="docs/media/uk/speed-light-small.webp">
-<source media="(prefers-color-scheme: dark)" srcset="docs/media/uk/speed-dark.webp">
-<img alt="Стовпчики: відкрити вікно 336 проти 494 мс, перейти в папку 187 проти 1385 мс, упорядкувати 48 проти 926 мс, перейти до останнього файла 44 проти 18 мс" src="docs/media/uk/speed-light.webp" width="100%">
+<source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/media/uk/race-small-still.webp">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/race-still.webp">
+<source media="(max-width: 600px)" srcset="docs/media/uk/race-small.webp">
+<img alt="Стовпчики: відкрити вікно 336 проти 494 мс, перейти в папку 187 проти 1385 мс, упорядкувати 48 проти 926 мс, перейти до останнього файла 44 проти 18 мс" src="docs/media/uk/race.webp" width="100%">
 </picture>
 </p>
 
@@ -232,6 +301,8 @@ Windows каже, що файл відкрито в іншій програмі,
 Get-FileHash .\new_win-setup-x64.exe
 ```
 
+**Щоб оновити**, відкрийте найновіший інсталятор, ваші параметри залишаться. Починаючи з 2.2.0 є також *Перевірити оновлення* в параметрах Диспетчера завдань.
+
 **Щоб повернутися назад**, клацніть панель правою кнопкою, відкрийте *Параметри панелі* й виберіть останній рядок, *Повернути панель Windows*. Програма перепитає, і панель Windows повернеться. Щоб видалити все, відкрийте *Інстальовані програми* в параметрах Windows.
 
 > [!NOTE]
@@ -249,7 +320,7 @@ Get-FileHash .\new_win-setup-x64.exe
 - Дещо з нового у 2.2.0 не перевірено в справжніх умовах. [Ось список](CHANGELOG.uk.md#ще-не-перевірено).
 - Інтерфейс має дві мови: англійську, з якої починає, та українську. Пізніше мову змінює шестерня в «Пуску».
 
-Знайшли щось іще? [Розкажіть мені](https://github.com/ynujeqax/new_win/issues/new).
+Знайшли щось іще? [Розкажіть мені](https://github.com/ynujeqax/new_win/issues/new). Якщо new_win вам знадобився, зірка допоможе іншим його знайти.
 
 ## Приватність
 
