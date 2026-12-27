@@ -570,6 +570,7 @@ impl Bar {
             ..Default::default()
         };
         view.notice = None;
+        view.panel.turns = true;
         view.pages.asked = match page {
             Page::Tiles => None,
             Page::Wifi => known.nearby.is_none().then(Instant::now),

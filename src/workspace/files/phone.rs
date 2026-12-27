@@ -897,12 +897,14 @@ impl Files {
                 win.hide(PHONE_FILES);
             }
             // The grid keeps free space around its tiles.
-            let (top, width) = (shape.files - 8, a.width + 4);
+            let above = 8;
+            let (top, width) = (shape.files - above, a.width + 4);
             let height = a.h - 46 - top;
             let list = win.child(PHONE);
             let first = win.first_row(PHONE);
-            gallery::configure(list, PHONE, Some(TILE), width + 3, height, win.dpi());
-            let (left, _) = gallery::Grid::insets(height);
+            let room = [width + 3, height, above];
+            gallery::configure(list, PHONE, Some(TILE), room, win.dpi());
+            let left = gallery::BESIDE;
             // The line around the work area stays free.
             win.place(PHONE, a.x - 4 + left, top, width - left - 1, height);
             win.restore_first_row(PHONE, first.min(page.table.len() - 1));

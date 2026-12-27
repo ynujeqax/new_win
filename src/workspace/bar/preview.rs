@@ -1,6 +1,9 @@
 //! On-demand compositor thumbnails. No screen captures or image files.
 use super::*;
-use crate::workspace::{controls, window::emit};
+use crate::{
+    surface::halo,
+    workspace::{controls, window::emit},
+};
 use new_win::{
     native::media::{Command, Playing},
     start::menu::pixels,
@@ -16,11 +19,15 @@ use windows::{
 
 pub const SHOW: usize = 2;
 pub const LEAVE: usize = 3;
+/// The live windows come after their cards.
+pub const COME: usize = 27;
 pub const CARD: u16 = 210;
 pub const CLOSE: u16 = 220;
 pub const PREVIOUS: u16 = 230;
 pub const NEXT: u16 = 231;
 pub const BODY: u16 = 240;
+/// The sign of a window that stays above all others.
+pub const ABOVE: u16 = 245;
 /// The three buttons of the player, then its words.
 pub const PLAYER: u16 = 250;
 const WORDS: u16 = PLAYER + 3;
@@ -97,6 +104,15 @@ impl Live {
             }
             let _ = DwmUpdateThumbnailProperties(self.0, &props);
         }
+    }
+
+    pub(super) fn light(&self, solid: u8) {
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_OPACITY,
+            opacity: solid,
+            ..Default::default()
+        };
+        let _ = unsafe { DwmUpdateThumbnailProperties(self.0, &props) };
     }
 
     fn new(parent: HWND, target: Target, bounds: RECT) -> Option<Self> {
@@ -194,6 +210,10 @@ pub struct Popup {
     pressed: Option<(u16, Target)>,
     /// The window of the card that the left button holds.
     carried: Option<Target>,
+    /// How solid the live windows are.
+    light: u8,
+    /// Other cards are already in the place of these.
+    pub followed: bool,
     away: Option<Instant>,
     /// The pointer has not moved since the cards changed under it.
     still: Option<POINT>,
@@ -298,6 +318,8 @@ impl Popup {
                 pressed: None,
                 carried: None,
                 keyboard,
+                light: 255,
+                followed: false,
                 away: None,
                 still: None,
                 tasks: slice.iter().map(|t| t.target).collect(),
@@ -306,7 +328,7 @@ impl Popup {
                 labels: Vec::new(),
                 notes: Vec::new(),
             };
-            crate::surface::halo::popup(handle, (width, height), p(32));
+            halo::popup(handle, (width, height), p(32));
             for (n, task) in slice.iter().enumerate() {
                 let x = 11 + n as i32 * 266;
                 let bounds = RECT {
@@ -323,6 +345,7 @@ impl Popup {
                 } else {
                     0
                 };
+                let above = if task.target.above() { 32 } else { 0 };
                 let id = CARD + n as u16;
                 let card = |id: u16, start: i32, w: i32, name: &str| -> Result<HWND> {
                     CreateWindowExW(
@@ -358,9 +381,12 @@ impl Popup {
                     },
                 );
                 symbol(CLOSE + n as u16, "\u{e711}", false);
-                popup
-                    .buttons
-                    .push(card(id, x + leading, 226 - leading - trailing, &caption)?);
+                popup.buttons.push(card(
+                    id,
+                    x + leading,
+                    226 - leading - trailing - above,
+                    &caption,
+                )?);
                 popup.labels.push(caption.clone());
                 let close = win.tr("Close", "Закрити");
                 popup.buttons.push(card(
@@ -369,6 +395,13 @@ impl Popup {
                     32,
                     &format!("{close} {caption}"),
                 )?);
+                if above != 0 {
+                    let id = ABOVE + n as u16;
+                    symbol(id, super::above::SIGN, false);
+                    let name = win.tr("No longer keep on top", "Не тримати поверх інших");
+                    let name = format!("{name} · {caption}");
+                    popup.buttons.push(card(id, x + 194 - trailing, 32, &name)?);
+                }
                 if leading != 0 {
                     symbol(PREVIOUS, "\u{e76b}", false);
                     let name = win.tr("Previous", "Попередні");
@@ -410,12 +443,45 @@ impl Popup {
             if keyboard {
                 popup.highlight();
             }
-            crate::surface::halo::reveal(handle, || {
-                let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
-                let _ = SetWindowPos(handle, Some(HWND_TOP), 0, 0, 0, 0, flags);
-            });
             Ok(popup)
         }
+    }
+
+    /// Brings the cards to the screen. `next` to others they are there at once.
+    pub fn appear(&mut self, win: &Window, next: bool) {
+        // The picture on the way has no live windows.
+        if !next {
+            halo::rise(self.handle, 16);
+            self.shine(85);
+        }
+        halo::live(self.handle);
+        halo::reveal(self.handle, || {
+            let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+            let _ = unsafe { SetWindowPos(self.handle, Some(HWND_TOP), 0, 0, 0, 0, flags) };
+        });
+        if next {
+            // They fade like all panels when they close.
+            halo::rise(self.handle, 0);
+        } else if halo::rising(self.handle) {
+            win.timer(COME, 15);
+        } else {
+            self.shine(255);
+        }
+    }
+
+    fn shine(&mut self, light: u8) {
+        self.light = light;
+        for live in self.live.iter().flatten() {
+            live.light(light);
+        }
+    }
+
+    /// One more step of the live windows. False when there is nothing left to do.
+    pub fn comes(&mut self) -> bool {
+        if !halo::rising(self.handle) {
+            self.shine(self.light.saturating_add(85));
+        }
+        self.light < 255
     }
 
     /// Adds the row of the player to a preview that is so wide.
@@ -446,7 +512,7 @@ impl Popup {
             Command::Previous => 0,
             Command::Play | Command::Pause if alone => 2,
             Command::Play | Command::Pause => 1,
-            Command::Next => 2,
+            Command::Next | Command::To(_) => 2,
         };
         let right = width - 11;
         let left = |command| right - 96 + 32 * i32::from(place(command));
@@ -532,9 +598,14 @@ impl Popup {
             CARD..=214 => id - CARD,
             CLOSE..=224 => id - CLOSE,
             BODY..=244 => id - BODY,
+            ABOVE..=249 => id - ABOVE,
             _ => return None,
         };
         Some((n, *self.tasks.get(usize::from(n))?))
+    }
+    #[cfg(test)]
+    pub fn has(&self, id: u16) -> bool {
+        unsafe { GetDlgItem(Some(self.handle), id.into()) }.is_ok()
     }
     /// The card that was pressed and released with the middle button.
     pub fn middle(&mut self, id: u16, down: bool) -> Option<u16> {
@@ -619,8 +690,10 @@ impl Popup {
 impl Drop for Popup {
     fn drop(&mut self) {
         // The next cards appear in the same frame.
-        crate::surface::halo::cover(self.handle, true);
-        self.live.clear();
+        if self.followed {
+            halo::cover(self.handle, true);
+            self.live.clear();
+        }
         unsafe {
             let _ = DestroyWindow(self.handle);
         }
@@ -676,7 +749,8 @@ mod tests {
             app: AppKey::Files,
             windows: vec![task(first, "Test A"), task(other, "Test B")],
         };
-        let popup = Popup::new(&win, FILES, &group, None, 0, true, None)?;
+        let mut popup = Popup::new(&win, FILES, &group, None, 0, true, None)?;
+        popup.appear(&win, false);
         assert_eq!(popup.live.len(), 2);
         unsafe {
             let _ = RedrawWindow(

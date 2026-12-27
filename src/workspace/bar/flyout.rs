@@ -13,7 +13,8 @@ use windows::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::Controls::{
-            DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETSEL, ODS_FLAGS, ODS_FOCUS, ODS_SELECTED,
+            DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETMARGINS, EM_SETSEL, ODS_FLAGS, ODS_FOCUS,
+            ODS_SELECTED,
         },
     },
     core::{Error, w},
@@ -33,6 +34,8 @@ const REST: Duration = Duration::from_millis(200);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Style {
     Heading,
+    /// A heading that opens a choice, and whether it closes it again.
+    Title(bool),
     Weekday,
     /// An icon with its side, and the same in a quiet colour.
     Glyph(i32),
@@ -73,6 +76,8 @@ pub enum Style {
     },
     /// An icon, a name, its value and an arrow to another page of the panel.
     Entry(&'static str),
+    /// The same below rows of devices, in one line with their signs and names.
+    Below(&'static str),
     /// The same with an arrow that opens and closes the row in its place.
     Fold(&'static str, bool),
     /// An entry in small letters.
@@ -89,6 +94,8 @@ pub enum Style {
     Plate,
     /// A small button on a card.
     Push,
+    /// Keys to press together, each on a cap of its own, on the right.
+    Keys,
     /// How far a long list is scrolled.
     Thumb,
     Switch(bool),
@@ -109,6 +116,12 @@ pub enum Style {
     Meter(u8),
     /// A level that only shows itself.
     Bar(u8),
+    /// The curve of the last minute in this colour.
+    Curve(u32),
+    /// A time that runs, in large digits, and whether it stands still now.
+    Digits(bool),
+    /// How much of a timer is left.
+    Left(super::timers::Left),
     /// How much of the transfers is done.
     Progress(super::transfers::Progress),
     /// The same in words, on the right.
@@ -126,6 +139,8 @@ pub enum Style {
     },
     /// The picture of a program icon.
     Icon,
+    /// The small picture of what plays.
+    Cover,
     /// The place where a dragged item would land.
     Insert,
     /// The frame behind a text field.
@@ -135,12 +150,29 @@ pub enum Style {
     Search(bool),
     /// The picture of a screenshot, which fills its place.
     Shot,
+    /// The picture that somebody draws on.
+    Sheet,
+    /// A colour to draw with.
+    Paint {
+        color: u32,
+        on: bool,
+    },
+    /// The line that somebody draws with is so thick.
+    Stroke(i32),
     /// The card of a window: its icon, its title and a number above the place
     /// of its picture. The second is true for the chosen one.
-    Window(super::paint::Mark, bool),
+    Window {
+        mark: super::paint::Mark,
+        current: bool,
+        /// The pointer is on the cross, which only shows under the pointer.
+        cross: bool,
+    },
     /// A copied thing: its sign or its picture, its name, its kind below and a
-    /// sign at the end. The second is true for the one that Enter takes.
-    Copied(&'static str, bool),
+    /// sign at the end. The second is true for the one that Enter takes, the
+    /// third while the pointer is on the eye that shows all of it.
+    Copied(&'static str, bool, bool),
+    /// Words in many lines, scrolled up by so much.
+    Prose(i32),
     /// A switch with an icon, a name and a state. A split tile is two buttons.
     Tile {
         mark: &'static str,
@@ -153,6 +185,13 @@ pub enum Style {
         current: bool,
         selected: bool,
         adjacent: bool,
+        /// It has something to be reminded of.
+        noted: bool,
+    },
+    /// A month or a year in the place of the days.
+    Period {
+        current: bool,
+        selected: bool,
     },
 }
 
@@ -182,6 +221,8 @@ pub struct Item {
     /// The end of a row that has its detail below the name.
     pub value: String,
     pub art: Option<Art>,
+    pub runs: controls::chart::Runs,
+    pub(super) sheet: Option<super::marks::Page>,
     pub(super) rect: [i32; 4],
     style: Style,
 }
@@ -245,6 +286,8 @@ impl Item {
             detail: String::new(),
             value: String::new(),
             art: None,
+            runs: Vec::new(),
+            sheet: None,
         }
     }
     pub fn button(mut self, id: u16, name: impl Into<String>) -> Self {
@@ -280,7 +323,12 @@ struct Frame {
     keyboard: bool,
 }
 
-thread_local! {static FRAME:RefCell<Frame>=RefCell::default();}
+// The volume can come beside the card of a screenshot.
+thread_local! {static FRAMES: RefCell<HashMap<isize, Frame>> = RefCell::default();}
+
+fn framed<T>(panel: HWND, work: impl FnOnce(&mut Frame) -> T) -> T {
+    FRAMES.with_borrow_mut(|all| work(all.entry(panel.0 as isize).or_default()))
+}
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -303,6 +351,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             WM_CTLCOLOREDIT => return controls::colors(HDC(w.0 as *mut _), |t| t.field),
+            WM_SETCURSOR if super::marks::aims(HWND(w.0 as *mut _)) => return LRESULT(1),
+            WM_CHAR => emit(Event::Typed(w.0 as u16)),
             WM_ERASEBKGND => return LRESULT(1),
             WM_PAINT => return surface::whole::paint(hwnd),
             surface::glass::CHANGED => surface::whole::refresh(hwnd),
@@ -395,12 +445,23 @@ pub struct Panel {
     max_scroll: i32,
     /// Shown during a drag of another program, which keeps the foreground.
     pub passive: bool,
+    /// The next update is another page: it comes through the one
+    /// before, as the pages of a window do.
+    pub turns: bool,
+    /// Windows draws live pictures over it, which are in no picture of it.
+    pub live: bool,
+    /// How far below its place it starts to appear. None is there at once.
+    pub rises: Option<i32>,
+    /// How far somebody has moved it from its place.
+    pub shift: (i32, i32),
     /// The buttons that have only a sign or a part of their name.
     signs: Vec<u16>,
     /// Since when the pointer rests on a button that was not pressed.
     rest: Option<Instant>,
     /// A button that shows its hint without the pointer, or 0.
     told: u16,
+    /// A part of a button with a name of its own, under the pointer now.
+    part: Option<(String, [i32; 4])>,
     hint: Option<(String, RECT, hint::Hint)>,
 }
 
@@ -441,11 +502,12 @@ impl Panel {
             let (wanted, system) = win.glass();
             let glass = surface::backdrop(hwnd, system);
             surface::glass::follow(hwnd, Some(surface::glass::CHANGED));
-            FRAME.set(Frame {
+            let frame = Frame {
                 glass,
                 own: (wanted && !glass).then_some(hwnd),
                 ..Default::default()
-            });
+            };
+            framed(hwnd, |f| *f = frame);
             Ok(Self {
                 hwnd,
                 from,
@@ -455,12 +517,29 @@ impl Panel {
                 wheel: 0,
                 max_scroll: 0,
                 passive: false,
+                turns: false,
+                live: false,
+                rises: match from {
+                    // Windows waits for nothing after Alt + Tab.
+                    MIDDLE => None,
+                    LOW => Some(8),
+                    _ => Some(16),
+                },
+                shift: (0, 0),
                 signs: Vec::new(),
                 rest: None,
                 told: 0,
+                part: None,
                 hint: None,
             })
         }
+    }
+
+    /// The next update goes to this button and stands over it.
+    pub fn follow(&mut self, from: u16, name: &str) -> Result<()> {
+        self.from = from;
+        framed(self.hwnd, |frame| frame.at = (0, 0));
+        unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) }
     }
 
     pub fn update(
@@ -473,7 +552,8 @@ impl Panel {
     ) -> Result<()> {
         #[cfg(test)]
         check_grounds(&items, size);
-        let loc = location(win, self.from, size.0, size.1)?;
+        let mut loc = location(win, self.from, size.0, size.1)?;
+        let _ = unsafe { OffsetRect(&mut loc, self.shift.0, self.shift.1) };
         let (width, height) = (loc.right - loc.left, loc.bottom - loc.top);
         self.max_scroll = (win.px(size.1) - height).max(0);
         let sign = |c| ('\u{e000}'..='\u{f8ff}').contains(&c);
@@ -482,7 +562,7 @@ impl Panel {
             .iter()
             .filter(|item| item.id != 0 && (item.label.starts_with(sign) || more(item.style)));
         self.signs = signs.map(|item| item.id).collect();
-        let (resize, layout, changed, names, parts) = FRAME.with_borrow_mut(|frame| {
+        let (resize, layout, changed, names, parts) = framed(self.hwnd, |frame| {
             // The bar can get another height below an open panel.
             let changed = (frame.width, frame.height) != (width, height)
                 || frame.at.1 + frame.height != loc.bottom;
@@ -525,10 +605,15 @@ impl Panel {
             frame.scroll = frame.scroll.min(self.max_scroll);
             (changed, layout, needs_redraw, names, parts)
         });
+        let turns = std::mem::take(&mut self.turns);
         if !changed && self.focus == focus {
             return Ok(());
         }
         let shown = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+        let turns = turns && shown && !resize;
+        if turns {
+            surface::halo::dissolve(self.hwnd);
+        }
         let middle = matches!(self.from, MIDDLE | LOW);
         // These come without the bar too.
         let free = middle || self.from == CORNER;
@@ -562,7 +647,7 @@ impl Panel {
                 if let Some(&hwnd) = self.children.get(&id) {
                     SetWindowTextW(hwnd, &name)?;
                 } else {
-                    let r = FRAME.with_borrow(|frame| {
+                    let r = framed(self.hwnd, |frame| {
                         let item = frame.items.iter().find(|item| item.id == id);
                         item.map_or_else(RECT::default, |item| item.bounds(win.dpi(), frame.scroll))
                     });
@@ -596,7 +681,11 @@ impl Panel {
                 match parts {
                     _ if resize => {
                         let shape = surface::halo::Shape::all((width, height), win.px(32));
-                        surface::whole::resize(self.hwnd, loc, &[shape]);
+                        let change = match self.live {
+                            true => surface::whole::resize,
+                            false => surface::whole::turn,
+                        };
+                        change(self.hwnd, loc, &[shape]);
                     }
                     None => surface::whole::refresh(self.hwnd),
                     Some(parts) => {
@@ -611,15 +700,20 @@ impl Panel {
                         let _ = RedrawWindow(Some(self.hwnd), None, None, now);
                     }
                 }
+                if turns {
+                    surface::halo::dissolved(self.hwnd);
+                }
             } else if !cfg!(test) && (free || IsWindowVisible(win.handle).as_bool()) {
-                if FRAME.with_borrow(|frame| frame.own.is_some()) {
+                if framed(self.hwnd, |frame| frame.own.is_some()) {
                     // The panel can grow later.
                     let top = win.bounds.get().top.min(loc.top);
                     surface::glass::arrive(self.hwnd, RECT { top, ..loc });
                 }
-                if !middle {
-                    // Out of the bar.
-                    surface::halo::rise(self.hwnd, 16);
+                if let Some(from) = self.rises {
+                    surface::halo::rise(self.hwnd, from);
+                }
+                if self.live {
+                    surface::halo::live(self.hwnd);
                 }
                 surface::halo::reveal(self.hwnd, || {
                     if self.passive {
@@ -639,7 +733,7 @@ impl Panel {
 
     fn arrange(&self, win: &Window) -> Result<()> {
         let dpi = win.dpi();
-        let positions: Vec<_> = FRAME.with_borrow(|frame| {
+        let positions: Vec<_> = framed(self.hwnd, |frame| {
             frame
                 .items
                 .iter()
@@ -666,7 +760,7 @@ impl Panel {
 
     fn ensure_visible(&self, win: &Window, id: u16) -> bool {
         let dpi = win.dpi();
-        FRAME.with_borrow_mut(|f| {
+        framed(self.hwnd, |f| {
             let Some(item) = f.items.iter().find(|v| v.id == id) else {
                 return false;
             };
@@ -694,14 +788,30 @@ impl Panel {
         };
         let delta = if reverse { order.len() - 1 } else { 1 };
         let id = order[(index + delta) % order.len()];
-        FRAME.with_borrow_mut(|f| f.keyboard = true);
+        framed(self.hwnd, |f| f.keyboard = true);
         if self.ensure_visible(win, id) {
             let _ = self.arrange(win);
         }
         self.focus(id)
     }
     pub fn keyboard(&self) -> bool {
-        FRAME.with_borrow(|f| f.keyboard)
+        framed(self.hwnd, |f| f.keyboard)
+    }
+    /// Follows the pointer that holds its ground.
+    pub fn carry(&mut self, to: (i32, i32)) {
+        let (dx, dy) = (to.0 - self.shift.0, to.1 - self.shift.1);
+        self.shift = to;
+        self.hint = None;
+        let at = framed(self.hwnd, |f| {
+            f.at = (f.at.0 + dx, f.at.1 + dy);
+            f.at
+        });
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = unsafe { SetWindowPos(self.hwnd, None, at.0, at.1, 0, 0, flags) };
+    }
+    /// The glass below it is another one now.
+    pub fn carried(&self) {
+        surface::whole::refresh(self.hwnd);
     }
     pub fn child(&self, id: u16) -> Option<HWND> {
         self.children.get(&id).copied()
@@ -736,6 +846,24 @@ impl Panel {
     }
     /// A text field above the items, which starts at `ES_LEFT` or `ES_CENTER`.
     /// The owner can remove it with take_edit.
+    /// The field of a `Style::Search`, whose words end so far before its end.
+    pub fn field(
+        &self,
+        win: &Window,
+        id: u16,
+        [x, y, w, h]: [i32; 4],
+        end: i32,
+        cue: &str,
+    ) -> Result<HWND> {
+        let place = [x + 31, y + (h - 18) / 2, w - 31 - end, 18];
+        let edit = self.edit(win, id, place, "", ES_LEFT)?;
+        controls::edit(edit, id, false);
+        controls::note(edit);
+        let sides = LPARAM((win.px(7) * 65537) as isize);
+        unsafe { SendMessageW(edit, EM_SETMARGINS, Some(WPARAM(3)), Some(sides)) };
+        controls::cue(edit, cue);
+        Ok(edit)
+    }
     pub fn edit(
         &self,
         win: &Window,
@@ -813,7 +941,7 @@ impl Panel {
         let mut r = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut r) }.ok()?;
         let inside = (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y);
-        let scroll = FRAME.with_borrow(|f| f.scroll);
+        let scroll = framed(self.hwnd, |f| f.scroll);
         let scale = |v: i32| v * 96 / win.dpi() as i32;
         inside.then(|| (scale(p.x - r.left), scale(p.y - r.top + scroll)))
     }
@@ -828,7 +956,7 @@ impl Panel {
         let step = self.wheel / 120;
         self.wheel %= 120;
         if step != 0 {
-            FRAME.with_borrow_mut(|f| {
+            framed(self.hwnd, |f| {
                 f.scroll = (f.scroll - step * win.px(43)).clamp(0, self.max_scroll)
             });
             let _ = self.arrange(win);
@@ -836,7 +964,7 @@ impl Panel {
     }
     pub fn pointer(&mut self, id: u16, msg: u32) {
         if msg == WM_LBUTTONDOWN {
-            FRAME.with_borrow_mut(|f| f.keyboard = false);
+            framed(self.hwnd, |f| f.keyboard = false);
             if self.children.contains_key(&id) {
                 self.focus = id;
             }
@@ -860,6 +988,7 @@ impl Panel {
             self.hover = id;
             self.rest = Some(Instant::now());
             self.told = 0;
+            self.part = None;
             self.hint = None;
         }
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
@@ -875,6 +1004,15 @@ impl Panel {
             self.hint = None;
         }
     }
+    /// The pointer went to a part of a button that has a name of its own, or
+    /// left it.
+    pub fn part(&mut self, part: Option<(String, [i32; 4])>) {
+        if self.part != part {
+            self.rest = Some(Instant::now());
+            self.part = part;
+            self.hint = None;
+        }
+    }
     /// The button that needs its name now, and the name.
     pub fn unnamed(&self) -> Option<(HWND, String)> {
         let id = match self.told {
@@ -884,8 +1022,11 @@ impl Panel {
             }
             told => told,
         };
-        let button = self.child(id).filter(|_| self.signs.contains(&id))?;
-        Some((button, Window::content(button)))
+        let button = self.child(id)?;
+        if let Some((text, _)) = self.part.as_ref().filter(|_| self.told == 0) {
+            return Some((button, text.clone()));
+        }
+        (self.signs.contains(&id)).then(|| (button, Window::content(button)))
     }
     pub fn renew_hint(&mut self, win: &Window) {
         let wanted = self.unnamed().filter(|(button, _)| {
@@ -898,6 +1039,11 @@ impl Panel {
         };
         let mut r = RECT::default();
         let _ = unsafe { GetWindowRect(button, &mut r) };
+        if let Some((_, [x, y, w, h])) = self.part.as_ref().filter(|_| self.told == 0) {
+            let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
+            (r.left, r.top) = (r.left + win.px(*x), r.top + win.px(*y));
+            (r.right, r.bottom) = (r.left + win.px(*w), r.top + win.px(*h));
+        }
         let same = |(old, at, _): &_| *old == text && *at == r;
         if !self.hint.as_ref().is_some_and(same) {
             let hint = hint::Hint::over(win, r, &text).ok();
@@ -918,7 +1064,7 @@ impl Drop for Panel {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
-        FRAME.set(Frame::default());
+        FRAMES.with_borrow_mut(|all| all.remove(&(self.hwnd.0 as isize)));
     }
 }
 

@@ -4,16 +4,40 @@ use crate::workspace::{
     window::Menu,
 };
 use new_win::files::{
+    Entry,
     bookmarks::{Collection, Link},
     split::Divider,
 };
-use windows::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient};
+use windows::Win32::{
+    Foundation::{POINT, RECT},
+    Graphics::Gdi::ScreenToClient,
+    UI::WindowsAndMessaging::GetForegroundWindow,
+};
 
 // After the numbers of the columns in the menu.
 const ASCENDING: u16 = 10;
 const DESCENDING: u16 = 11;
 /// The pins in the menu with all locations.
 const PIN_ROWS: u16 = 21_000;
+
+fn beside_rows(win: &Window, names: &[String], current: Option<&str>) -> Menu {
+    let mut menu = Menu::default();
+    menu.look(&crate::popup::FOLDERS);
+    for (id, name) in (1..).zip(names.iter().take(BESIDE)) {
+        let here = current.is_some_and(|c| c.eq_ignore_ascii_case(name));
+        menu.option(id, name, here, true);
+    }
+    if names.len() > BESIDE {
+        let all = preview::grouped(names.len() as u64, win.uk());
+        menu.separator();
+        let title = match win.uk() {
+            true => format!("Усі папки: {all}"),
+            false => format!("All folders: {all}"),
+        };
+        menu.action(BESIDE as u16 + 1, &title);
+    }
+    menu
+}
 
 // A row borrows a path, not a copy of every prefix of a deep directory.
 // Use the committed location even if the edit holds an invalid draft.
@@ -23,8 +47,91 @@ fn path_rows(path: &Path) -> impl Iterator<Item = (&Path, &std::ffi::OsStr)> {
         .map(|p| (p, p.file_name().unwrap_or(p.as_os_str())))
 }
 
+/// So many folders stand in a menu. The page has the rest.
+const BESIDE: usize = 300;
+
+/// The address was asked for the folders that lie beside one of its own.
+pub(super) struct Beside {
+    folder: PathBuf,
+    /// The page that was open then.
+    page: PathBuf,
+    at: RECT,
+}
+
+/// The names of the folders in the parent of this one, which is always there.
+fn read_beside(folder: &Path, hidden: bool) -> io::Result<Vec<String>> {
+    let parent = folder.parent().ok_or(io::ErrorKind::NotFound)?;
+    let listing = Listing::read(parent, || false)?;
+    let this = folder.file_name().unwrap_or_default();
+    let shown = |_, entry: &Entry| {
+        entry.folder && (hidden || !entry.hidden || entry.name.eq_ignore_ascii_case(this))
+    };
+    let sort = Sort {
+        column: Column::Name,
+        descending: false,
+    };
+    let rows = listing.chosen_view(shown, sort, |_| None).into_iter();
+    let name = |row: usize| listing.entries[row].name.to_str().map(str::to_owned);
+    Ok(rows.filter_map(name).collect())
+}
+
 impl Files {
-    pub(super) fn path_menu(&mut self, win: &Window) -> Result<()> {
+    pub(super) fn ask_beside(&mut self, win: &Window, folder: PathBuf, at: RECT) {
+        let hidden = self.pane().hidden;
+        let asked = folder.clone();
+        let read = move || {
+            let names = read_beside(&folder, hidden);
+            Reply::Beside(folder, names)
+        };
+        if self.jobs.submit(read) {
+            self.beside = Some(Beside {
+                folder: asked,
+                page: self.pane().location.path.clone(),
+                at,
+            });
+        } else {
+            win.error(win.tr("Could not read the folder", "Не вдалося прочитати папку"));
+        }
+    }
+
+    pub(super) fn beside_ready(
+        &mut self,
+        win: &Window,
+        folder: PathBuf,
+        names: io::Result<Vec<String>>,
+    ) {
+        // A slow drive may answer when the person is already somewhere else.
+        let asked = self.beside.take_if(|asked| asked.folder == folder);
+        let Some(asked) = asked.filter(|asked| asked.page == self.pane().location.path) else {
+            return;
+        };
+        let front = unsafe { GetForegroundWindow() };
+        let away = !front.is_invalid() && front != win.handle;
+        let (Some(parent), false) = (folder.parent(), away) else {
+            return;
+        };
+        let Ok(names) = names else {
+            win.error(win.tr("Could not read the folder", "Не вдалося прочитати папку"));
+            return;
+        };
+        let current = folder.file_name().and_then(|name| name.to_str());
+        let choice = match beside_rows(win, &names, current).below(win, asked.at) {
+            Ok(choice) => choice,
+            Err(error) => return win.error(&error.message()),
+        };
+        crate::workspace::controls::address::follow(None);
+        let next = match usize::from(choice) {
+            0 => return,
+            n if n <= names.len().min(BESIDE) => parent.join(&names[n - 1]),
+            _ => parent.to_owned(),
+        };
+        if next != self.pane().location.path {
+            self.read(win, next, Move::Open);
+            win.focus(self.content_focus());
+        }
+    }
+
+    pub(super) fn path_menu(&mut self, win: &Window, at: Option<RECT>) -> Result<()> {
         // A pane has no button for it, only its address and Alt+Down.
         let from = if self.tab().panes.len() > 1 {
             ADDRESS
@@ -39,7 +146,11 @@ impl Files {
         for (id, (_, label)) in (1..=u16::MAX).zip(path_rows(path)) {
             menu.option(id, &label.to_string_lossy(), id == 1, id != 1);
         }
-        let choice = menu.show(win, from)?;
+        let choice = match at {
+            Some(place) => menu.below(win, place)?,
+            None => menu.show(win, from)?,
+        };
+        crate::workspace::controls::address::follow(None);
         if choice > 1 {
             let Some((parent, _)) = path_rows(path).nth(usize::from(choice - 1)) else {
                 return Ok(());
@@ -484,11 +595,7 @@ impl Files {
             self.tab().can_split(),
         )
         .mark("\u{e89f}");
-        menu.action(
-            OPEN_TAB,
-            win.tr("Open in new tab", "Відкрити в новій вкладці"),
-        )
-        .mark("\u{e710}");
+        Self::aside_command(win, menu);
         menu.action(
             OPEN_WINDOW,
             win.tr("Open in new window", "Відкрити в новому вікні"),
@@ -496,16 +603,37 @@ impl Files {
         .mark("\u{e8a7}");
     }
 
+    /// The quick look at a file, or the map of a folder.
+    pub(super) fn look_command(&self, win: &Window, menu: &mut Menu) {
+        if self.chosen_pair().is_some() {
+            menu.action(
+                PREVIEW_BUTTON,
+                win.tr("Compare\tSpace", "Порівняти\tПробіл"),
+            )
+            .mark(COMPARE_MARK);
+            return;
+        }
+        let (name, glyph) = if self.maps_selection() {
+            (
+                win.tr("What takes the room\tSpace", "Що займає місце\tПробіл"),
+                MAP_MARK,
+            )
+        } else {
+            (
+                win.tr("Quick preview\tSpace", "Швидкий перегляд\tПробіл"),
+                "\u{e890}",
+            )
+        };
+        if self.can_preview_selection() {
+            menu.action(PREVIEW_BUTTON, name).mark(glyph);
+        }
+    }
+
     pub(super) fn item_commands(&self, win: &Window, menu: &mut Menu) {
         let p = self.pane();
         let file = p.ready() && p.entry().is_some_and(|e| !e.folder && !e.link);
-        if self.can_preview_selection() {
-            menu.action(
-                PREVIEW_BUTTON,
-                win.tr("Quick preview\tSpace", "Швидкий перегляд\tПробіл"),
-            )
-            .mark("\u{e890}");
-        }
+        self.look_command(win, menu);
+        self.compare_command(win, menu);
         if file {
             menu.action(CHECK, win.tr("Who uses this file", "Хто використовує файл"))
                 .mark("\u{e773}");
@@ -570,6 +698,10 @@ impl Files {
         self.cancel_handoff(win);
         self.hint.dismiss(win);
         let id = self.list();
+        if self.pane().gallery == gallery {
+            win.focus(id);
+            return;
+        }
         let pane = self.pane_mut();
         pane.top = win.first_row(id);
         let visible_focus = pane.selection.focus.filter(|&n| win.row_visible(id, n));
@@ -626,6 +758,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_arrow_of_the_address_names_the_folders_beside() -> Result<()> {
+        use std::fs;
+        use windows::{
+            Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW},
+            core::HSTRING,
+        };
+        let root = std::env::temp_dir().join(format!("nw-beside-{}", std::process::id()));
+        for name in ["Beta", "alpha", "Unseen", "Kept"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(root.join("a file"), "x").unwrap();
+        for name in ["Unseen", "Kept"] {
+            let path = HSTRING::from(root.join(name).as_path());
+            unsafe { SetFileAttributesW(&path, FILE_ATTRIBUTE_HIDDEN) }?;
+        }
+        // The folder of the address is always among them, no other hidden one.
+        let names = read_beside(&root.join("kept"), false).unwrap();
+        assert_eq!(names, ["alpha", "Beta", "Kept"]);
+        assert_eq!(read_beside(&root.join("Beta"), true).unwrap().len(), 4);
+        assert!(read_beside(&root.join(r"none\x"), false).is_err());
+        assert!(read_beside(Path::new(r"C:\"), false).is_err());
+
+        let win = Window::isolated(Surface::Files)?;
+        let few = beside_rows(&win, &names, Some("BETA"));
+        assert_eq!(few.labels(), names);
+        let many: Vec<_> = (0..1234).map(|n| n.to_string()).collect();
+        let many = beside_rows(&win, &many, None);
+        assert_eq!(many.labels().len(), BESIDE + 1);
+        assert_eq!(many.labels()[BESIDE], "All folders: 1,234");
+        assert_eq!(many.ids().last(), Some(&(BESIDE + 1)));
+        fs::remove_dir_all(root).unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn the_first_click_in_the_address_takes_all_of_it() -> Result<()> {
         use crate::workspace::controls::send;
         use windows::Win32::UI::Controls::EM_GETSEL;
@@ -650,6 +817,19 @@ mod tests {
             };
             let all = win.value(ADDRESS).encode_utf16().count() as isize;
             assert_eq!((win.value(ADDRESS).as_str(), all), ("Home", 4));
+
+            // The frame above the text and around the mark belongs to the field.
+            for id in [ADDRESS, FIND] {
+                let mut area = RECT::default();
+                unsafe { GetWindowRect(win.child(id), &mut area)? };
+                let over = |x, y| {
+                    let mut at = POINT { x, y };
+                    let _ = unsafe { ScreenToClient(win.handle, &mut at) };
+                    chrome::field_at(win.handle, at) == Some(win.child(id))
+                };
+                assert!(over(area.left - 14, area.top - 5) && over(area.left, area.bottom + 4));
+                assert!(!over(area.left, area.top - 12) && !over(area.left - 40, area.top));
+            }
 
             // As far as the end of the name, not at a letter in the middle.
             win.focus(CARD);

@@ -1,24 +1,44 @@
 //! Sounds and videos in the preview. A file opens paused and is closed
 //! together with the preview.
 use super::*;
+use crate::surface::Surface;
 use crate::theme::size;
 use crate::workspace::{
     chrome::Face,
-    controls::picture::{Fact, Facts, Layout, Player, Version, fit},
+    controls::picture::{Fact, Facts, Layout, Player, Version, art, fit, seconds, speed},
 };
-use local::media::{self, Details, Media};
-use picture::State;
+use local::{
+    image::Bitmap,
+    media::{self, Details, Media},
+};
+use operations::Finished;
+use picture::{COPIED, State};
+use shell::templates::Template;
 use std::time::Duration;
 use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetClientRect};
 
 const STEP: Duration = Duration::from_secs(5);
 /// The buttons on a full screen stay this long after the last movement.
 const REST: Duration = Duration::from_secs(3);
+/// How fast a file can play.
+const SPEEDS: [f64; 6] = [0.5, 0.75, 1., 1.25, 1.5, 2.];
+/// The width of the button with the speed.
+const SPEED: i32 = 44;
+
+/// The next speed of the row, or none at its end.
+fn next_speed(now: f64, faster: bool) -> Option<f64> {
+    match faster {
+        true => SPEEDS.into_iter().find(|&speed| speed > now),
+        false => SPEEDS.into_iter().rev().find(|&speed| speed < now),
+    }
+}
 
 pub(in crate::workspace::files) struct Opened {
     item: Item,
     version: Version,
     media: io::Result<Media>,
+    /// The picture of the album of a sound.
+    art: Option<Bitmap>,
 }
 
 impl Opened {
@@ -30,20 +50,22 @@ impl Opened {
     ) -> io::Result<Self> {
         let changed = |_| io::Error::from(io::ErrorKind::InvalidData);
         let meta = item.metadata().map_err(changed)?;
-        let media = media::open(&item, cancelled, notify);
-        if let Ok(media) = &media {
+        let mut media = media::open(&item, cancelled, notify);
+        let art = media.as_mut().ok().and_then(|media| {
             fit(media, layout);
-        }
+            art(media, layout)
+        });
         Ok(Self {
             item,
             version: (meta.len(), meta.modified().ok()),
             media,
+            art,
         })
     }
 }
 
 fn length(time: Duration) -> [String; 2] {
-    let all = time.as_secs_f64().round() as u64;
+    let all = seconds(time);
     let (h, min, s) = (all / 3600, all / 60 % 60, all % 60);
     [["h", "min", "sec"], ["год", "хв", "с"]].map(|units| {
         let parts = [(h, units[0]), (min, units[1]), (s, units[2])];
@@ -164,6 +186,7 @@ impl Files {
             item,
             version,
             media,
+            art,
         }) = data
             .ok()
             .filter(|d| self.preview_item().as_ref() == Some(&d.item))
@@ -187,6 +210,9 @@ impl Files {
             Ok(media) => {
                 let _ = media.set_volume(self.loudness.0);
                 let _ = media.mute(self.loudness.1);
+                if self.speed != 1. {
+                    let _ = media.set_speed(self.speed);
+                }
                 if unseen {
                     s.canvas.notice.set(Some((
                         "Windows cannot show the picture of this video, only play its sound.",
@@ -197,6 +223,7 @@ impl Files {
                 media.listen();
                 let _ = s.canvas.player.set(Player {
                     media,
+                    art: art.and_then(|art| Surface::from_image(&art)),
                     bars: Default::default(),
                     held: Default::default(),
                     playing: Default::default(),
@@ -347,6 +374,81 @@ impl Files {
         }
     }
 
+    fn set_speed(&mut self, win: &Window, speed: f64) {
+        if let Some(Preview::Picture(s)) = &self.preview
+            && let Some(player) = s.canvas.player.get()
+            && player.media.set_speed(speed).is_ok()
+        {
+            self.speed = speed;
+            s.player_buttons(win);
+        }
+    }
+
+    /// To the picture before or after this one, where the video stays.
+    fn step_frame(&mut self, win: &Window, forward: bool) {
+        if let Some(Preview::Picture(s)) = &self.preview
+            && let Some(player) = s.canvas.player.get()
+            && let Some(video) = &player.media.details.video
+        {
+            let _ = player.media.pause();
+            let rate = video.rate.filter(|rate| *rate >= 1.).unwrap_or(25.);
+            let frame = Duration::from_secs_f64(1. / rate);
+            let at = player.media.position();
+            let _ = player.media.seek(match forward {
+                true => at + frame,
+                false => at.saturating_sub(frame),
+            });
+            s.show_position(win);
+        }
+    }
+
+    /// Saves the picture of this moment beside the video.
+    fn take_shot(&mut self, win: &Window) {
+        let Some(Preview::Picture(s)) = &mut self.preview else {
+            return;
+        };
+        let (Some(player), Some(item)) = (s.canvas.player.get(), &s.item) else {
+            return;
+        };
+        if player.video().is_none() || s.shot.is_some() {
+            return;
+        }
+        let path = item.path();
+        let folder = path.parent().unwrap_or(path).to_owned();
+        let video = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = format!("{video} {}", player.times().0.replace(':', "-"));
+        let still = player.media.still();
+        let token = Token::default();
+        s.shot = Some(token.clone());
+        let started = self.submit(win, move || {
+            let made = still.and_then(local::image::as_png).and_then(|bytes| {
+                let name = Template::with("png", bytes).create(&folder, &name)?;
+                Ok(folder.join(name))
+            });
+            Reply::Shot(token, Box::new(Finished::created(folder, made)))
+        });
+        if !started && let Some(Preview::Picture(s)) = &mut self.preview {
+            s.shot = None;
+        }
+    }
+
+    pub(in crate::workspace::files) fn shot_ready(
+        &mut self,
+        win: &Window,
+        token: &Token,
+        done: Finished,
+    ) {
+        if let Some(Preview::Picture(s)) = &mut self.preview
+            && s.shot.take_if(|t| Arc::ptr_eq(t, token)).is_some()
+            && !done.failed()
+        {
+            s.copied = Some(PIC_SHOT);
+            win.timer(COPIED_TIMER, COPIED);
+            s.player_buttons(win);
+        }
+        self.changed(win, done);
+    }
+
     /// The wheel over the stage. One notch is a twentieth of the whole.
     pub(super) fn wheel_volume(&mut self, win: &Window, ticks: i32) {
         self.change_volume(win, f64::from(ticks) * 0.05);
@@ -367,6 +469,7 @@ impl Files {
         let full = win.filled();
         let track = id == PIC_TRACK && mods.plain();
         let end = player.media.details.duration;
+        let video = player.video().is_some();
         self.show_controls(win, true);
         match key {
             VK_ESCAPE if full => self.set_full(win, false),
@@ -382,6 +485,15 @@ impl Files {
             }
             VK_M if mods.plain() => self.player_button(win, PIC_SOUND),
             VK_F if mods.plain() => self.player_button(win, PIC_FULL),
+            VK_S if mods.plain() && video => self.take_shot(win),
+            VK_OEM_4 | VK_OEM_6 if mods.plain() => {
+                if let Some(speed) = next_speed(self.speed, key == VK_OEM_6) {
+                    self.set_speed(win, speed);
+                }
+            }
+            VK_OEM_COMMA | VK_OEM_PERIOD if mods.plain() && video => {
+                self.step_frame(win, key == VK_OEM_PERIOD);
+            }
             VK_F11 => self.player_button(win, PIC_FULL),
             _ => return None,
         }
@@ -408,6 +520,11 @@ impl Files {
             PIC_PLAY => self.toggle_playing(win),
             PIC_BACK => self.step_preview(win, false),
             PIC_AHEAD => self.step_preview(win, true),
+            PIC_SPEED => {
+                let speed = next_speed(self.speed, true).unwrap_or(SPEEDS[0]);
+                self.set_speed(win, speed);
+            }
+            PIC_SHOT => self.take_shot(win),
             PIC_SOUND => {
                 let _ = player.media.mute(!player.media.muted());
                 self.loudness.1 = player.media.muted();
@@ -471,6 +588,10 @@ impl Files {
             );
         };
         let [x, y, w, h] = stage.track;
+        let speed = |center: i32| {
+            let (left, top) = (center - SPEED / 2, stage.row - size::TOOL / 2);
+            win.place(PIC_SPEED, l.x + left, l.y + top, SPEED, size::TOOL);
+        };
         s.player_buttons(win);
         win.place(PIC_TRACK, l.x + x, l.y + y, w, h);
         win.enable(PIC_TRACK, player.media.details.duration.is_some());
@@ -478,6 +599,8 @@ impl Files {
             // The marks at both ends stand over the ends of the track.
             place(PIC_PLAY, 22, size::TOOL);
             place(PIC_SOUND, right - 24 - size::MARKS, size::TOOL);
+            place(PIC_SHOT, right - 24 - 2 * size::MARKS, size::TOOL);
+            speed(right - 24 - 3 * size::MARKS - 7);
             place(PIC_FULL, right - 24, size::TOOL);
             win.hide(PIC_BACK);
             win.hide(PIC_AHEAD);
@@ -486,6 +609,8 @@ impl Files {
             place(PIC_PLAY, right / 2, 46);
             place(PIC_AHEAD, right / 2 + 72, 38);
             place(PIC_SOUND, x + w - 9, size::TOOL);
+            speed(x + 14);
+            win.hide(PIC_SHOT);
             win.hide(PIC_FULL);
             win.enable(PIC_BACK, self.adjacent_file(false).is_some());
             win.enable(PIC_AHEAD, self.adjacent_file(true).is_some());
@@ -499,7 +624,7 @@ const UNREADABLE: (&str, &str) = (
 );
 
 impl State {
-    fn player_buttons(&self, win: &Window) {
+    pub(super) fn player_buttons(&self, win: &Window) {
         let Some(player) = self.canvas.player.get() else {
             return;
         };
@@ -517,16 +642,47 @@ impl State {
         win.tool(PIC_AHEAD, small, "\u{e893}", ahead, false);
         let silent = player.media.muted() || player.media.volume() == 0.;
         let volume = format!(
-            "{} {:.0}%    M",
+            "{} {}    M",
             win.tr("Volume", "Гучність"),
-            if silent {
-                0.
-            } else {
-                player.media.volume() * 100.
-            }
+            win.percent(format_args!(
+                "{:.0}",
+                if silent {
+                    0.
+                } else {
+                    player.media.volume() * 100.
+                }
+            ))
         );
         let mark = if silent { "\u{e74f}" } else { "\u{e767}" };
         win.tool(PIC_SOUND, small, mark, &volume, false);
+        let speed = speed(player.media.speed(), win.uk());
+        win.draw_button(
+            PIC_SPEED,
+            &format!("{} {speed}    [  ]", win.tr("Speed", "Швидкість")),
+            crate::workspace::controls::Button {
+                frame: Some(small),
+                label: speed,
+                ..Default::default()
+            },
+        );
+        let (mark, name) = if self.copied == Some(PIC_SHOT) {
+            (
+                "\u{e73e}",
+                win.tr(
+                    "The picture is saved beside the video",
+                    "Кадр збережено поруч із відео",
+                ),
+            )
+        } else {
+            (
+                "\u{e722}",
+                win.tr(
+                    "Save this picture    S\nOne picture back or on    ,  .",
+                    "Зберегти цей кадр    S\nНа кадр назад або вперед    ,  .",
+                ),
+            )
+        };
+        win.tool(PIC_SHOT, small, mark, name, false);
         let (mark, name) = if win.filled() {
             (
                 "\u{e73f}",

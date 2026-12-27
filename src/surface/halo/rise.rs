@@ -55,7 +55,7 @@ fn faded(time: Duration) -> Option<u8> {
     (left > 0.0).then_some((255.0 * left * left) as u8)
 }
 
-fn place(hwnd: HWND) -> Option<RECT> {
+pub(super) fn place(hwnd: HWND) -> Option<RECT> {
     let mut r = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut r) }.ok().map(|()| r)
 }
@@ -180,18 +180,30 @@ thread_local! {
     static GONE: RefCell<Vec<(HWND, Clock, Instant)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Right before the panel is hidden or destroyed.
-pub(super) fn fade(hwnd: HWND, state: &State) {
+/// Right before the panel is hidden or destroyed, or gets another size.
+pub(super) fn fade(hwnd: HWND, state: &State) -> Option<HWND> {
     let shadow = state.hwnd.get();
     let shown = !shadow.is_invalid() && unsafe { IsWindowVisible(shadow) }.as_bool();
     if !shown || state.way.borrow().is_some() || !moves() || hidden(hwnd, false) {
-        return;
+        return None;
     }
-    let Some(clock) = Clock::new(shadow, STEP, LATE) else {
-        return;
-    };
+    let clock = Clock::new(shadow, STEP, LATE)?;
+    // It stays below the bar that it would darken.
+    let below = place(shadow).and_then(|r| bar(hwnd, r));
     state.stale.set(true);
-    with_dc(hwnd, |page| backed(hwnd, page, || follow(hwnd, state)));
+    with_dc(hwnd, |page| {
+        if state.live.get()
+            && let Some(r) = place(hwnd)
+        {
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            unsafe {
+                let screen = GetDC(None);
+                let _ = BitBlt(page, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY);
+                ReleaseDC(None, screen);
+            }
+        }
+        backed(hwnd, page, || follow(hwnd, state));
+    });
     // The next time the panel gets another shadow.
     state.hwnd.set(HWND::default());
     GONE.with_borrow_mut(|gone| gone.push((shadow, clock, Instant::now())));
@@ -199,7 +211,48 @@ pub(super) fn fade(hwnd: HWND, state: &State) {
     unsafe {
         let _ = SetWindowSubclass(shadow, Some(fading), SUBCLASS, 0);
         // The window that is active next comes to the front and would cover it.
-        let _ = SetWindowPos(shadow, Some(HWND_TOPMOST), 0, 0, 0, 0, still);
+        let above = below.unwrap_or(HWND_TOPMOST);
+        let _ = SetWindowPos(shadow, Some(above), 0, 0, 0, 0, still);
+    }
+    Some(shadow)
+}
+
+/// The picture of the panel that closed last, while it is still there.
+pub(super) fn last() -> Option<HWND> {
+    GONE.with_borrow(|gone| gone.last().map(|g| g.0))
+}
+
+/// The panel has its new size, so its old picture can go. It lies above a
+/// smaller one. Below a larger one it stays until nothing shines through, and
+/// takes the clicks that the panel would get.
+pub(super) fn part(old: HWND, hwnd: HWND, state: &State, larger: bool) {
+    let (wait, above) = match larger {
+        true => (LONG.mul_f32(SOLID), state.hwnd.get()),
+        false => (Duration::ZERO, HWND_TOPMOST),
+    };
+    GONE.with_borrow_mut(|gone| {
+        for (_, _, start) in gone.iter_mut().filter(|g| g.0 == old) {
+            *start = Instant::now() + wait;
+        }
+    });
+    let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        if larger {
+            let style = GetWindowLongW(old, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as i32);
+            SetWindowLongW(old, GWL_EXSTYLE, style);
+        } else if let Some(r) = place(old)
+            && let Some(bar) = bar(hwnd, r).and_then(place)
+        {
+            // Above the panel it is above the bar too, so that part is cut off.
+            let all = CreateRectRgn(0, 0, r.right - r.left, r.bottom - r.top);
+            let (x, y) = (bar.left - r.left, bar.top - r.top);
+            let cut = CreateRectRgn(x, y, bar.right - r.left, bar.bottom - r.top);
+            CombineRgn(Some(all), Some(all), Some(cut), RGN_DIFF);
+            let _ = DeleteObject(cut.into());
+            // Windows owns the region from now on.
+            SetWindowRgn(old, Some(all), false);
+        }
+        let _ = SetWindowPos(old, Some(above), 0, 0, 0, 0, still);
     }
 }
 

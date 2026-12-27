@@ -2,6 +2,146 @@
 
 # What is new
 
+## 2.4.0
+
+Everything is compared with 2.3.0. The installer updates an installed new_win and keeps your settings.
+
+### New on the taskbar
+
+| New | How to use it |
+|---|---|
+| **Crop a screenshot,** and change what is drawn on it: move an arrow or a frame, give it another colour, write the words again, take it away | The pencil on the card of a screenshot, then *Crop* or *Move and change* |
+| **The cover of what plays, and a line with the time.** Press any place of the line to go there | *Sound*, for players that tell Windows about them |
+| **The time in up to three other cities** below the calendar | The globe in the calendar |
+| **Memory in use and the speed of the network** beside the CPU and the GPU. Each one has its own switch, and a click opens its chart | *Taskbar settings*, *Resource widgets* |
+| **The last minute of a widget** as a curve, and the three programs that take the most | Rest the mouse on the widget |
+
+### New in Files
+
+| New | How to use it |
+|---|---|
+| **Compare two files.** Two pictures lie one above the other, and you pull the line between them. Two texts show what was added and what is gone. For everything else you learn whether the files are the same | Choose two files and press <kbd>Space</kbd>, or *Compare* in their menu and in the details |
+| **The player goes faster or slower,** from half the speed to twice as fast. Voices keep their pitch | The button with `1×`, or <kbd>[</kbd> and <kbd>]</kbd> |
+| **Save a picture of a video,** as large as the video itself. It lies beside the video | The camera in the player, or <kbd>S</kbd>. <kbd>,</kbd> and <kbd>.</kbd> go one picture back or on |
+| **Go to a tab by its number,** as in a browser | <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>8</kbd>, <kbd>Ctrl</kbd> <kbd>9</kbd> for the last one |
+
+### New in Task Manager
+
+| New | How to use it |
+|---|---|
+| **What blue screens and failures can mean,** and what to do first | *System info*, *What this can mean* below the failures |
+
+### Better
+
+| Where | How it was in 2.3.0 | How it is now |
+|---|---|---|
+| The time in reminders, timers, the list of copies, Files and the charts of Task Manager | Always 24 hours | 12 or 24 hours, as the clock of Windows shows it |
+| The icon of a program that Start finds for the first time | Its first letter stood there for a moment | Only the icon comes |
+| A program that adds icons to the tray without end | All of them were kept | At most 200 of one program |
+| A file with settings from a newer new_win | *Unsupported version* | The message says that new_win needs an update |
+| The history in *Task Manager* that records only what the taskbar shows | CPU and GPU | Memory and the network too, when they are on |
+| A narrow taskbar without room for all widgets | None of them was shown | Only the last ones leave |
+| A button under the mouse in high contrast | Its words could be hard to read | They have the colour that Windows gives for it |
+| The arrows in a text of the quick look | Moved a mark that could not be seen, so nothing happened for a while | Scroll at once, also after you pressed a button of the card |
+| Markdown pages | A text cursor blinked on them | Nothing blinks |
+| The length of a song or a video | The player and the details could differ by a second | Both say the same |
+| Tables on Markdown pages | A short date could take two lines | Columns are as wide as their words |
+| Files after a look at several PDF files | Could end with a failure when you closed the window | Ends as usual |
+| The history of the computer and of programs | Was lost when the clock of the computer stood wrong for a while | Stays |
+| *Startup*, *Hardware* and *Pinned folders* | Opened with the first line already chosen | Nothing is chosen until you choose |
+| One folder open in two panes | Only one of them knew the size of the folders inside | Both show it |
+| Percentages in Ukrainian | With a space on the taskbar, without it in Task Manager | With a space everywhere |
+
+### Not tested yet
+
+- The cover and the line with the time in a real player such as Spotify. They were checked with a made-up song.
+- Cropping a screenshot, moving what is drawn on it and pulling the line between two pictures with a real mouse. The tests sent the same messages that a mouse sends.
+- Everything that is listed below for 2.3.0, except for screenshots, which work.
+
+## 2.3.0
+
+Everything is compared with 2.2.1. The installer updates an installed new_win and keeps your settings.
+
+### New on the taskbar
+
+| New | How to use it |
+|---|---|
+| **Draw on a screenshot:** arrows, frames, a pencil, a marker, numbers, words, and a cover for what is private | The pencil on the card of a new screenshot, or *Draw on it* for a picture in the list of copies |
+| **A picture stays above all windows.** Move it, resize it with the wheel, copy or save it | *Keep above all windows* on the same card or in the list of copies |
+| **Any window stays above the others** | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd>, or *Keep on top* in the menu of its button |
+| **Any colour on the screen:** a magnifier shows the point, a click copies its colour | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> |
+| **Reminders:** once, every day, on weekdays or every week. A card comes at that minute and waits for you | *Reminders* in the calendar, or write it in Start |
+| **Several timers** with names, a pause and more minutes | Press the timer on the taskbar |
+| **The list of copies by kind,** and a page with the whole text, picture or list of files | The row under the search, then the eye on an entry or <kbd>Space</kbd> |
+| **Paste it another way:** in one line, in the other keyboard layout, a link without tracking | The page of the entry |
+| **Open a link on your phone** | The page of the link shows a code for the camera |
+| **The volume of one program** | The wheel over its button |
+| **Close windows with the mouse** in <kbd>Alt</kbd> <kbd>Tab</kbd> | The cross on a picture, or the middle button |
+| **Any month or year at once** in the calendar | Press the name of the month |
+| **The name of the keyboard layout** for a moment while the taskbar is hidden | Switch the layout |
+| **All keys on one page** | *Taskbar settings*, *Keys* |
+
+### New in Start
+
+| New | How to use it |
+|---|---|
+| **Dates:** which day it will be, or how many days are left | `in 45 days`, `until 1 September` |
+| **The time in other cities** | `time in Tokyo` |
+| **Colours:** a sample and the other ways to write one | `#8a7cff`, `rgb(138, 124, 255)` |
+| **Reminders** | `remind me tomorrow at 10 to call Ann` |
+| **Timers with a name** | `timer 10 tea` |
+
+### New in Files
+
+| New | How to use it |
+|---|---|
+| **A map of a folder:** what takes the room. More room gives a larger rectangle, and the next folder grows out of the one you press | <kbd>Space</kbd> on a folder, or *What takes the room* in the details. A click goes deeper, <kbd>Backspace</kbd> goes back |
+| **Markdown files as pages:** headings, lists, tables, code with colours, links | <kbd>Space</kbd> on a `.md` file. A button below shows the source |
+| **The gallery shows what is inside:** a picture of a video, the first page of a PDF, the cover of a song. The first picture of a folder looks out of it | The *Gallery* view |
+| **The album cover, the title and the artist** in the player and in the details | <kbd>Space</kbd> on a song |
+| **A copy of a picture as JPEG, PNG or half the size,** for several files at once. The original stays, and the copy does not tell the place or the camera | *Save a copy* in the menu of the file |
+| **The folders beside one in the address** | The arrow between the parts of the address |
+| **Files go to a folder of the address** | Drag them onto its name |
+| **The middle button of the mouse, as in a browser:** opens a folder in a tab behind, closes a tab | Press the wheel |
+| **Duplicate a tab, close the others or those to the right** | The menu of the tab, or <kbd>F1</kbd> |
+| **Open in new tab** from cards, pinned folders and drives | Their menu |
+| **Signs of their own** on *Downloads*, *Pictures*, *Music* and the other known folders | Nothing to do |
+
+### New in Task Manager
+
+| New | How to use it |
+|---|---|
+| **Who was busy at that moment:** the programs that worked the most then | Point at a chart in *Performance*. The list on the right is there in a wide window |
+
+### Better
+
+| Where | How it was in 2.2.1 | How it is now |
+|---|---|---|
+| Opening windows and cards | Empty white or dark places were seen for a moment | The window appears complete |
+| Quick look | The arrows and the rows of the details moved from file to file | They stay in place |
+| Going to the next song in the player | The player disappeared for a moment and came back | All its parts stay in their places |
+| The artist in FLAC files | Was written twice | Once |
+| The address, the search and other fields | Answered only to the text itself | Answer over their whole height, and the part of the address under the mouse is lit |
+| *Gallery* | Pictures ended a little below the upper line, the last row touched the bottom | They go right under the line, the last row has room below |
+| Pictures that the *Gallery* reads while you scroll | Popped up | Come softly to their tile, and rise out of their folder |
+| An empty folder in several panes | Only one pane said so | Each one says so |
+| The window of all commands, <kbd>F1</kbd> | The first row was marked before you typed anything | Nothing is marked, and the field says what to type |
+| Previews of windows, small notices and the names of buttons on the taskbar | Were there at once and gone at once | Come and go softly |
+| A panel that gets higher or lower, for example the settings or the networks | Both pages were seen for a moment | One page turns into the other |
+| Quick settings, *Sound* and the mixer | Each had a width of its own | One width, and they take each other's place |
+| *Taskbar settings* | One long list | Groups with names |
+| The day under the mouse in the calendar | Its highlight was larger than the circle of today | Both have the same size |
+| <kbd>Win</kbd> <kbd>V</kbd> while the taskbar is hidden | The panel had two lower edges | It has one |
+| The installer | Did not say what it replaces | Names both versions, and shows what is new at the end |
+
+### Not tested yet
+
+- A reminder that falls into the sleep of the computer, and a window of a program that runs as administrator above the others.
+- The code of a link with the camera of a real phone. Another program read it correctly.
+- <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd> and <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> pressed on a real keyboard, and marks pasted into another program.
+- Files dragged with a real mouse onto a folder of the address, and text copied from a Markdown page.
+- Everything that is listed below for 2.2.1.
+
 ## 2.2.1
 
 Everything is compared with 2.1.0, there was no release 2.2.0. The installer updates an installed new_win and keeps your settings. Several of these ideas come from [smooth](https://github.com/fursonek/smooth), a taskbar for Windows. The code is written anew.
@@ -67,7 +207,7 @@ The list stays in memory and is gone after a restart. Only pinned texts, links, 
 
 26 December 2026. Everything is compared with 2.0.0. The installer updates an installed new_win and keeps your settings.
 
-[Files](#files) &nbsp; [Quick look](#quick-look) &nbsp; [Task Manager](#task-manager) &nbsp; [Taskbar and Start](#taskbar-and-start) &nbsp; [Motion](#motion) &nbsp; [Fixed](#fixed) &nbsp; [Less work for the computer](#less-work-for-the-computer) &nbsp; [Not tested yet](#not-tested-yet-1)
+[Files](#files) &nbsp; [Quick look](#quick-look) &nbsp; [Task Manager](#task-manager) &nbsp; [Taskbar and Start](#taskbar-and-start) &nbsp; [Motion](#motion) &nbsp; [Fixed](#fixed) &nbsp; [Less work for the computer](#less-work-for-the-computer) &nbsp; [Not tested yet](#not-tested-yet-2)
 
 ### Files
 

@@ -2,6 +2,8 @@
 mod units;
 
 use super::settings::Language;
+pub(super) use units::plural;
+
 use num_bigint::BigInt;
 use num_rational::BigRational as Number;
 
@@ -11,6 +13,17 @@ pub struct Answer {
     pub number: String,
     pub with_unit: String,
     pub detail: String,
+    pub about: About,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum About {
+    Sum,
+    /// A day or a number of days.
+    Day,
+    /// The time in another city, with the words above it.
+    Time(String),
+    Color([u8; 3]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +288,7 @@ fn answer(value: Number, uk: bool, unit: Option<&units::Unit>, detail: String) -
         number,
         with_unit,
         detail,
+        about: About::Sum,
     })
 }
 

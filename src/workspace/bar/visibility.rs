@@ -24,7 +24,7 @@ const PREPARED: Duration = Duration::from_millis(300);
 pub(super) struct Visibility {
     hidden: bool,
     since: Option<Instant>,
-    fullscreen: bool,
+    pub fullscreen: bool,
     start_open: bool,
     /// The bar hides only from windows, and there is none in its place.
     free: bool,
@@ -192,7 +192,7 @@ impl Bar {
                     && (r.left..r.right).contains(&p.x)
                 {
                     // In coexistence mode use the last free pixel above the Windows bar.
-                    edge = p.y == r.bottom - 1;
+                    edge = p.y == r.bottom - 1 && !dropper::open();
                     stay = !self.visibility.hidden && (r.top..r.bottom).contains(&p.y);
                 }
                 stay |= self.held.is_some()
@@ -304,6 +304,9 @@ impl Bar {
             self.visibility.prepared = None;
             if self.panel().is_some() || self.popup.is_some() {
                 halo::cover(win.handle, false);
+                if let Some(panel) = self.panel() {
+                    halo::coming(panel.hwnd);
+                }
             } else {
                 self.visibility.hidden = true;
                 let _ = unsafe { ShowWindow(win.handle, SW_HIDE) };

@@ -33,6 +33,8 @@ pub(super) const CLOSED: (&str, &str) =
 const HEAD: i32 = 68;
 const LOW_HEAD: i32 = 24;
 const LINE: i32 = 20;
+/// The names of the columns above it.
+pub(super) const NAMES: i32 = 40;
 
 /// From the end of the note to the first button. The smallest tiled pane
 /// leaves 112 px, just enough for a sentence of two lines.
@@ -270,7 +272,37 @@ impl Files {
     }
 
     pub(super) fn empty_state(&self, win: &Window) -> Option<Empty> {
-        let p = self.pane();
+        self.state_of(win, self.pane())
+    }
+
+    /// The same words in a pane that is not active. They stay in their place
+    /// when it becomes active and gets its button.
+    pub(super) fn tell_empty(&self, win: &Window, n: usize, [w, h]: [i32; 2]) {
+        let pane = &self.tab().panes[n];
+        let state = (n != self.tab().active && !pane.is_page())
+            .then(|| self.state_of(win, pane))
+            .flatten();
+        let id = LIST + n as u16;
+        let vacant = state.map(|state| {
+            let from = if state == Empty::Folder { 0 } else { NAMES };
+            let head = if h - from >= 180 { HEAD } else { LOW_HEAD };
+            // Two lines of a note have no place in a list. The reason why a
+            // folder did not open stands there when the pane becomes active.
+            let note = match state {
+                Empty::Unavailable => "",
+                _ => state.hint(win),
+            };
+            let two = halves(note, w - 24).is_some();
+            let lines = if two { 2 } else { 1 };
+            controls::Vacant {
+                words: [state.mark(), state.title(win), if two { "" } else { note }],
+                room: Some([from, w, height(head, lines, 1)]),
+            }
+        });
+        controls::vacant_in(win.child(id), id, vacant);
+    }
+
+    fn state_of(&self, win: &Window, p: &Pane) -> Option<Empty> {
         let reading = p.inside.as_ref().is_some_and(|inside| inside.reading())
             || p.same.as_ref().is_some_and(|same| same.reading());
         let waiting = p.pending.is_some() || p.depth.waiting() || reading;
@@ -311,7 +343,7 @@ impl Files {
     /// What was looked for and where, in one sentence.
     fn missed(&self, win: &Window) -> String {
         let pane = self.pane();
-        let name = pane.shown_name(win, &self.places);
+        let name = pane.shown_name(win, &self.places, &self.drives);
         let name = short(&name, 40);
         let nested = pane.depth.active();
         let text = Some(pane.filter.trim()).filter(|text| !text.is_empty());

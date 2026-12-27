@@ -436,6 +436,21 @@ fn a_picture_of_the_clipboard_becomes_a_png_file() -> io::Result<()> {
 }
 
 #[test]
+fn a_drawn_picture_becomes_a_png_file_with_the_same_colours() -> io::Result<()> {
+    for alpha in [255, 51] {
+        let pixels = vec![7, 8, 9, 255, 10, 11, 12, alpha];
+        let image = Bitmap {
+            source: (2, 1),
+            width: 2,
+            height: 1,
+            pixels: pixels.clone(),
+        };
+        assert_eq!(decode(&png_of(&image)?, "png", 512)?.pixels, pixels);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_photo_fills_a_square_and_a_long_picture_stays_whole() {
     let longest = |w, h| Room::Cover(300).longest((w, h));
     assert_eq!((longest(4000, 3000), longest(2000, 3000)), (400, 450));
@@ -444,4 +459,97 @@ fn a_photo_fills_a_square_and_a_long_picture_stays_whole() {
     assert_eq!(Room::Within(300).longest((4000, 3000)), 300);
     // A low place takes a wide picture, not a high one.
     assert!(covers((1920, 1080), (282, 180)) && !covers((3, 4), (282, 180)));
+}
+
+#[test]
+fn the_cover_of_a_folder_is_its_first_picture_that_is_whole_seen_and_large_enough() -> io::Result<()>
+{
+    let root = std::env::temp_dir().join(format!("nw-image-cover-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let picture = |name: &str, side: u32, fill: &str| {
+        let text = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}"><rect width="{side}" height="{side}" fill="{fill}"/></svg>"#
+        );
+        fs::write(root.join(name), text)
+    };
+    let folder = Query::parse(root.to_str().unwrap())
+        .unwrap()
+        .unwrap()
+        .resolve()
+        .unwrap();
+    let missing = || cover(&folder, 128, || false).unwrap_err().kind();
+    assert_eq!(missing(), io::ErrorKind::NotFound);
+    fs::create_dir(root.join("0.png"))?;
+    fs::write(root.join("1.txt"), "text")?;
+    fs::write(root.join("2.png"), "not a picture")?;
+    picture("3.svg", 32, "#00ff00")?;
+    assert_eq!(missing(), io::ErrorKind::NotFound);
+    picture("4.svg", 200, "#0000ff")?;
+    picture("5.svg", 200, "#ff0000")?;
+    let found = cover(&folder, 128, || false)?.bitmap;
+    assert_eq!((found.width, found.height), (128, 128));
+    assert_eq!(found.pixels[..4], [255, 0, 0, 255]);
+    let stopped = cover(&folder, 128, || true).unwrap_err();
+    assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
+    let hidden = HSTRING::from(root.join("4.svg").as_os_str());
+    unsafe { SetFileAttributesW(&hidden, FILE_ATTRIBUTE_HIDDEN) }?;
+    let found = cover(&folder, 128, || false)?.bitmap;
+    assert_eq!(found.pixels[..4], [0, 0, 255, 255]);
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn a_difference_counts_only_seen_pixels_of_equal_sizes() -> io::Result<()> {
+    let folder = std::env::temp_dir().join(format!("nw-image-differs-{}", std::process::id()));
+    fs::create_dir(&folder)?;
+    // Two rows of two pixels as BMP, one shade for each pixel.
+    let read = |name: &str, (width, height): (u32, u32), shades: &[u8]| {
+        let size = height * (width * 3).next_multiple_of(4);
+        let mut data = b"BM".to_vec();
+        for word in [
+            54 + size,
+            0,
+            54,
+            40,
+            width,
+            height,
+            0x0018_0001,
+            0,
+            size,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            data.extend(word.to_le_bytes());
+        }
+        for row in shades.chunks(width as usize) {
+            let start = data.len();
+            data.extend(row.iter().flat_map(|&shade| [shade; 3]));
+            data.resize(start + (row.len() * 3).next_multiple_of(4), 0);
+        }
+        let path = folder.join(name);
+        fs::write(&path, data)?;
+        let link = Query::parse(path.to_str().unwrap());
+        picture_item(&link.unwrap().unwrap().resolve().unwrap(), || false)
+    };
+    let one = read("one.bmp", (2, 2), &[10, 100, 200, 0])?;
+    assert_eq!(
+        one.differs(&read("same.bmp", (2, 2), &[10, 100, 200, 0])?),
+        Some(0.)
+    );
+    // What only the packing of a photo changes is not a difference.
+    assert_eq!(
+        one.differs(&read("near.bmp", (2, 2), &[14, 97, 205, 3])?),
+        Some(0.)
+    );
+    assert_eq!(
+        one.differs(&read("far.bmp", (2, 2), &[10, 100, 150, 0])?),
+        Some(0.25)
+    );
+    assert_eq!(
+        one.differs(&read("wide.bmp", (4, 1), &[10, 100, 200, 0])?),
+        None
+    );
+    fs::remove_dir_all(folder)
 }

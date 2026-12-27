@@ -7,12 +7,17 @@ use code::{Kind, Open};
 use std::fmt::Write;
 use windows::Win32::UI::{
     Controls::RichEdit::*,
+    HiDpi::GetDpiForWindow,
     Input::KeyboardAndMouse::{GetKeyState, VK_C, VK_CONTROL, VK_INSERT},
     Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
 };
 
+mod changes;
 mod code;
+mod keys;
+mod page;
 pub use code::Language;
+use page::Page;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
@@ -28,6 +33,10 @@ pub enum Look {
     Table,
     /// Paragraphs of a document in the font of the program.
     Prose,
+    /// A Markdown file as it is meant.
+    Page,
+    /// Two texts as one with what differs, see `changes`.
+    Changes,
 }
 
 /// What a field shows. Kept for a change of the colours of Windows.
@@ -35,6 +44,8 @@ struct Shown {
     text: String,
     look: Look,
     marks: Vec<(i32, i32)>,
+    /// The page that was made of the text, and the width it was made for.
+    page: Option<(Page, i32)>,
 }
 
 thread_local! {
@@ -62,27 +73,144 @@ pub fn attach(hwnd: HWND) {
 
 pub fn show(hwnd: HWND, text: &str, look: Look) {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    fill(hwnd, &text, look);
-    let marks = Vec::new();
-    SHOWN.with_borrow_mut(|s| s.insert(hwnd.0 as isize, Shown { text, look, marks }));
+    let page = fill(hwnd, &text, look, crate::theme::text_size() as i32);
+    let shown = Shown {
+        text,
+        look,
+        marks: Vec::new(),
+        page,
+    };
+    let before = SHOWN.with_borrow_mut(|s| s.insert(hwnd.0 as isize, shown));
+    keys::turned(hwnd, before.map(|shown| shown.look));
 }
 
 /// New colours for the text that is already there. It stays where it was read.
 pub fn restyle(hwnd: HWND) {
+    refill(hwnd, crate::theme::text_size() as i32);
+}
+
+fn refill(hwnd: HWND, zoom: i32) {
+    // The field sends messages on the way, which look here.
+    let Some(mut shown) = SHOWN.with_borrow_mut(|s| s.remove(&(hwnd.0 as isize))) else {
+        return;
+    };
+    let mut chosen = CHARRANGE::default();
+    send(hwnd, EM_EXGETSEL, 0, &raw mut chosen as isize);
+    // Another scale breaks the lines at other places.
+    let first = first_shown(hwnd);
+    shown.page = fill(hwnd, &shown.text, shown.look, zoom);
+    paint_marks(hwnd, &shown.marks, false);
+    SHOWN.with_borrow_mut(|s| s.insert(hwnd.0 as isize, shown));
+    send(hwnd, EM_EXSETSEL, 0, &raw const chosen as isize);
+    show_line(hwnd, first);
+}
+
+/// The line with this character becomes the first one on show.
+fn show_line(hwnd: HWND, at: isize) {
+    let line = send(hwnd, EM_EXLINEFROMCHAR, 0, at);
+    let now = send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+    send(hwnd, EM_LINESCROLL, 0, line - now);
+}
+
+/// The width of the field in the lengths of the markup, at this zoom.
+fn width(hwnd: HWND, zoom: i32) -> i32 {
+    let mut r = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut r) };
+    // The size of the text is in the zoom already.
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
+    (r.right * 1440 / dpi * 100 / zoom.max(1)).max(3000)
+}
+
+/// The link at this point of the screen: where its line is there, and its
+/// address.
+pub fn link_at(hwnd: HWND, point: POINT) -> Option<(RECT, String)> {
     SHOWN.with_borrow(|s| {
-        if let Some(Shown { text, look, marks }) = s.get(&(hwnd.0 as isize)) {
-            let mut chosen = CHARRANGE::default();
-            send(hwnd, EM_EXGETSEL, 0, &raw mut chosen as isize);
-            // Another scale breaks the lines at other places.
-            let first = first_shown(hwnd);
-            fill(hwnd, text, *look);
-            paint_marks(hwnd, marks);
-            send(hwnd, EM_EXSETSEL, 0, &raw const chosen as isize);
-            let line = send(hwnd, EM_EXLINEFROMCHAR, 0, first);
-            let now = send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
-            send(hwnd, EM_LINESCROLL, 0, line - now);
+        let (page, _) = s.get(&(hwnd.0 as isize))?.page.as_ref()?;
+        let mut at = point;
+        let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+        let point = POINTL { x: at.x, y: at.y };
+        let near = send(hwnd, EM_CHARFROMPOS, 0, &raw const point as isize) as i32;
+        let (range, address) = page.links.iter().find(|l| l.0.contains(&near))?;
+        let place = |n: i32| {
+            let mut at = POINTL::default();
+            send(hwnd, EM_POSFROMCHAR, &raw mut at as usize, n as isize);
+            at
+        };
+        // The nearest character answers also for the ground beside the text.
+        let (here, next) = (place(near), place(near + 1));
+        let (from, end) = (place(range.start), place(range.end));
+        let left = if from.y == here.y { from.x } else { here.x };
+        let right = [end, next]
+            .iter()
+            .filter(|p| p.y == here.y)
+            .map(|p| p.x)
+            .max();
+        let size = pixels(20, crate::theme::dpi(hwnd));
+        let mut area = RECT {
+            left,
+            top: here.y,
+            right: right.unwrap_or(here.x + size),
+            bottom: here.y + size,
+        };
+        if !picture::contains(area, at) {
+            return None;
         }
+        let mut corner = POINT::default();
+        unsafe {
+            let _ = ClientToScreen(hwnd, &mut corner);
+            let _ = OffsetRect(&mut area, corner.x, corner.y);
+        }
+        Some((area, address.clone()))
+    })
+}
+
+/// The address of the link that the chosen place is in.
+pub fn link_chosen(hwnd: HWND) -> Option<String> {
+    let mut range = CHARRANGE::default();
+    send(hwnd, EM_EXGETSEL, 0, &raw mut range as isize);
+    SHOWN.with_borrow(|s| {
+        let (page, _) = s.get(&(hwnd.0 as isize))?.page.as_ref()?;
+        let here = |link: &&(std::ops::Range<i32>, String)| {
+            link.0.start <= range.cpMin && range.cpMax <= link.0.end
+        };
+        page.links.iter().find(here).map(|link| link.1.clone())
+    })
+}
+
+#[cfg(test)]
+pub fn links(hwnd: HWND) -> Vec<(std::ops::Range<i32>, String)> {
+    SHOWN.with_borrow(|s| {
+        let page = s.get(&(hwnd.0 as isize)).and_then(|s| s.page.as_ref());
+        page.map(|page| page.0.links.clone()).unwrap_or_default()
+    })
+}
+
+/// Goes to the heading that a link inside of the text names.
+pub fn go_to(hwnd: HWND, name: &str) {
+    let at = SHOWN.with_borrow(|s| {
+        let (page, _) = s.get(&(hwnd.0 as isize))?.page.as_ref()?;
+        page.head(name)
     });
+    if let Some(at) = at {
+        select(hwnd, None);
+        show_line(hwnd, at as isize);
+    }
+}
+
+/// The places that differ in a comparison.
+pub fn places(hwnd: HWND) -> Vec<(i32, i32)> {
+    SHOWN.with_borrow(|s| {
+        let page = s.get(&(hwnd.0 as isize)).and_then(|s| s.page.as_ref());
+        page.map(|(page, _)| page.places.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// Goes to a place, with two of the lines before it.
+pub fn bring(hwnd: HWND, place: (i32, i32)) {
+    select(hwnd, None);
+    show_line(hwnd, place.0 as isize);
+    send(hwnd, EM_LINESCROLL, 0, -2);
 }
 
 /// The character that begins the first line on show.
@@ -117,8 +245,9 @@ pub(super) fn scroll_by(hwnd: HWND, pixels: i32) {
     send(hwnd, EM_SETSCROLLPOS, 0, &raw const at as isize);
 }
 
-fn fill(hwnd: HWND, text: &str, look: Look) {
-    let Some((page, inks)) = STATE.with_borrow(|s| {
+fn fill(hwnd: HWND, text: &str, look: Look, zoom: i32) -> Option<(Page, i32)> {
+    let mut contrast = false;
+    let (page, inks) = STATE.with_borrow(|s| {
         let t = s.theme.as_ref()?;
         let text = if look == Look::Message {
             t.text
@@ -129,18 +258,41 @@ fn fill(hwnd: HWND, text: &str, look: Look) {
         // The accent may be any colour, also the one of the numbers.
         let heading = match look {
             Look::Code(_) => color(0xc3b1f5),
+            Look::Changes => color(0xf2a7a7),
             _ if t.contrast => t.text,
             _ => t.accent,
         };
         let [string, number, name] = [0x9fce9f, 0xe8b98a, 0x93c0e4].map(color);
+        let ground = page(look, t);
+        let [line, block, below] = match t.contrast {
+            true => [t.text, ground, ground],
+            // Behind the words that were changed.
+            false if look == Look::Changes => [0x3a3a40, 0x5c2b30, 0x24502f].map(rgb),
+            false => [rgb(0x3a3a40), rgb(0x2a2a2d), ground],
+        };
+        contrast = t.contrast;
         Some((
-            page(look, t),
-            [text, t.faint, heading, string, number, name],
+            ground,
+            [
+                text, t.faint, heading, string, number, name, t.text, line, block, below, name,
+            ],
         ))
-    }) else {
-        return;
+    })?;
+    let width = width(hwnd, zoom);
+    let made = match look {
+        Look::Page => Some(page::page(text, width)),
+        Look::Changes => Some(changes::page(text, contrast)),
+        _ => None,
     };
-    let markup = markup(text, look, inks);
+    let markup = match &made {
+        Some(page) => {
+            let mut out = head(&inks);
+            out.push_str(&page.markup);
+            out.push('}');
+            out
+        }
+        None => markup(text, look, inks[..6].try_into().unwrap_or_default()),
+    };
     let mut rest = markup.as_bytes();
     let mut stream = EDITSTREAM {
         dwCookie: &raw mut rest as usize,
@@ -150,9 +302,12 @@ fn fill(hwnd: HWND, text: &str, look: Look) {
     send(hwnd, EM_SETBKGNDCOLOR, 0, page.0 as isize);
     send(hwnd, EM_STREAMIN, SF_RTF as usize, &raw mut stream as isize);
     // The markup knows only the scale of the display.
-    let size = crate::theme::text_size() as usize;
-    send(hwnd, EM_SETZOOM, size, 100);
+    send(hwnd, EM_SETZOOM, zoom as usize, 100);
     send(hwnd, EM_SETSEL, 0, 0);
+    made.map(|mut page| {
+        page.markup = String::new();
+        (page, width)
+    })
 }
 
 unsafe extern "system" fn feed(cookie: usize, to: *mut u8, room: i32, done: *mut i32) -> u32 {
@@ -166,12 +321,9 @@ unsafe extern "system" fn feed(cookie: usize, to: *mut u8, room: i32, done: *mut
     0
 }
 
-/// The colours are of the text, its line numbers, its headings or key words, then
-/// of the strings, numbers and names in code. Lengths are twentieths of a point,
-/// 15 for a pixel at 100%.
-fn markup(text: &str, look: Look, inks: [COLORREF; 6]) -> String {
-    let mut out = String::with_capacity(text.len() * 2 + 512);
-    out.push_str(
+/// The fonts and the colours.
+fn head(inks: &[COLORREF]) -> String {
+    let mut out = String::from(
         r"{\rtf1\ansi\uc0\deff0{\fonttbl{\f0\fnil Inter;}{\f1\fmodern Consolas;}}{\colortbl;",
     );
     for COLORREF(c) in inks {
@@ -179,6 +331,27 @@ fn markup(text: &str, look: Look, inks: [COLORREF; 6]) -> String {
         let _ = write!(out, r"\red{r}\green{g}\blue{b};");
     }
     out.push('}');
+    out
+}
+
+/// The colour of a piece of code.
+fn ink(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Plain => r"\cf1 ",
+        Kind::Comment => r"\cf2 ",
+        Kind::Word => r"\cf3 ",
+        Kind::Text => r"\cf4 ",
+        Kind::Number => r"\cf5 ",
+        Kind::Name => r"\cf6 ",
+    }
+}
+
+/// The colours are of the text, its line numbers, its headings or key words, then
+/// of the strings, numbers and names in code. Lengths are twentieths of a point,
+/// 15 for a pixel at 100%.
+fn markup(text: &str, look: Look, inks: [COLORREF; 6]) -> String {
+    let mut out = head(&inks);
+    out.reserve(text.len() * 2 + 512);
     if look == Look::Message {
         out.push_str(r"\pard\plain\b0\li105\ri105\f0\fs21\cf1 ");
         escape(&mut out, text);
@@ -261,14 +434,7 @@ fn lines(out: &mut String, text: &str, look: Look) {
             }
         } else if let Look::Code(language) = look {
             for (kind, range) in language.pieces(line, &mut open) {
-                out.push_str(match kind {
-                    Kind::Plain => r"\cf1 ",
-                    Kind::Comment => r"\cf2 ",
-                    Kind::Word => r"\cf3 ",
-                    Kind::Text => r"\cf4 ",
-                    Kind::Number => r"\cf5 ",
-                    Kind::Name => r"\cf6 ",
-                });
+                out.push_str(ink(kind));
                 escape(out, &line[range]);
             }
         } else {
@@ -305,11 +471,17 @@ fn escape(out: &mut String, text: &str) {
 /// The size of the letters in percent, besides the choice of Windows.
 pub fn enlarge(hwnd: HWND, percent: i32) {
     let size = crate::theme::text_size() as i32 * percent / 100;
-    let (mut now, mut all) = (0i32, 0i32);
-    let read = (&raw mut now as usize, &raw mut all as isize);
-    send(hwnd, EM_GETZOOM, read.0, read.1);
-    if (now, all) != (size, 100) {
+    if zoom(hwnd) != size {
         send(hwnd, EM_SETZOOM, size as usize, 100);
+    }
+    // A table has the width of the page.
+    let width = width(hwnd, size);
+    let other = SHOWN.with_borrow(|s| {
+        let page = s.get(&(hwnd.0 as isize)).and_then(|s| s.page.as_ref());
+        page.is_some_and(|(page, made)| page.rows && *made != width)
+    });
+    if other {
+        refill(hwnd, size);
     }
 }
 
@@ -343,15 +515,35 @@ pub fn find(hwnd: HWND, words: &str) -> Vec<(i32, i32)> {
 
 /// Makes these places stand out and all others not.
 pub fn mark(hwnd: HWND, places: &[(i32, i32)]) {
-    SHOWN.with_borrow_mut(|s| {
-        if let Some(shown) = s.get_mut(&(hwnd.0 as isize)) {
-            shown.marks = places.to_vec();
-        }
+    let own = SHOWN.with_borrow_mut(|s| {
+        let shown = s.get_mut(&(hwnd.0 as isize))?;
+        let before = std::mem::replace(&mut shown.marks, places.to_vec());
+        (shown.look == Look::Changes).then_some(before)
     });
-    paint_marks(hwnd, places);
+    match own {
+        // It has marks of its own, which come back only with the text.
+        Some(before) if before.is_empty() && places.is_empty() => {}
+        Some(_) => refill(hwnd, zoom(hwnd)),
+        None => paint_marks(hwnd, places, true),
+    }
 }
 
-fn paint_marks(hwnd: HWND, places: &[(i32, i32)]) {
+/// The size of the letters now, in percent.
+fn zoom(hwnd: HWND) -> i32 {
+    let (mut now, mut all) = (0i32, 0i32);
+    let read = (&raw mut now as usize, &raw mut all as isize);
+    send(hwnd, EM_GETZOOM, read.0, read.1);
+    match (now, all) {
+        (0, _) | (_, 0) => 100,
+        _ => now * 100 / all,
+    }
+}
+
+/// `anew` when the text can have marks already.
+fn paint_marks(hwnd: HWND, places: &[(i32, i32)], anew: bool) {
+    if !anew && places.is_empty() {
+        return;
+    }
     let Some(contrast) = STATE.with_borrow(|s| s.theme.as_ref().map(|t| t.contrast)) else {
         return;
     };
@@ -369,12 +561,10 @@ fn paint_marks(hwnd: HWND, places: &[(i32, i32)]) {
     let mut at = POINT::default();
     send(hwnd, EM_GETSCROLLPOS, 0, &raw mut at as isize);
     send(hwnd, WM_SETREDRAW, 0, 0);
-    send(
-        hwnd,
-        EM_SETCHARFORMAT,
-        SCF_ALL as usize,
-        &raw const look as isize,
-    );
+    if anew {
+        let all = SCF_ALL as usize;
+        send(hwnd, EM_SETCHARFORMAT, all, &raw const look as isize);
+    }
     look.Base.dwEffects = some;
     look.crBackColor = rgb(0x4a3f7a);
     for &place in places {
@@ -420,7 +610,11 @@ pub fn selected(hwnd: HWND) -> String {
     send(hwnd, EM_EXGETSEL, 0, &raw mut range as isize);
     let sheet = SHOWN.with_borrow(|s| {
         let shown = s.get(&(hwnd.0 as isize))?;
-        (shown.look == Look::Table).then(|| part(&shown.text, range))
+        match shown.look {
+            Look::Table => Some(part(&shown.text, range)),
+            Look::Changes => Some(changes::part(&shown.text, range)),
+            _ => None,
+        }
     });
     if let Some(text) = sheet {
         return text;
@@ -508,8 +702,44 @@ unsafe extern "system" fn reader_proc(
                 copy(hwnd);
                 return LRESULT(0);
             }
+            WM_KEYDOWN => {
+                let native = || DefSubclassProc(hwnd, msg, w, l);
+                if let Some(result) = keys::press(hwnd, w, native) {
+                    keys::hide_caret(hwnd);
+                    return result;
+                }
+            }
             // The same key as a character.
             WM_CHAR if w.0 == 3 => return LRESULT(0),
+            WM_SETCURSOR if l.0 as u16 == HTCLIENT as u16 => {
+                let mut at = POINT::default();
+                let _ = GetCursorPos(&mut at);
+                if link_at(hwnd, at).is_some()
+                    && let Ok(hand) = LoadCursorW(None, IDC_HAND)
+                {
+                    SetCursor(Some(hand));
+                    return LRESULT(1);
+                }
+            }
+            // A drag over a link chooses text and opens nothing.
+            WM_LBUTTONUP => {
+                let result = DefSubclassProc(hwnd, msg, w, l);
+                keys::hide_caret(hwnd);
+                let mut at = POINT {
+                    x: i32::from(l.0 as i16),
+                    y: i32::from((l.0 >> 16) as i16),
+                };
+                let _ = ClientToScreen(hwnd, &mut at);
+                if let Some((_, address)) = link_at(hwnd, at)
+                    && selected(hwnd).is_empty()
+                {
+                    let id = GetDlgCtrlID(hwnd) as u16;
+                    crate::workspace::window::emit(crate::workspace::window::Event::Link(
+                        id, address,
+                    ));
+                }
+                return result;
+            }
             // The window shows its own menu.
             WM_RBUTTONUP | WM_CONTEXTMENU => return DefWindowProcW(hwnd, msg, w, l),
             WM_WINDOWPOSCHANGING if l.0 != 0 => scroll::widen(hwnd, &mut *(l.0 as *mut WINDOWPOS)),
@@ -522,6 +752,9 @@ unsafe extern "system" fn reader_proc(
             _ => {}
         }
         let result = DefSubclassProc(hwnd, msg, w, l);
+        if msg < WM_USER && msg != WM_MOUSEMOVE {
+            keys::hide_caret(hwnd);
+        }
         // Drawing makes the field count its lines, and a timer of its own counts
         // the rest of a long text. A new page is printed first, and the bar has
         // to be in that picture.

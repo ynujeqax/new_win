@@ -5,6 +5,7 @@ mod listed;
 pub mod media;
 pub mod origin;
 pub mod pdf;
+pub mod space;
 mod stream;
 mod volume;
 use super::{clock, session_mutex::SessionMutex};
@@ -433,14 +434,19 @@ pub fn guarded<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
 /// Match the open handle before reading, then check that the path still
 /// names that file before allowing the result to be displayed.
 pub fn preview_item(item: &crate::start::paths::Item) -> io::Result<crate::files::Text> {
-    read_item(item, |file| words(item.path(), file))
+    text_item(item, crate::files::PREVIEW)
+}
+
+/// The same with no more than so many bytes of text.
+pub fn text_item(item: &crate::start::paths::Item, most: usize) -> io::Result<crate::files::Text> {
+    read_item(item, |file| words(item.path(), file, most))
 }
 
 /// The beginning of a text file, or the first words of a document.
-fn words(path: &Path, file: &File) -> io::Result<crate::files::Text> {
-    match guarded(|| contents::beginning(path))? {
+fn words(path: &Path, file: &File, most: usize) -> io::Result<crate::files::Text> {
+    match guarded(|| contents::beginning(path, most))? {
         Some(text) => Ok(text),
-        None => crate::files::text_preview(file),
+        None => crate::files::text_part(file, most),
     }
 }
 
@@ -521,10 +527,8 @@ pub fn full_date(time: SystemTime, uk: bool) -> Option<String> {
         "January February March April May June July August September October November December"
     };
     let month = month(months, &at)?;
-    Some(format!(
-        "{} {month} {}, {:02}:{:02}:{:02}",
-        at.wDay, at.wYear, at.wHour, at.wMinute, at.wSecond
-    ))
+    let time = clock::time_text(&at, true);
+    Some(format!("{} {month} {}, {time}", at.wDay, at.wYear))
 }
 
 /// Like `short_date`, from the count of 100 ns since 1601. The months have the
@@ -540,7 +544,7 @@ pub fn short_filetime(ticks: u64, uk: bool) -> Option<String> {
         (1, false) => "Yesterday".into(),
         _ => clock::full_date(day, uk),
     };
-    Some(format!("{words}, {:02}:{:02}", at.wHour, at.wMinute))
+    Some(format!("{words}, {}", clock::time_text(&at, false)))
 }
 
 fn local_time(ticks: u64) -> Option<SYSTEMTIME> {
@@ -824,9 +828,10 @@ mod tests {
             let ticks = WINDOWS_EPOCH + seconds * 10_000_000;
             short_filetime(ticks, uk).unwrap()
         };
-        assert_eq!(text(begins(0), true), "Сьогодні, 00:00");
-        assert_eq!(text(begins(0) - 1, true), "Учора, 23:59");
-        assert_eq!(text(begins(-1), false), "Yesterday, 00:00");
+        let (first, last) = (clock::at(0), clock::at(1439));
+        assert_eq!(text(begins(0), true), format!("Сьогодні, {first}"));
+        assert_eq!(text(begins(0) - 1, true), format!("Учора, {last}"));
+        assert_eq!(text(begins(-1), false), format!("Yesterday, {first}"));
         for other in [begins(-1) - 1, begins(1)] {
             let year = clock::year(other).unwrap().to_string();
             assert!(text(other, true).contains(&year));

@@ -159,9 +159,9 @@ pub fn update(win: &Window, layout: &Layout) {
         line(start.left + 49, 20, 0xffffff28);
     }
     if layout.find(Role::Desktops).is_some()
-        && let Some(load) = layout.find(Role::Cpu).or(layout.find(Role::Gpu))
+        && let Some(widget) = Role::WIDGETS.into_iter().find_map(|role| layout.find(role))
     {
-        line(load.left - 8, 20, 0xffffff19);
+        line(widget.left - 8, 20, 0xffffff19);
     }
     if let Some(clock) = layout.find(Role::Clock)
         && layout.find(Role::Audio).is_some()
@@ -332,6 +332,45 @@ fn cell(dc: HDC, (x, y, w, h): (i32, i32, i32, i32), radius: i32, color: COLORRE
     crate::ink::rounded(dc, area, radius * 2, color);
 }
 
+/// Every digit in a place as wide as the widest one, so that a time does not
+/// tremble while it runs.
+fn places(font: HFONT, text: &str) -> impl Iterator<Item = (String, i32)> {
+    let wide =
+        move |c: char| crate::ink::measure(font, c.encode_utf8(&mut [0; 4])).map_or(8, |v| v.0);
+    let digit = ('0'..='9').map(wide).max().unwrap_or(8);
+    text.chars().map(move |c| {
+        let wide = if c.is_ascii_digit() { digit } else { wide(c) };
+        (c.to_string(), wide)
+    })
+}
+
+pub(super) fn digits_width(font: HFONT, text: &str) -> i32 {
+    places(font, text).map(|(_, wide)| wide).sum()
+}
+
+pub(super) fn digits(
+    dc: HDC,
+    r: RECT,
+    text: &str,
+    font: HFONT,
+    color: COLORREF,
+    align: DRAW_TEXT_FORMAT,
+) {
+    let free = r.right - r.left - digits_width(font, text);
+    let mut left = r.left + if align == DT_CENTER { free / 2 } else { 0 };
+    for (one, wide) in places(font, text) {
+        // A letter can be a little wider than its place.
+        let place = RECT {
+            left: left - 2,
+            right: left + wide + 2,
+            ..r
+        };
+        let how = DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX;
+        crate::ink::text(dc, place, &one, font, color, how);
+        left += wide;
+    }
+}
+
 /// One line for the button and the card. A pause ends it with two bars, a
 /// question breaks it, so that neither is told by its colour alone.
 pub(super) fn progress(
@@ -378,6 +417,12 @@ pub(crate) fn brand(
     let block = |x, y, width, height, radius, color| cell(dc, (x, y, width, height), radius, color);
     let unit = |n: i32| (n * size + 12) / 24;
     let icon_color = |code| if theme.contrast { ink } else { rgb(code) };
+    // What is cut out of the icon shows the ground, also a selected one.
+    let ground = |code| match theme.contrast {
+        true if ink == theme.selected_text => theme.selected,
+        true => theme.bg,
+        _ => rgb(code),
+    };
     let whole = RECT {
         left: x,
         top: y,
@@ -396,11 +441,7 @@ pub(crate) fn brand(
                 unit(13),
                 unit(5),
                 unit(2),
-                if theme.contrast {
-                    theme.bg
-                } else {
-                    rgb(0xfff8d6)
-                },
+                ground(0xfff8d6),
             );
             block(
                 x,
@@ -416,11 +457,7 @@ pub(crate) fn brand(
                 unit(6),
                 unit(1),
                 0,
-                if theme.contrast {
-                    theme.bg
-                } else {
-                    rgb(0xbc741a)
-                },
+                ground(0xbc741a),
             );
         }
         Mark::Manager => {
@@ -432,11 +469,7 @@ pub(crate) fn brand(
                     unit(2),
                     unit(len),
                     unit(1),
-                    if theme.contrast {
-                        theme.bg
-                    } else {
-                        rgb(0xf8f6ff)
-                    },
+                    ground(0xf8f6ff),
                 );
             }
         }
@@ -529,7 +562,7 @@ fn card(
 fn ground(role: Role) -> (i32, i32, i32) {
     match role {
         Role::Start | Role::App(_) | Role::Icon(_) | Role::More | Role::Rest => (INSET, 4, 9),
-        Role::Desktops | Role::Cpu | Role::Gpu => (0, 4, 8),
+        Role::Desktops | Role::Cpu | Role::Gpu | Role::Memory | Role::Traffic => (0, 4, 8),
         // As high as the line beside it and away from the screen edge.
         Role::Edge => (3, 8, 3),
         _ => (0, 5, 8),
@@ -548,7 +581,8 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
     let (cx, cy) = (w / 2, h / 2);
     let left = matches!(item.role, Role::App(_)) && !item.detail.is_empty();
     let center = if left { px(14 + item.side / 2) } else { cx };
-    let ink = if theme.contrast && (b.active || item.open) {
+    let lit = hot || pressed || b.active || item.open;
+    let ink = if theme.contrast && lit {
         theme.selected_text
     } else {
         theme.text
@@ -624,7 +658,7 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
             0
         };
         if theme.contrast {
-            if hot || pressed || b.active || item.open {
+            if lit {
                 crate::ink::rounded(dc, plate, px(round * 2), theme.selected);
             }
         } else if tint > 0 {
@@ -786,18 +820,34 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
                 );
                 text(0, cy, w, px(17), &item.detail, theme.hint, quiet, DT_CENTER);
             }
-            Role::Cpu | Role::Gpu | Role::Timer => {
+            Role::Timer => {
+                let color = tone(if item.alert { 0xffca89ff } else { 0xdfdfdfff });
+                mark(px(16), &item.detail, px(LOAD + 8), color);
+                let left = px(LOAD + 16);
+                let r = RECT {
+                    left,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                };
+                digits(dc, r, &b.label, theme.small, ink, DT_CENTER);
+            }
+            Role::Cpu | Role::Gpu | Role::Memory | Role::Traffic => {
                 let (glyph, side, color) = match item.role {
                     Role::Cpu => ("\u{eea1}", 15, 0xbdb0ffff),
-                    Role::Timer if item.alert => ("\u{e916}", 16, 0xffca89ff),
-                    Role::Timer => ("\u{e916}", 16, 0xdfdfdfff),
+                    Role::Memory => ("\u{eea0}", 16, 0x83ccffff),
+                    Role::Traffic => ("\u{e968}", 15, 0xff98b7ff),
                     _ => ("\u{e950}", 16, 0x6be1bdff),
                 };
                 mark(px(side), glyph, px(LOAD + 8), tone(color));
                 // In the middle of what is left, so that one digit and three
                 // look as even as two.
-                let left = px(LOAD + 16);
-                text(left, 0, w - left, h, &b.label, theme.small, ink, DT_CENTER);
+                // A speed can be much shorter, and it stays beside its picture.
+                let (left, align) = match item.role {
+                    Role::Traffic => (px(2 * LOAD + 16), DT_LEFT),
+                    _ => (px(LOAD + 16), DT_CENTER),
+                };
+                text(left, 0, w - left, h, &b.label, theme.small, ink, align);
             }
             Role::Clock => text(0, 0, w, h, &b.label, theme.caption, ink, DT_CENTER),
             Role::Language => text(0, 0, w, h, &b.label, theme.badge, plain, DT_CENTER),
@@ -837,7 +887,8 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
     let x = from[0].x;
     let still = !(theme.contrast || focus || pressed || hot || b.active || item.open);
     BASE.with_borrow_mut(|base| match item.role {
-        Role::Cpu | Role::Gpu if still => {
+        // The same speed of the network seldom comes again.
+        Role::Cpu | Role::Gpu | Role::Memory if still => {
             let key = (item.role, b.label.clone(), (w, h), x);
             load(info.hDC, r, key, draw, base);
         }
@@ -863,21 +914,25 @@ mod tests {
             time: 34,
             date: 52,
             load: 24,
+            speed: 60,
             timer: 40,
             microphone: true,
             camera: true,
             bell: true,
         };
-        for (cpu, gpu, desktops, width) in [
-            (true, true, true, 2560),
-            (true, true, false, 2560),
-            (false, true, false, 1920),
-            (true, false, true, 700),
-            (false, false, false, 900),
+        for (cpu, gpu, more, desktops, width) in [
+            (true, true, true, true, 2560),
+            (true, true, false, false, 2560),
+            (false, true, false, false, 1920),
+            (false, false, true, true, 1920),
+            (true, false, false, true, 700),
+            (false, false, false, false, 900),
         ] {
             let options = Options {
                 cpu,
                 gpu,
+                memory: more,
+                network: more,
                 desktops,
                 grouping: Grouping::Always,
                 ..Options::default()
@@ -892,7 +947,7 @@ mod tests {
                 let roles = (pair[0].role, pair[1].role);
                 match roles {
                     // A line stands between these.
-                    (Role::Desktops, Role::Cpu | Role::Gpu)
+                    (Role::Desktops, Role::Cpu | Role::Gpu | Role::Memory)
                     | (Role::Start, Role::App(_))
                     | (Role::Audio, Role::Clock) => assert_eq!(gap, RULE, "{roles:?} at {width}"),
                     (_, Role::Edge) => assert!(gap >= 7, "{roles:?} {gap}"),
@@ -905,7 +960,7 @@ mod tests {
                 }
             }
             let first = layout.slots.iter().find(|s| s.role != Role::Start);
-            if cpu || gpu || desktops {
+            if cpu || gpu || more || desktops {
                 assert_eq!(sides(first.unwrap()).0, 6);
             }
         }

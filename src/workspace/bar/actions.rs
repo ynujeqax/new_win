@@ -78,6 +78,20 @@ impl Bar {
             "Зараз дія недоступна. Можна скористатися системними елементами Windows.",
         ));
     }
+    /// The window stays above all others, or no longer does.
+    pub(super) fn window_above(&mut self, win: &Window, target: Target) {
+        let on = !target.above();
+        let text = match (target.keep_above(on), on) {
+            (true, true) => win.tr("Stays on top", "Лишається поверх інших"),
+            (true, false) => win.tr("No longer on top", "Більше не поверх інших"),
+            (false, _) => win.tr(
+                "This window does not allow it",
+                "Це вікно не дозволяє такого",
+            ),
+        };
+        self.say(win, above::SIGN, text);
+    }
+
     pub(super) fn start_job(&self, win: &Window, action: impl FnOnce() -> bool + Send + 'static) {
         if !self.jobs.submit(move || Reply::Command(action())) {
             self.command_error(win)
@@ -193,6 +207,8 @@ impl Bar {
             START => keys::toggle_start(win),
             CPU => launch(win, "--performance", Some("cpu".as_ref())),
             GPU => launch(win, "--performance", Some("gpu".as_ref())),
+            MEMORY => launch(win, "--performance", Some("memory".as_ref())),
+            TRAFFIC => launch(win, "--performance", Some("network".as_ref())),
             MORE => self.more(win, id)?,
             EDGE => self.start_job(win, || shell::toggle_desktop().is_ok()),
             LANGUAGE => {
@@ -222,15 +238,7 @@ impl Bar {
             CAMERA => self.start_job(win, || {
                 shell::open_uri("ms-settings:privacy-webcam").is_ok()
             }),
-            TIMER if self.status.timer.as_ref().is_some_and(|t| !t.rang) => {
-                let mut menu = Menu::default();
-                menu.action(TIMER, win.tr("Stop timer", "Зупинити таймер"))
-                    .mark("\u{e711}");
-                if menu.show(win, id)? == TIMER {
-                    self.end_timer(win)
-                }
-            }
-            TIMER => self.end_timer(win),
+            TIMER => self.timers_panel(win, TIMER),
             NETWORK => {
                 if self.quick_panel(win, 0, false).is_err() {
                     self.command_error(win)
@@ -249,7 +257,11 @@ impl Bar {
             .unwrap_or(AUDIO);
         match sound::View::open(win, from, nested) {
             Ok(view) => {
+                let panel = view.panel.hwnd;
                 self.overlay = Some(Overlay::Sound(Box::new(view)));
+                if nested {
+                    crate::surface::halo::instead(panel);
+                }
                 self.mark_panel(win, from);
             }
             Err(_) => self.command_error(win),

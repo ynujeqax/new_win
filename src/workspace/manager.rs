@@ -2,6 +2,7 @@ mod activity;
 mod aiming;
 mod background;
 mod band;
+mod causes;
 mod context;
 mod control;
 mod cursor;
@@ -56,7 +57,7 @@ use super::{
     process_model::{Key, Model, Row, Sample, percent},
     window::{Event, Modifiers, PROCESSES, Screen, WAKE, Window, by_mouse, emit, held},
 };
-pub(super) use background::{Background, Feed, Loads};
+pub(super) use background::{Background, Feed};
 use inspection::{Inspection, UserKey};
 use new_win::native::{
     engines, processes,
@@ -64,8 +65,11 @@ use new_win::native::{
     version,
 };
 pub use performance::Resource;
+pub(super) use performance::{bits, ceiling, size};
+pub(super) use reading::{Look, look, plain};
 pub use request::Request;
 use sections::Section;
+pub(super) use sensors::curve;
 use std::{
     cell::Cell,
     ffi::OsString,
@@ -913,6 +917,7 @@ impl Screen for Manager {
             Event::Timer(restart::WATCH) => self.watch_restart(win),
             Event::Timer(hint::TIMER) => self.tick_hint(win),
             Event::Timer(glide::TIMER) => self.glide(win),
+            Event::Timer(cursor::STAY) => self.chart_stay(win),
             Event::Dismiss(_) => self.hint.dismiss(win),
             Event::Timer(TICK) if self.properties.is_some() => {
                 self.check_properties(win);
@@ -947,8 +952,11 @@ impl Screen for Manager {
                     self.section_selected(win, section);
                 }
             }
-            Event::Focus(id) if id == Section::Storage.list() && !by_mouse() => {
-                self.choose_first_volume(win)
+            Event::Focus(id) if !by_mouse() => {
+                let bare = [Section::Storage, Section::Hardware];
+                if let Some(section) = bare.into_iter().find(|s| s.list() == id) {
+                    self.choose_first(win, section);
+                }
             }
             Event::Context(_, Some(point)) if self.over_header(win, point) => {
                 self.sort_menu(win, Some(point))?;

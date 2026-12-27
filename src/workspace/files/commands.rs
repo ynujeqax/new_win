@@ -1,9 +1,12 @@
 //! Commands of installed programs in the menus, and the window that hides
 //! some of them. The list is read by a worker and renewed after every menu.
-use super::*;
+use super::{model::entry_icon, *};
 use crate::{message::commands as window, popup::Row};
 use new_win::{
-    files::menu::{Hidden, Store},
+    files::{
+        Entry,
+        menu::{Hidden, Store},
+    },
     native::shell::{
         commands::{self, Command, Place},
         templates::{self, Template},
@@ -204,8 +207,10 @@ impl Files {
         .mark("\u{e8f4}");
         menu.separator();
         for (id, kind) in (FIRST_KIND..).zip(self.commands.templates.iter()) {
+            let name = format!("new.{}", kind.extension);
+            let (glyph, _) = entry_icon(&Entry::named(name.into(), false, 0, None));
             menu.action(id, &format!("{}\t.{}", kind.title, kind.extension))
-                .mark("\u{e7c3}");
+                .mark(glyph);
         }
         menu
     }

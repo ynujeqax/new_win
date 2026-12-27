@@ -207,6 +207,12 @@ impl Bar {
                     self.command_error(win);
                 }
             }
+            Command::Color => self.pick_color(win),
+            Command::Above => {
+                if let Some(front) = Target::front() {
+                    self.window_above(win, front);
+                }
+            }
             Command::Quick => {
                 if matches!(self.overlay, Some(Overlay::Quick(_))) {
                     self.hide_panel(win);
@@ -238,6 +244,9 @@ mod tests {
                 let other =
                     CreateWindowExW(ex, class, None, style, 0, 0, 9, 9, None, None, None, None)?;
                 crate::message::tests::activate(other);
+                if !crate::message::tests::may_come_forward(other) {
+                    return DestroyWindow(other);
+                }
                 bar.front = other;
                 // Twice: the bar itself is never the window to go back to.
                 for _ in 0..2 {

@@ -6,12 +6,14 @@ use super::{
 };
 use crate::{
     clipboard::{self, list::Picture},
+    theme::size,
     workspace::window::emit,
 };
 use new_win::native::{
     local::image::{self, Bitmap},
     shots,
 };
+use std::sync::Arc;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 pub(super) const LEAVE: usize = 20;
@@ -19,6 +21,8 @@ pub(super) const COME: usize = 24;
 const OPEN: u16 = flyout::FIRST_ID;
 const SAVE: u16 = OPEN + 1;
 const REMOVE: u16 = OPEN + 2;
+const ABOVE: u16 = OPEN + 3;
+const DRAW: u16 = OPEN + 4;
 const WIDTH: i32 = 300;
 /// How long it stays, and again after the pointer was on it.
 const STAY: u32 = 6000;
@@ -77,7 +81,7 @@ impl View {
         let save = win.tr("Save", "Зберегти");
         let first = match self.saved {
             true => Item::label(
-                [16, y, 220, 32],
+                [16, y, 168, 32],
                 Style::Label,
                 win.tr("Saved in Screenshots", "Збережено у «Знімки екрана»"),
             ),
@@ -86,13 +90,24 @@ impl View {
                 win.tr("Save the screenshot", "Зберегти знімок екрана"),
             ),
         };
-        let last = Item::label([WIDTH - 44, y, 32, 32], Style::Tool(16), "\u{e74d}");
-        let items = vec![picture, first, last.button(REMOVE, remove)];
+        let tool = |n, mark| {
+            let place = [WIDTH - 44 - size::MARKS * n, y, 32, 32];
+            Item::label(place, Style::Tool(16), mark)
+        };
+        let above = win.tr("Keep above all windows", "Тримати поверх усіх вікон");
+        let draw = win.tr("Draw on it", "Малювати на ньому");
+        let items = vec![
+            picture,
+            first,
+            tool(2, marks::SIGN).button(DRAW, draw),
+            tool(1, above::SIGN).button(ABOVE, above),
+            tool(0, "\u{e74d}").button(REMOVE, remove),
+        ];
         self.panel.update(win, (WIDTH, y + 44), items, focus, false)
     }
 }
 
-fn name(win: &Window) -> String {
+pub(super) fn name(win: &Window) -> String {
     let now = unsafe { GetLocalTime() };
     format!(
         "{} {}-{:02}-{:02} {:02}-{:02}-{:02}.png",
@@ -198,18 +213,21 @@ impl Bar {
                     }
                 });
             }
-            SAVE => {
-                let save = move || cfg!(test) || shots::save(&name, &png).is_ok();
-                if !self.jobs.submit(move || Reply::ShotSaved(save())) {
-                    self.command_error(win);
-                }
+            SAVE => self.save_shot(win, name, png),
+            ABOVE => {
+                let picture = view.picture.clone();
+                self.keep_above(win, picture, name);
+            }
+            DRAW => {
+                let picture = view.picture.clone();
+                self.draw_on(win, picture, name, None);
             }
             REMOVE => {
                 if let Some(id) = listed {
                     self.copies.list.remove(id);
                 }
                 // Something else can be there by now.
-                if !cfg!(any(test, feature = "test-profile")) && clipboard::sequence() == sequence {
+                if clipboard::sequence() == sequence {
                     clipboard::clear(win.handle);
                 }
                 self.hide_panel(win);
@@ -218,7 +236,18 @@ impl Bar {
         }
     }
 
+    pub(super) fn save_shot(&mut self, win: &Window, name: String, png: Arc<[u8]>) {
+        // No test and no trial writes into the folder of the user.
+        let save =
+            move || cfg!(any(test, feature = "test-profile")) || shots::save(&name, &png).is_ok();
+        if !self.jobs.submit(move || Reply::ShotSaved(save())) {
+            self.marks_kept(win, marks::Way::Save, false);
+            self.command_error(win);
+        }
+    }
+
     pub(super) fn shot_saved(&mut self, win: &Window, done: bool) {
+        self.marks_kept(win, marks::Way::Save, done);
         if !done {
             return win.error(win.tr(
                 "Could not save the screenshot.",
@@ -229,6 +258,9 @@ impl Bar {
             view.saved = true;
             let _ = view.render(win, OPEN);
             win.timer(LEAVE, STAY / 2);
+        } else {
+            let text = win.tr("Saved in Screenshots", "Збережено у «Знімки екрана»");
+            self.say(win, "\u{e73e}", text);
         }
     }
 
@@ -270,7 +302,7 @@ impl Bar {
         let Some(view) = self.shot() else {
             return;
         };
-        let mut order = vec![OPEN, SAVE, REMOVE];
+        let mut order = vec![OPEN, SAVE, DRAW, ABOVE, REMOVE];
         order.retain(|&id| view.panel.contains(id));
         match key {
             VK_ESCAPE => self.hide_panel(win),

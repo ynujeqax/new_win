@@ -46,6 +46,12 @@ const SHORT: i32 = 300;
 
 const NEWS: u32 = WM_APP + 1;
 
+/// The version behind this code.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The one that `App::novelties` tells about. A later one says nothing until
+/// its own list is written.
+const TOLD: [u16; 2] = [2, 4];
+
 const FOLDER: u16 = 100;
 const BROWSE: u16 = 101;
 const STARTUP: u16 = 102;
@@ -93,6 +99,8 @@ enum Look {
     Note,
     Centre(bool),
     Step(bool),
+    /// A name, a note below it and keys at the end.
+    Fact,
     Path,
     Switch,
     Field,
@@ -107,6 +115,9 @@ struct Part {
     look: Look,
 }
 
+/// A name in English and in Ukrainian, the same for a note, and keys.
+type Fact = ([&'static str; 2], [&'static str; 2], &'static str);
+
 /// A mark that only repeats what words say.
 type Mark = ([i32; 3], &'static str, u32);
 
@@ -119,6 +130,8 @@ struct App<'a> {
     theme: RefCell<Rc<Theme>>,
     dpi: Cell<u32>,
     mode: Mode,
+    /// The version that is replaced.
+    before: Option<[u16; 3]>,
     megabytes: usize,
     page: RefCell<Page>,
     parts: RefCell<Vec<Part>>,
@@ -220,6 +233,7 @@ impl App<'_> {
                 theme: RefCell::new(Rc::new(Theme::new(96))),
                 dpi: Cell::new(96),
                 mode,
+                before: setup::version(),
                 megabytes: bytes.div_ceil(1 << 20),
                 page: RefCell::new(Page::Choose),
                 parts: RefCell::default(),
@@ -257,6 +271,7 @@ impl App<'_> {
                 Some((&raw const app).cast()),
             )?;
             app.window.set(window);
+            surface::halo::soften(window);
             let _watch = runtime.watch_text_size(window);
             app.fit(true);
             app.restyle();
@@ -523,8 +538,9 @@ impl App<'_> {
         }
     }
 
-    fn head(&self, title: &str, below: &str) {
-        let (x, w) = (size::PAGE + 44 + 16, INNER - 44 - 16);
+    /// `end` stays free for a mark at the right side.
+    fn head(&self, title: &str, below: &str, end: i32) {
+        let (x, w) = (size::PAGE + 44 + 16, INNER - 44 - 16 - end);
         self.add(0, Look::Page, title, [x, 22, w, 27]);
         self.add(0, Look::Note, below, [x, 51, w, 18]);
     }
@@ -534,27 +550,27 @@ impl App<'_> {
         let folder = self.folder.borrow().display().to_string();
         let renew = self.mode == Mode::Renew;
         let below = if renew {
-            self.tr(
+            let stay = self.tr(
                 "Your settings, pinned programs and history stay",
-                "Ваші налаштування, закріплені програми й історія залишаться",
-            )
-            .into()
+                "Налаштування, закріплене й історія лишаться",
+            );
+            format!("{}. {stay}", self.change())
         } else if wishes.ukrainian {
             format!(
-                "Панель, «Пуск», Files і Диспетчер, {}\u{a0}МБ",
+                "Версія {VERSION}, {}\u{a0}МБ. Панель, «Пуск», Провідник і Диспетчер",
                 self.megabytes
             )
         } else {
             format!(
-                "Taskbar, Start, Files and Task Manager, {}\u{a0}MB",
+                "Version {VERSION}, {}\u{a0}MB. Taskbar, Start, Files and Task Manager",
                 self.megabytes
             )
         };
-        self.head(title, &below);
+        self.head(title, &below, 0);
         self.add(
             0,
             Look::Heading,
-            self.tr("Folder", "Тека"),
+            self.tr("Folder", "Папка"),
             [x, 94, INNER, 20],
         );
         if renew {
@@ -568,6 +584,9 @@ impl App<'_> {
                 let font = WPARAM(font.0 as usize);
                 SendMessageW(edit, WM_SETFONT, Some(font), None);
                 SendMessageW(edit, EM_LIMITTEXT, Some(WPARAM(260)), None);
+                // Its text begins where the one of an update does.
+                let both = WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize);
+                SendMessageW(edit, EM_SETMARGINS, Some(both), Some(LPARAM(0)));
             }
             self.add(BROWSE, Look::Plain, browse, [x + INNER - 104, 124, 104, 32]);
         }
@@ -594,7 +613,7 @@ impl App<'_> {
             wishes.folders,
             self.tr(
                 "Open folders from other programs in Files\nWhile new_win runs. Otherwise Explorer opens them",
-                "Відкривати теки з інших програм у Files\nПоки працює new_win. Інакше їх відкриватиме Провідник",
+                "Відкривати папки з інших програм у Провіднику new_win\nПоки працює new_win. Інакше їх відкриватиме Провідник Windows",
             ),
             area(290, 48),
         );
@@ -629,6 +648,130 @@ impl App<'_> {
         if self.judge() { MAIN } else { FOLDER }
     }
 
+    /// Which version takes the place of which.
+    fn change(&self) -> String {
+        let uk = self.wishes.get().ukrainian;
+        let Some(before) = self.before else {
+            return format!("{} {VERSION}", tr(uk, "Version", "Версія"));
+        };
+        let [a, b, c] = before;
+        match setup::numbers(VERSION).cmp(&self.before) {
+            std::cmp::Ordering::Equal => format!(
+                "{VERSION} {}",
+                tr(uk, "is installed again", "встановиться ще раз")
+            ),
+            std::cmp::Ordering::Greater => {
+                format!("{VERSION} {} {a}.{b}.{c}", tr(uk, "replaces", "замінить"))
+            }
+            std::cmp::Ordering::Less => format!(
+                "{VERSION} {} {a}.{b}.{c}",
+                tr(uk, "replaces the newer", "замінить новішу")
+            ),
+        }
+    }
+
+    /// What the last page tells about: the first steps, or what is new since
+    /// the version before.
+    fn novelties(&self) -> Option<(&'static str, [Fact; 5])> {
+        if self.mode == Mode::Install {
+            let first = [
+                (
+                    ["Start", "«Пуск»"],
+                    [
+                        "Type to find programs, files, settings, or to count",
+                        "Пишіть: він знайде програми, файли, параметри й порахує",
+                    ],
+                    "Win",
+                ),
+                (
+                    ["Files", "Провідник"],
+                    [
+                        "Tabs, two folders side by side, Space for a quick look",
+                        "Вкладки, дві папки поруч, пробіл для швидкого перегляду",
+                    ],
+                    "Win+E",
+                ),
+                (
+                    ["Task Manager", "Диспетчер завдань"],
+                    [
+                        "Processes, performance and what starts with Windows",
+                        "Процеси, продуктивність і автозапуск",
+                    ],
+                    "Ctrl+Shift+Esc",
+                ),
+                (
+                    ["Everything you copied", "Усе скопійоване"],
+                    [
+                        "Texts, links, pictures and files",
+                        "Тексти, посилання, зображення й файли",
+                    ],
+                    "Win+V",
+                ),
+                (
+                    ["Taskbar settings", "Параметри панелі"],
+                    [
+                        "Right-click the taskbar, also to go back to the one of Windows",
+                        "Правий клік на панелі, там само й повернення панелі Windows",
+                    ],
+                    "",
+                ),
+            ];
+            return Some((self.tr("First steps", "З чого почати"), first));
+        }
+        let [a, b, _] = self.before?;
+        let [major, minor, _] = setup::numbers(VERSION)?;
+        if [major, minor] != TOLD || [a, b] >= TOLD {
+            return None;
+        }
+        let new = [
+            (
+                ["Crop a screenshot", "Обріжте знімок екрана"],
+                [
+                    "What is drawn on it can be moved and changed",
+                    "Намальоване на ньому можна пересунути й змінити",
+                ],
+                "Print Screen",
+            ),
+            (
+                ["Compare two files", "Порівняйте два файли"],
+                [
+                    "Choose two pictures or texts in Files",
+                    "Виберіть два зображення чи тексти у Провіднику",
+                ],
+                self.tr("Space", "Пробіл"),
+            ),
+            (
+                [
+                    "Memory and network on the taskbar",
+                    "Пам’ять і мережа на панелі",
+                ],
+                [
+                    "Rest the mouse on one to see its last minute",
+                    "Затримайте мишу, щоб побачити останню хвилину",
+                ],
+                "",
+            ),
+            (
+                ["What plays now", "Що зараз грає"],
+                [
+                    "Its cover and a line with the time in Sound",
+                    "Обкладинка й лінія часу в панелі звуку",
+                ],
+                "",
+            ),
+            (
+                ["The time in other cities", "Час в інших містах"],
+                [
+                    "The globe in the calendar, up to three",
+                    "Глобус у календарі, до трьох міст",
+                ],
+                "",
+            ),
+        ];
+
+        Some((self.tr("New in this version", "Нове в цій версії"), new))
+    }
+
     fn question(&self, title: &str) -> u16 {
         self.head(
             title,
@@ -636,13 +779,14 @@ impl App<'_> {
                 "Open windows of new_win will close",
                 "Відкриті вікна new_win закриються",
             ),
+            0,
         );
         self.add(
             0,
             Look::Body,
             self.tr(
                 "The taskbar of Windows comes back at once,\nand Explorer opens folders again.",
-                "Панель Windows повернеться одразу,\nа теки знову відкриватиме Провідник.",
+                "Панель Windows повернеться одразу,\nа папки знову відкриватиме Провідник Windows.",
             ),
             [size::PAGE, 94, INNER, 44],
         );
@@ -664,7 +808,7 @@ impl App<'_> {
     }
 
     fn work(&self, title: &str, now: usize) -> u16 {
-        self.head(title, self.tr("This takes a moment", "Це займе мить"));
+        self.head(title, self.tr("This takes a moment", "Це займе мить"), 0);
         let steps = self.steps();
         let height = 36 * steps.len() as i32 + 12;
         self.cards
@@ -720,20 +864,53 @@ impl App<'_> {
             self.answers(None, close);
             return CLOSE;
         }
+        let text = if running {
+            self.tr("The new version runs already.", "Нова версія вже працює.")
+        } else {
+            self.tr(
+                "Its taskbar replaces the one of Windows once you start it.",
+                "Після запуску його панель замінить звичайну.",
+            )
+        };
+        match self.novelties() {
+            Some((name, all)) => self.facts(good, title, text, name, &all),
+            None => self.result(good, title, text),
+        }
         if running {
-            let text = self.tr("The new version runs already.", "Нова версія вже працює.");
-            self.result(good, title, text);
             self.answers(None, close);
             return CLOSE;
         }
-        let text = self.tr(
-            "Its taskbar replaces the one of Windows once you start it.\nYou can remove new_win in Installed apps of Windows.",
-            "Після запуску його панель замінить звичайну.\nВидалити new_win можна в «Інстальованих програмах» Windows.",
-        );
-        self.result(good, title, text);
         let start = self.tr("Start new_win", "Запустити new_win");
         self.answers(Some((start, Look::Main(""))), close);
         MAIN
+    }
+
+    /// The same page with something to read on a card.
+    fn facts(
+        &self,
+        (mark, color): (&'static str, u32),
+        title: &str,
+        text: &str,
+        name: &str,
+        all: &[Fact],
+    ) {
+        self.head(title, text.trim_end_matches('.'), 26 + size::GAP);
+        let end = [WIDTH - size::PAGE - 26, 33, 26];
+        self.marks.borrow_mut().push((end, mark, color));
+        let x = size::PAGE;
+        self.add(0, Look::Heading, name, [x, 94, INNER, 20]);
+        let height = 48 * all.len() as i32 + 12;
+        self.cards.borrow_mut().push([x, 124, INNER, height]);
+        let uk = self.wishes.get().ukrainian;
+        for (n, (name, note, keys)) in all.iter().enumerate() {
+            let text = format!(
+                "{}\n{}\n{keys}",
+                tr(uk, name[0], name[1]),
+                tr(uk, note[0], note[1])
+            );
+            let area = [x + 18, 130 + 48 * n as i32, INNER - 36, 48];
+            self.add(0, Look::Fact, text.trim_end(), area);
+        }
     }
 
     fn failed(&self, title: &str, text: &str) -> u16 {
@@ -758,7 +935,7 @@ impl App<'_> {
                 true,
                 self.tr(
                     "Less protected than Program Files. new_win gets a closed folder of its own",
-                    "Захист слабший, ніж у Program Files. new_win матиме власну закриту теку",
+                    "Захист слабший, ніж у Program Files. new_win матиме власну закриту папку",
                 ),
             ),
             Err(error) => (false, self.refusal(error)),
@@ -793,19 +970,19 @@ impl App<'_> {
         match setup::code(error) {
             ERROR_DIR_NOT_EMPTY => self.tr(
                 "This folder has other files. Choose an empty or a new one",
-                "У цій теці є інші файли. Виберіть порожню або нову",
+                "У цій папці є інші файли. Виберіть порожню або нову",
             ),
             ERROR_NOT_SUPPORTED => self.tr(
                 "Choose a folder on a built-in disk with NTFS",
-                "Виберіть теку на внутрішньому диску з NTFS",
+                "Виберіть папку на внутрішньому диску з NTFS",
             ),
             ERROR_ACCESS_DENIED => self.tr(
                 "Windows does not let you look into this folder",
-                "Windows не дає зазирнути в цю теку",
+                "Windows не дає зазирнути в цю папку",
             ),
             _ => self.tr(
                 r"Write the whole path to a folder, such as D:\Programs\new_win",
-                r"Вкажіть повний шлях до теки, наприклад D:\Програми\new_win",
+                r"Вкажіть повний шлях до папки, наприклад D:\Програми\new_win",
             ),
         }
     }
@@ -853,7 +1030,7 @@ impl App<'_> {
     fn left(&self, left: &Left) -> String {
         let uk = self.wishes.get().ukrainian;
         let name = |part: &Surface| match part {
-            Surface::Files => "Files",
+            Surface::Files => self.tr("Files", "Провідник new_win"),
             Surface::Manager => self.tr("Task Manager of new_win", "Диспетчер завдань new_win"),
             Surface::Start => self.tr("Start of new_win", "Пуск new_win"),
             Surface::Bar => self.tr("The taskbar of new_win", "Панель new_win"),
@@ -885,16 +1062,20 @@ impl App<'_> {
                 let advice = match told {
                     told if told.asking || told.paused => self.tr(
                         "Finish or cancel it in Files, then try again.",
-                        "Завершіть або скасуйте це у Files і спробуйте ще раз.",
+                        "Завершіть або скасуйте це у Провіднику new_win і спробуйте ще раз.",
                     ),
                     _ => self.tr(
                         "Try again when it is done, or cancel it in Files.",
-                        "Спробуйте ще раз, коли завершиться, або скасуйте це у Files.",
+                        "Спробуйте ще раз, коли завершиться, або скасуйте це у Провіднику new_win.",
                     ),
                 };
                 let share = told.share / 100;
                 (
-                    format!("Files {state}: {task}{to}{more}, {share}%."),
+                    format!(
+                        "{} {state}: {task}{to}{more}, {share}{}.",
+                        name(&Surface::Files),
+                        self.tr("%", "\u{a0}%")
+                    ),
                     advice,
                 )
             }
@@ -978,8 +1159,21 @@ impl App<'_> {
     }
 
     fn turn(&self, page: Page) {
+        let window = self.window.get();
+        let step = matches!(
+            (&*self.page.borrow(), &page),
+            (Page::Work(_), Page::Work(_))
+        );
+        if !step {
+            surface::halo::dissolve(window);
+        }
         self.page.replace(page);
         self.build();
+        if !step {
+            let all = RDW_UPDATENOW | RDW_ALLCHILDREN;
+            let _ = unsafe { RedrawWindow(Some(window), None, None, all) };
+            surface::halo::dissolved(window);
+        }
     }
 
     fn busy(&self) -> bool {
@@ -1109,7 +1303,8 @@ impl App<'_> {
             let font = (theme.symbol, side);
             ink::mark(dc, rect([x, y, side, side]), mark, font, color, DT_CENTER);
         }
-        if matches!(*page, Page::Choose | Page::Work(_)) {
+        let facts = self.parts.borrow().iter().any(|p| p.look == Look::Fact);
+        if facts || matches!(*page, Page::Choose | Page::Work(_)) {
             ink::settle(dc);
             let [x, y, side] = [size::PAGE, 24, 44].map(|v| self.px(v));
             let _ =
@@ -1130,6 +1325,19 @@ impl App<'_> {
         };
         let (text, t) = (text_of(window), self.theme.borrow().clone());
         let line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+        if look == Look::Fact {
+            let size = (item.rcItem.right, item.rcItem.bottom);
+            return buffered(item.hDC, size, |dc, area| {
+                ink::rounded(dc, area, 0, self.ground(&t, window));
+                let mut lines = text.lines();
+                let mut next = || lines.next().unwrap_or_default();
+                let (name, note, keys) = (next(), next(), next());
+                self.pair(dc, area, (name, note), &t);
+                if !keys.is_empty() {
+                    t.caps(dc, area, keys, self.dpi.get());
+                }
+            });
+        }
         let mut align = line;
         let (font, color) = match look {
             Look::Page => (t.page, t.text),
@@ -1200,23 +1408,12 @@ impl App<'_> {
         });
     }
 
-    fn row(&self, dc: HDC, area: RECT, label: &str, t: &Theme, window: HWND, more: usize) {
+    /// A name, and below it a note if there is one.
+    fn pair(&self, dc: HDC, mut words: RECT, (name, note): (&str, &str), t: &Theme) {
         let px = |v| self.px(v);
-        let round = px(corner::ROW);
-        if more > 0 {
-            let ground = [0, shade::HOVER, shade::PRESSED][more];
-            ink::rounded(dc, area, round, t.fill(ground));
-        }
-        let on = unsafe { SendMessageW(window, BM_GETCHECK, None, None) }.0 == 1;
-        let (name, note) = label.split_once('\n').unwrap_or((label, ""));
         let line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-        let mut words = RECT {
-            left: px(10),
-            right: area.right - px(56),
-            ..area
-        };
         if !note.is_empty() {
-            let middle = area.bottom / 2;
+            let middle = words.bottom / 2;
             words.top = middle - px(19);
             words.bottom = middle + px(1);
             let below = RECT {
@@ -1227,6 +1424,23 @@ impl App<'_> {
             ink::text(dc, below, note, t.note, t.muted, line);
         }
         ink::text(dc, words, name, t.strong, t.text, line);
+    }
+
+    fn row(&self, dc: HDC, area: RECT, label: &str, t: &Theme, window: HWND, more: usize) {
+        let px = |v| self.px(v);
+        let round = px(corner::ROW);
+        if more > 0 {
+            let ground = [0, shade::HOVER, shade::PRESSED][more];
+            ink::rounded(dc, area, round, t.fill(ground));
+        }
+        let on = unsafe { SendMessageW(window, BM_GETCHECK, None, None) }.0 == 1;
+        let both = label.split_once('\n').unwrap_or((label, ""));
+        let words = RECT {
+            left: px(10),
+            right: area.right - px(56),
+            ..area
+        };
+        self.pair(dc, words, both, t);
         // As in the questions of new_win.
         let (right, middle) = (area.right - px(10), area.bottom / 2);
         let track = RECT {

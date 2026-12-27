@@ -907,7 +907,7 @@ mod tests {
         assert_eq!(model.overall, Some(5000));
         assert_eq!(percent(usage(1, 100000), false), "< 0.1%");
         assert_eq!(percent(Some(1840), false), "18.4%");
-        assert_eq!(percent(Some(1840), true), "18,4%");
+        assert_eq!(percent(Some(1840), true), "18,4\u{a0}%");
         model.update(sample(now, 210, vec![proc(7, 2, 40, "a")]));
         assert_eq!(model.rows[0].cpu, Some(4000));
         assert_eq!(model.index(Some(&Key::Process(7, 1))), None);

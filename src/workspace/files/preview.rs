@@ -21,7 +21,9 @@ use windows::Win32::{
 mod about;
 mod film;
 mod links;
+mod map;
 mod pages;
+mod pair;
 mod picture;
 mod player;
 mod properties;
@@ -31,8 +33,10 @@ pub(super) use about::{About, Beside, FIRST, Found, Kind, Read, usual};
 pub(super) use links::Attributes;
 use links::LinkProperties;
 pub(super) use pages::Document;
+pub(super) use pair::Both;
+use pair::One;
 pub(super) use player::Opened;
-pub(super) use properties::View;
+pub(super) use properties::{View, grouped};
 pub(super) use sum::News;
 pub(super) use text::Sheet;
 
@@ -179,8 +183,17 @@ impl Files {
 
     fn previewable(&self, row: usize) -> bool {
         let view = &self.pane().view;
-        view.entry(row).is_some_and(|e| !e.folder && !e.link)
-            || view.links.get(row).and_then(home::Row::file).is_some()
+        view.entry(row).is_some_and(|e| !e.link)
+            || view
+                .links
+                .get(row)
+                .is_some_and(|row| row.file().is_some() || row.place().is_some())
+    }
+
+    /// Whether the look at the chosen row is one at a folder.
+    pub(super) fn maps_selection(&self) -> bool {
+        let row = self.pane().selected();
+        self.can_preview_selection() && row.is_some_and(|row| self.is_place(row))
     }
 
     pub(super) fn can_show_properties(&self) -> bool {
@@ -238,6 +251,11 @@ impl Files {
             self.end_preview(win);
             return;
         }
+        if self.group_matches(win)
+            && let Some(pair) = self.chosen_pair()
+        {
+            return self.begin_preview(win, None, Some(pair));
+        }
         if !self.settle_selection(win) || !self.can_preview_selection() {
             return;
         }
@@ -247,13 +265,15 @@ impl Files {
             // grid is hidden, without updating a list on every arrow key.
             pane.render_table(win, self.list());
         }
-        self.begin_preview(win, None);
+        self.begin_preview(win, None, None);
     }
 
     fn adjacent_file(&self, forward: bool) -> Option<usize> {
         let pane = self.pane();
         let row = pane.selected()?;
-        let available = |n: &usize| self.previewable(*n);
+        // Folders have each other for neighbours, and files too.
+        let folder = self.is_place(row);
+        let available = |n: &usize| self.previewable(*n) && self.is_place(*n) == folder;
         if forward {
             (row + 1..pane.view.len()).find(available)
         } else {
@@ -276,7 +296,7 @@ impl Files {
     fn show_row(&mut self, win: &Window, row: usize, remark: Option<Caption>) {
         self.pane_mut().select_one(Some(row));
         win.rows(self.list(), self.pane().view.clone(), Some(row), true);
-        self.begin_preview(win, remark);
+        self.begin_preview(win, remark, None);
     }
 
     /// Moves the file on show to the Recycle Bin. The next one comes at once,
@@ -321,7 +341,14 @@ impl Files {
 
     pub(super) fn can_recycle_shown(&self) -> bool {
         let pane = self.pane();
-        !pane.is_page() && pane.ready() && pane.selected().is_some()
+        !pane.is_page() && pane.ready() && pane.selected().is_some() && self.shown_pair().is_none()
+    }
+
+    fn shown_pair(&self) -> Option<&[Item; 2]> {
+        match &self.preview {
+            Some(Preview::Picture(state)) => state.pair.as_ref(),
+            _ => None,
+        }
     }
 
     /// The last file that went from this folder to the Recycle Bin is back and
@@ -338,6 +365,12 @@ impl Files {
 
     /// The folder was read again under the look.
     pub(super) fn follow_look(&mut self, win: &Window) {
+        if let Some(items) = self.shown_pair() {
+            if !self.keeps_pair(items) {
+                self.end_preview(win);
+            }
+            return;
+        }
         let back = self.watch.back.take();
         let view = &self.pane().view;
         let back = back.and_then(|name| {
@@ -359,8 +392,9 @@ impl Files {
         win.enable(PREVIEW_NEXT, self.adjacent_file(true).is_some());
     }
 
-    /// `remark` is about the file that was on show before.
-    fn begin_preview(&mut self, win: &Window, remark: Option<Caption>) {
+    /// `remark` is about the file that was on show before. With a `pair` both
+    /// files are compared, whatever is chosen in the list.
+    fn begin_preview(&mut self, win: &Window, remark: Option<Caption>, pair: Option<[One; 2]>) {
         self.cancel_picture_drag(win);
         self.set_full(win, false);
         if self.preview.is_none() {
@@ -375,8 +409,12 @@ impl Files {
             .inside
             .as_ref()
             .map(|_| new_win::files::Wanted::inside(&self.pane().filter).1);
+        let words = words.filter(|_| pair.is_none());
         win.text(PIC_FIND, &words.unwrap_or_default());
-        let mut preview = self.loading(win, Token::default());
+        let mut preview = match pair {
+            Some(pair) => self.loading_pair(win, Token::default(), pair),
+            None => self.loading(win, Token::default()),
+        };
         if let Preview::Picture(state) = &mut preview {
             state.remark = remark;
         }
@@ -406,6 +444,12 @@ impl Files {
         let Some(token) = token else {
             return;
         };
+        if let Some(items) = self.shown_pair() {
+            return self.request_pair(win, token, items.clone());
+        }
+        if let Some(folder) = self.chosen_folder() {
+            return self.request_map(win, token, folder);
+        }
         let link = self
             .page_link()
             .or_else(|| self.pane().search_item())
@@ -479,6 +523,9 @@ impl Files {
         let Some(Preview::Picture(state)) = &self.preview else {
             return;
         };
+        if state.pair.is_some() {
+            return;
+        }
         let (canvas, item) = (state.canvas.clone(), self.preview_item());
         let known = self
             .about
@@ -491,7 +538,7 @@ impl Files {
         }
         let path = canvas.path().to_owned();
         // An archive opens here, whatever program Windows has for it.
-        if archived(&path) {
+        if archived(&path) || self.chosen_folder().is_some() {
             canvas.program.replace(Some(None));
             return;
         }

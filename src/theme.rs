@@ -408,6 +408,33 @@ impl Theme {
     }
 
     /// The colour of a control that is off. High contrast has one of its own.
+    /// Keys to press together, such as `Win+E`, each on a cap of its own. They
+    /// end at the right edge of the place.
+    pub fn caps(&self, dc: HDC, r: RECT, keys: &str, dpi: u32) {
+        let p = |n| pixels(n, dpi);
+        let (mut right, high) = (r.right, p(22));
+        let top = (r.top + r.bottom - high) / 2;
+        let ink = if self.contrast {
+            self.text
+        } else {
+            rgb(0xd6d6d6)
+        };
+        let (fill, edge) = (self.fill(0xffffff0f), self.edge(0xffffff24));
+        for key in keys.rsplit('+') {
+            let wide = crate::ink::measure(self.small, key).map_or(0, |(w, _)| w);
+            let cap = RECT {
+                left: right - (wide + p(14)).max(high),
+                top,
+                right,
+                bottom: top + high,
+            };
+            crate::ink::framed(dc, cap, p(corner::CELL), fill, edge);
+            let middle = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+            crate::ink::text(dc, cap, key, self.small, ink, middle);
+            right = cap.left - p(size::APART);
+        }
+    }
+
     pub fn disabled(&self, usual: COLORREF) -> COLORREF {
         if self.contrast {
             COLORREF(unsafe { GetSysColor(COLOR_GRAYTEXT) })

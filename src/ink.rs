@@ -5,6 +5,7 @@
 //! chart share one drawing, see `together`. Without Direct2D each call falls
 //! back to GDI and the window stays usable.
 pub mod icons;
+pub mod marks;
 
 use crate::surface::Surface;
 use std::{
@@ -1075,6 +1076,20 @@ impl Engine {
                     &sign,
                 )?;
             }
+            // Three dots right after the dot of an ending would look like four.
+            if !path
+                && !align.contains(DT_WORDBREAK)
+                && align.contains(DT_END_ELLIPSIS)
+                && let Some(shown) = shown(&layout, text.len())?
+            {
+                let ends = |c: &u16| matches!(char::from_u32((*c).into()), Some('.' | ' '));
+                let kept = text[..shown].iter().rposition(|c| !ends(c)).map(|n| n + 1);
+                if let Some(kept) = kept.filter(|kept| *kept < shown) {
+                    let mut text = text[..kept].to_vec();
+                    text.push(0x2026);
+                    return self.layout(&text, style, size, align & !DT_END_ELLIPSIS);
+                }
+            }
             Ok(layout)
         }
     }
@@ -1302,6 +1317,25 @@ pub fn ring(dc: HDC, r: RECT, diameter: i32, width: i32, border: COLORREF) {
             Ok(())
         })
     });
+}
+
+/// The number of units in front of the sign when a line is cut.
+fn shown(layout: &IDWriteTextLayout, length: usize) -> Result<Option<usize>> {
+    let (mut line, mut count) = ([DWRITE_LINE_METRICS::default()], 0);
+    unsafe { layout.GetLineMetrics(Some(&mut line), &mut count)? };
+    if !line[0].isTrimmed.as_bool() {
+        return Ok(None);
+    }
+    let mut parts = [DWRITE_HIT_TEST_METRICS::default(); 16];
+    // A line that changes its direction many times has more parts. It stays as it is.
+    let range = (0, length as u32);
+    let told = unsafe {
+        layout.HitTestTextRange(range.0, range.1, 0.0, 0.0, Some(&mut parts), &mut count)
+    };
+    let cut = parts[..if told.is_ok() { count as usize } else { 0 }]
+        .iter()
+        .find(|p| p.isTrimmed.as_bool());
+    Ok(cut.map(|p| p.textPosition as usize))
 }
 
 /// Same contract as DrawTextW with DT_NOPREFIX. Symbol fonts draw the outline
@@ -1605,26 +1639,77 @@ pub fn blend(base: COLORREF, top: COLORREF, share: u32) -> COLORREF {
 /// two colours there with their opacity.
 type Layer<'a> = (&'a str, [f32; 4], [u32; 2]);
 
+const FOLDER_BACK: &str = "M3.1 3.6h5.8a2 2 0 0 1 1.4 .6l1.5 1.5h9.1a2 2 0 0 1 2 2v10.7a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2V5.6a2 2 0 0 1 2-2z";
+
+/// The colours of the back and of the front.
+fn folder_shades(active: bool) -> [[u32; 2]; 2] {
+    if active {
+        [[0xffb44dff, 0xeb6f1aff], [0xffe997ff, 0xffae38ff]]
+    } else {
+        [[0x979797ff, 0x696969ff], [0xcacacaff, 0x979797ff]]
+    }
+}
+
 /// The folder of the design, on the 24-unit icon grid. Inactive tabs use grey.
 pub fn folder(dc: HDC, r: RECT, active: bool) {
-    const BACK: &str = "M3.1 3.6h5.8a2 2 0 0 1 1.4 .6l1.5 1.5h9.1a2 2 0 0 1 2 2v10.7a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2V5.6a2 2 0 0 1 2-2z";
     const PAPER: &str = "M4 7.6h16a1.2 1.2 0 0 1 1.2 1.2v8.7H2.8V8.8A1.2 1.2 0 0 1 4 7.6z";
     const FRONT: &str = "M2.9 8.4h18.2a1.8 1.8 0 0 1 1.8 1.8v8.4a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2v-8.4a1.8 1.8 0 0 1 1.8-1.8z";
-    let (back, front) = if active {
-        ([0xffb44dff, 0xeb6f1aff], [0xffe997ff, 0xffae38ff])
-    } else {
-        ([0x979797ff, 0x696969ff], [0xcacacaff, 0x979797ff])
-    };
+    let [back, front] = folder_shades(active);
     layers(
         dc,
         r,
         24.0,
         &[
-            (BACK, [0.0, 3.6, 0.0, 20.4], back),
+            (FOLDER_BACK, [0.0, 3.6, 0.0, 20.4], back),
             (PAPER, [0.0, 7.6, 0.0, 17.5], [0xfffaeeff; 2]),
             (FRONT, [0.0, 8.4, 0.0, 20.6], front),
         ],
     );
+}
+
+/// The same with a picture in it instead of the paper. The front is lower, so
+/// that most of the picture is seen. It comes out of the folder with its share.
+pub fn filled_folder(dc: HDC, r: RECT, active: bool, cover: &crate::surface::Surface, share: f32) {
+    // Under a picture with clear parts. It must not look out behind the others.
+    const SHEET: &str = "M5 2.5h14a1 1 0 0 1 1 1v10H4v-10a1 1 0 0 1 1-1z";
+    const FRONT: &str = "M2.9 11.6h18.2a1.8 1.8 0 0 1 1.8 1.8v5.2a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2v-5.2a1.8 1.8 0 0 1 1.8-1.8z";
+    let [back, front] = folder_shades(active);
+    let sheet = (SHEET, [0.0, 2.5, 0.0, 13.5], [0xfffaeeff; 2]);
+    layers(dc, r, 24.0, &[(FOLDER_BACK, [0.0, 3.6, 0.0, 20.4], back)]);
+    let at = |v: i32| (r.right - r.left) * v / 240;
+    let hidden = ((1.0 - share) * at(64) as f32).round() as i32;
+    let lower = RECT {
+        top: r.top + hidden,
+        bottom: r.bottom + hidden,
+        ..r
+    };
+    layers(dc, lower, 24.0, &[sheet]);
+    let place = RECT {
+        left: r.left + at(37),
+        top: r.top + at(22) + hidden,
+        right: r.left + at(203),
+        bottom: r.top + at(133) + hidden,
+    };
+    picture(dc, place, at(20), cover, true);
+    layers(dc, r, 24.0, &[(FRONT, [0.0, 11.6, 0.0, 20.6], front)]);
+}
+
+/// The same with a sign on its front, as the folder for music has one. A usual
+/// folder is told by its own mark or by none.
+pub fn signed_folder(dc: HDC, r: RECT, active: bool, glyph: &str, font: HFONT) {
+    folder(dc, r, active);
+    if matches!(glyph, "" | "\u{e8b7}") {
+        return;
+    }
+    let side = r.right - r.left;
+    // The front goes from 8.4 to 20.6 on the grid of 24.
+    let front = RECT {
+        top: r.top + side * 84 / 240,
+        bottom: r.top + side * 206 / 240,
+        ..r
+    };
+    let ink = crate::theme::rgb(if active { 0xa35a05 } else { 0x4c4c4c });
+    mark(dc, front, glyph, (font, side * 10 / 24 + 1), ink, DT_CENTER);
 }
 
 /// The circle behind the first letter of a user, in the accent.
@@ -2054,6 +2139,46 @@ mod tests {
         rounded(dc, r, 4, rgb(0xffffff));
         assert_eq!(image.sample(25, 17) & 0xffffff, 0xffffff);
         assert_eq!(image.sample(5, 5) & 0xffffff, 0);
+    }
+
+    #[test]
+    fn a_cut_name_has_no_dot_or_space_before_the_sign() {
+        let style = Style {
+            family: Family::Inter,
+            height: 13,
+            weight: 400,
+        };
+        let text: Vec<u16> = "Road home.mov".encode_utf16().collect();
+        let (mut cut, mut own) = (0, 0);
+        for width in 24..90 {
+            let size = (width as f32, 20.0);
+            with(|e| {
+                let layout = e.layout(&text, style, size, DT_END_ELLIPSIS)?;
+                if let Some(n) = shown(&layout, text.len())? {
+                    cut += 1;
+                    assert!(n == 0 || !".  ".contains(char::from(text[n - 1] as u8)));
+                }
+                let mut about = DWRITE_TEXT_METRICS::default();
+                unsafe { layout.GetMetrics(&mut about)? };
+                assert!(about.width <= size.0, "{width}: {}", about.width);
+                let whole = e.layout(&text, style, (1000.0, 20.0), DT_LEFT)?;
+                let mut wide = DWRITE_TEXT_METRICS::default();
+                unsafe { whole.GetMetrics(&mut wide)? };
+                own += u32::from(wide.width > size.0 && shown(&layout, text.len())?.is_none());
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!(cut > 20 && own > 2, "{cut} {own}");
+        // Words of two directions, many times by turns.
+        let mixed: Vec<u16> = "name שם. ".repeat(40).encode_utf16().collect();
+        for width in [60.0, 500.0, 900.0] {
+            with(|e| {
+                let layout = e.layout(&mixed, style, (width, 20.0), DT_END_ELLIPSIS);
+                layout.map(|_| ())
+            })
+            .unwrap();
+        }
     }
 
     #[test]

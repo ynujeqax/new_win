@@ -2,16 +2,23 @@ use super::*;
 use crate::theme::size::FRAMES;
 use crate::workspace::controls::button_width;
 use new_win::{
-    native::media::{Command, Playing},
+    native::media::{Command, Playing, Time},
     taskbar::audio::Kind,
 };
+
+/// All pages have one width, which is that of the quick settings: they change
+/// in one place.
+const WIDTH: i32 = 367;
 
 fn rule(v: &mut Vec<Item>, y: i32, width: i32) {
     v.push(Item::label([20, y, width - 40, 1], Style::Rule, ""));
 }
 
-/// What the row of the music adds to the first page.
+/// What the row of the music adds to the first page, and its time below it.
 const MEDIA_ROW: i32 = 56;
+const TIME_ROW: i32 = 28;
+/// The side of the picture of what plays.
+pub(super) const COVER: i32 = 38;
 
 /// The sign and the name of a button for the player.
 pub(in crate::workspace::bar) fn tap(
@@ -23,11 +30,54 @@ pub(in crate::workspace::bar) fn tap(
         Command::Play => ("\u{e768}", win.tr("Play", "Відтворити")),
         Command::Pause => ("\u{e769}", win.tr("Pause", "Пауза")),
         Command::Next => ("\u{e893}", win.tr("Next", "Наступний")),
+        // Not a button but a line.
+        Command::To(_) => ("", win.tr("Place in the recording", "Місце в записі")),
     }
 }
 
+/// As players write it: 3:05, 1:02:09.
+fn clock(seconds: u32) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match h {
+        0 => format!("{m}:{s:02}"),
+        _ => format!("{h}:{m:02}:{s:02}"),
+    }
+}
+
+/// Where it is now, on a line that takes to another place.
+fn time_row(win: &Window, v: &mut Vec<Item>, time: Time, at: u32) {
+    let y = 110 + MEDIA_ROW;
+    let (now, whole) = (clock(at), clock(time.whole));
+    let part = (100 * u64::from(at) + u64::from(time.whole) / 2) / u64::from(time.whole.max(1));
+    let part = part.min(100) as u8;
+    v.push(Item::label([20, y - 10, 48, 20], Style::Hint(false), &*now));
+    v.push(Item::label(
+        [298, y - 10, 48, 20],
+        Style::Hint(true),
+        &*whole,
+    ));
+    if time.moves {
+        let name = tap(win, Command::To(0)).1;
+        let of = win.tr("of", "з");
+        let line = Item::label(
+            [LINE.0 - 7, y - 16, LINE.1 + 14, 32],
+            Style::Slider(part),
+            "",
+        );
+        v.push(line.button(PLACE, format!("{name} · {now} {of} {whole}")));
+    } else {
+        v.push(Item::label(
+            [LINE.0, y - 2, LINE.1, 4],
+            Style::Bar(part),
+            "",
+        ));
+    }
+}
+/// Its left end and its length.
+const LINE: (i32, i32) = (72, 218);
+
 /// What plays now, and the buttons that its program answers to.
-fn now_playing(win: &Window, v: &mut Vec<Item>, now: &Playing) {
+fn now_playing(win: &Window, v: &mut Vec<Item>, now: &Playing, cover: Option<&Art>) {
     let known = [&now.title, &now.artist, &now.program];
     let mut known = known.into_iter().filter(|words| !words.is_empty());
     let nameless = win.tr("Playback", "Відтворення");
@@ -37,15 +87,22 @@ fn now_playing(win: &Window, v: &mut Vec<Item>, now: &Playing) {
     // A button that goes must not bring another one under the pointer.
     let alone = now.commands.iter().all(middle);
     let left = |c: Command| match tap_id(c) - TAP {
-        _ if alone => 310,
-        n => 246 + 32 * i32::from(n),
+        _ if alone => 323,
+        n => 259 + 32 * i32::from(n),
     };
-    let width = now.commands.first().map_or(334, |&c| left(c)) - 8 - 20;
+    let mut start = 20;
+    if let Some(cover) = cover {
+        let mut item = Item::label([20, 111, COVER, COVER], Style::Cover, "");
+        item.art = Some(cover.clone());
+        v.push(item);
+        start += COVER + 12;
+    }
+    let width = now.commands.first().map_or(348, |&c| left(c)) - 8 - start;
     // The word under a volume that is off ends at 106.
     let top = if detail.is_empty() { 120 } else { 111 };
-    v.push(Item::label([20, top, width, 20], Style::Text, title));
+    v.push(Item::label([start, top, width, 20], Style::Text, title));
     if !detail.is_empty() {
-        v.push(Item::label([20, 130, width, 18], Style::Muted, &*detail));
+        v.push(Item::label([start, 130, width, 18], Style::Muted, &*detail));
     }
     // The words are only drawn, so one of the buttons also says them.
     let telling = now.commands.iter().position(middle).unwrap_or(0);
@@ -66,7 +123,7 @@ fn entry(rect: [i32; 4], id: u16, icon: &'static str, title: &str, value: &str) 
         "" => title.to_owned(),
         value => format!("{title} · {value}"),
     };
-    let mut item = Item::label(rect, Style::Entry(icon), title).button(id, name);
+    let mut item = Item::label(rect, Style::Below(icon), title).button(id, name);
     item.detail = value.to_owned();
     item
 }
@@ -101,7 +158,7 @@ impl View {
         } else if self.page == Page::Mixer {
             (31, 56, 236, 346)
         } else {
-            (30, 55, 224, 333)
+            (30, 55, 237, 346)
         };
         let level = self.display(c);
         let mic = self.page == Page::Input;
@@ -171,9 +228,12 @@ impl View {
             } else {
                 win.tr("Volume unavailable", "Регулювання недоступне")
             };
-            v.push(Item::label([20, y - 10, 310, 20], Style::Notice, status));
+            v.push(Item::label([20, y - 10, 324, 20], Style::Notice, status));
         }
-        let media = self.playing.as_ref().map_or(0, |_| MEDIA_ROW);
+        let media = self
+            .playing
+            .as_ref()
+            .map_or(0, |now| MEDIA_ROW + now.time.map_or(0, |_| TIME_ROW));
         let (top, n, title, footer) = if mic {
             if let Some(peak) = self.data.peak {
                 v.push(Item::label(
@@ -181,10 +241,10 @@ impl View {
                     Style::Muted,
                     win.tr("Input level", "Рівень входу"),
                 ));
-                v.push(Item::label([125, 112, 205, 10], Style::Meter(peak), ""));
+                v.push(Item::label([126, 112, 221, 10], Style::Meter(peak), ""));
             } else {
                 v.push(Item::label(
-                    [20, 107, 314, 20],
+                    [20, 107, 328, 20],
                     Style::Muted,
                     win.tr(
                         "Input meter unavailable · check access",
@@ -192,13 +252,17 @@ impl View {
                     ),
                 ));
             }
-            rule(v, 148, 354);
+            rule(v, 148, WIDTH);
             (194, 2, win.tr("Input device", "Пристрій введення"), 308)
         } else {
             if let Some(now) = &self.playing {
-                now_playing(win, v, now);
+                let cover = self.cover.as_ref().map(|(_, art)| art);
+                now_playing(win, v, now, cover);
+                if let Some(time) = now.time {
+                    time_row(win, v, time, self.place.unwrap_or(time.at));
+                }
             }
-            rule(v, 110 + media, 354);
+            rule(v, 110 + media, WIDTH);
             let title = win.tr("Output device", "Пристрій виведення");
             (155 + media, 3, title, 329 + media)
         };
@@ -206,7 +270,7 @@ impl View {
         let (gap, step) = if mic { (30, 53) } else { (29, 52) };
         let chosen = self.choice.as_ref().or(self.chosen.as_ref());
         v.push(Item::label(
-            [20, top - gap, 313, 18],
+            [20, top - gap, 327, 18],
             Style::Hint(false),
             title,
         ));
@@ -219,7 +283,7 @@ impl View {
         };
         if count == 0 && self.loaded {
             v.push(Item::label(
-                [20, top + 12, 314, 21],
+                [20, top + 12, 328, 21],
                 Style::Muted,
                 win.tr("No active devices", "Активних пристроїв немає"),
             ));
@@ -247,7 +311,7 @@ impl View {
                 full => full,
             };
             let mut item = Item::label(
-                [12, top + step * i as i32, 330, 48],
+                [12, top + step * i as i32, 343, 48],
                 Style::Row {
                     current: active,
                     mark: symbol(device.kind, mic),
@@ -261,7 +325,7 @@ impl View {
         let footer = footer + more;
         if mic {
             v.push(entry(
-                [12, footer, 330, 32],
+                [12, footer, 343, 32],
                 PRIVACY,
                 "\u{e83d}",
                 win.tr("Microphone privacy", "Конфіденційність мікрофона"),
@@ -269,7 +333,7 @@ impl View {
             ));
             357 + more
         } else {
-            rule(v, footer - 7, 354);
+            rule(v, footer - 7, WIDTH);
             let input = &self.data.input;
             let device = input
                 .devices
@@ -278,7 +342,7 @@ impl View {
             let title = win.tr("Microphone", "Мікрофон");
             let level = input.master.as_ref().map(|c| self.display(c));
             v.push(entry(
-                [12, footer, if level.is_some() { 272 } else { 330 }, 38],
+                [12, footer, if level.is_some() { 285 } else { 343 }, 38],
                 MICROPHONE,
                 "\u{e720}",
                 title,
@@ -291,12 +355,12 @@ impl View {
                     win.tr("On", "Увімкнено")
                 };
                 v.push(
-                    Item::label([288, footer + 3, 54, 32], Style::Switch(!level.muted), "")
+                    Item::label([301, footer + 3, 54, 32], Style::Switch(!level.muted), "")
                         .button(MIC, format!("{title} · {state}")),
                 );
             }
             v.push(entry(
-                [12, footer + 43, 330, 38],
+                [12, footer + 43, 343, 38],
                 MIXER,
                 "\u{e995}",
                 win.tr("Volume mixer", "Мікшер гучності"),
@@ -319,9 +383,9 @@ impl View {
             _ => win.tr("Output device", "Пристрій виведення").to_owned(),
         };
         let kind = device.map_or(Kind::Other, |d| d.kind);
-        v.push(Item::label([15, 59, 338, 40], Style::Plate, ""));
+        v.push(Item::label([15, 59, 337, 40], Style::Plate, ""));
         v.push(entry(
-            [15, 59, 338, 40],
+            [15, 59, 337, 40],
             DEVICE,
             symbol(kind, false),
             &name,
@@ -330,7 +394,7 @@ impl View {
         if let Some(c) = &self.data.output.master {
             self.volume(win, v, VOLUME, c, 129)
         }
-        rule(v, 164, 368);
+        rule(v, 164, WIDTH);
         v.push(Item::label(
             [20, 180, 242, 20],
             Style::Text,
@@ -440,11 +504,12 @@ impl View {
     /// The size of the page and what is on it.
     pub(super) fn items(&self, win: &Window) -> ((i32, i32), Vec<Item>) {
         let mut v = Vec::new();
-        let (title, width) = match self.page {
-            Page::Output => (win.tr("Sound", "Звук"), 354),
-            Page::Input => (win.tr("Microphone", "Мікрофон"), 354),
-            Page::Mixer => (win.tr("Volume mixer", "Мікшер гучності"), 368),
-            Page::Reset => (win.tr("Reset mixer", "Скидання мікшера"), 368),
+        let width = WIDTH;
+        let title = match self.page {
+            Page::Output => win.tr("Sound", "Звук"),
+            Page::Input => win.tr("Microphone", "Мікрофон"),
+            Page::Mixer => win.tr("Volume mixer", "Мікшер гучності"),
+            Page::Reset => win.tr("Reset mixer", "Скидання мікшера"),
         };
         let mut left = 20;
         if self.page != Page::Output || self.nested {

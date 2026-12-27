@@ -13,6 +13,7 @@ pub const LINE: i32 = 17;
 #[derive(PartialEq)]
 pub struct Entry {
     /// The last one takes several lines where the frame is higher than its rows.
+    /// One without a name is a note in the place of the facts.
     pub facts: Vec<(&'static str, String)>,
     /// Where the second one begins beside the first, in line with a column.
     /// Without it they stand one below the other.
@@ -48,6 +49,7 @@ impl Entry {
         let names = self.facts.iter();
         let names = names.filter_map(|(name, _)| ink::measure(pen.t.note, name));
         let widest = names.map(|(w, _)| w).max().unwrap_or(0);
+        let widest = if widest > 0 { widest + pen.px(24) } else { 0 };
         let place = |(n, (_, value)): (i32, &(_, String))| {
             let (left, right) = (size::INNER, pen.width - size::INNER);
             let (left, right, row) = match self.second {
@@ -57,7 +59,7 @@ impl Entry {
             };
             let name = pen.line(left, right, 12 + STEP / 2 + STEP * row);
             let mut line = RECT {
-                left: name.left + widest + pen.px(24),
+                left: name.left + widest,
                 ..name
             };
             let room = line.right - line.left;
@@ -113,7 +115,8 @@ impl Entry {
             } else {
                 // The end of the place of an entry is its name.
                 let align = if n == 0 { DT_LEFT } else { DT_PATH_ELLIPSIS };
-                pen.text(place.value, value, t.small, t.text, align);
+                let color = if name.is_empty() { t.faint } else { t.text };
+                pen.text(place.value, value, t.small, color, align);
             }
         }
         if let Some(title) = self.title {

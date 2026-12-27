@@ -1,15 +1,26 @@
 //! Presentation state for a single local image or a page of a document.
 use super::*;
 use new_win::native::local::image::{Frame, Picture};
-use std::cell::{Cell, OnceCell};
+use std::{
+    cell::{Cell, OnceCell},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 mod geometry;
+mod map;
 mod paint;
+mod pair;
 mod panel;
 mod player;
 pub(in crate::workspace) use geometry::{Layout, TOP, View, Zoom, contains};
+pub(in crate::workspace) use map::{Map, Step};
+pub(in crate::workspace) use paint::OPENING;
 pub(in crate::workspace::controls) use paint::{CARD, around, outline};
-pub(in crate::workspace) use player::{Player, fit};
+pub(in crate::workspace) use pair::{MARK as COMPARE_MARK, Pair, Side};
+pub(in crate::workspace) use player::{Player, art, fit, seconds, speed};
 
 type Caption = (&'static str, &'static str);
 
@@ -32,12 +43,27 @@ pub(in crate::workspace) struct Facts {
     pub text: bool,
 }
 
+/// "12 345", as both languages write long numbers here.
+pub(in crate::workspace) fn counted(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (n, digit) in digits.chars().enumerate() {
+        if n > 0 && (digits.len() - n).is_multiple_of(3) {
+            out.push('\u{a0}');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// The file as it was when it was read.
 pub(in crate::workspace) type Version = (u64, Option<std::time::SystemTime>);
 
 /// What does not depend on the content, all texts in both languages.
 pub(in crate::workspace) struct Known {
     pub path: std::path::PathBuf,
+    /// A folder, which has a map.
+    pub folder: bool,
     pub icon: (&'static str, u32),
     pub kind: [String; 2],
     pub size: [String; 2],
@@ -69,6 +95,8 @@ pub(in crate::workspace) struct Canvas {
     pub matches: Cell<Option<(usize, usize)>>,
     /// The colour that was copied last.
     pub taken: Cell<Option<u32>>,
+    /// How fast a sound will play that is still opened.
+    pub speed: Cell<f64>,
     /// The program that opens the file. Nothing until Windows was asked, then
     /// nothing inside when there is none.
     pub program: RefCell<Option<Option<String>>>,
@@ -83,6 +111,12 @@ pub(in crate::workspace) struct Canvas {
     track_scratch: RefCell<Option<crate::surface::Surface>>,
     /// The file is closed together with the canvas.
     pub player: OnceCell<Player>,
+    /// What takes the room in a folder.
+    pub map: OnceCell<Map>,
+    /// Two files that are compared, instead of one.
+    pub pair: OnceCell<Pair>,
+    /// The files of a folder that were counted so far.
+    pub seen: RefCell<Option<Arc<AtomicU64>>>,
 }
 
 /// The control reaches the edges of the window, which still change its size.
@@ -147,6 +181,7 @@ impl Canvas {
             looking: Cell::new(false),
             matches: Cell::new(None),
             taken: Cell::new(None),
+            speed: Cell::new(1.),
             program: RefCell::default(),
             behind: RefCell::default(),
             left: Cell::new(false),
@@ -154,10 +189,26 @@ impl Canvas {
             film: Cell::new(false),
             track_scratch: RefCell::default(),
             player: OnceCell::new(),
+            map: OnceCell::new(),
+            pair: OnceCell::new(),
+            seen: RefCell::default(),
         }
     }
     pub fn path(&self) -> &std::path::Path {
         &self.known.path
+    }
+
+    /// What the card is about.
+    pub fn title(&self) -> String {
+        match (self.map.get(), self.pair.get()) {
+            (Some(map), _) => map.title(),
+            (_, Some(pair)) => pair.title(),
+            _ => self.name.clone(),
+        }
+    }
+
+    pub fn folder(&self) -> bool {
+        self.known.folder
     }
 
     pub fn file_version(&self) -> Version {
@@ -166,7 +217,12 @@ impl Canvas {
 
     /// Whether there is any content, so that a notice is only a remark.
     pub fn alive(&self) -> bool {
-        self.shown() || self.text() || self.player.get().is_some()
+        self.shown() || self.text() || self.player.get().is_some() || self.mapped()
+    }
+
+    /// Whether a map is on show. An empty folder has none.
+    pub fn mapped(&self) -> bool {
+        self.map.get().is_some_and(|map| !map.empty())
     }
 
     /// Whether a native field with text lies over the canvas.
@@ -191,11 +247,12 @@ impl Canvas {
         }
     }
 
-    /// The room between the arrows, in units of the card.
+    /// The room between the arrows, in units of the card. It is the same for
+    /// every file of the folder, so the arrows stay under the mouse.
     pub fn place_width(&self) -> i32 {
-        match self.place().len() as i32 {
-            0 => 0,
-            letters => letters * 7 + 12,
+        match self.among.get().1 {
+            0 | 1 => 0,
+            count => (2 * count.to_string().len() as i32 + 3) * 7 + 12,
         }
     }
 
@@ -253,6 +310,7 @@ impl Canvas {
     pub fn view(&self) -> View {
         let picture = self.picture.borrow();
         let (w, h) = picture.as_ref().map_or((1, 1), |p| p.bitmap.source);
+        let (w, h) = self.common((w, h));
         View {
             area: self.layout.get().viewport(),
             width: w as i32,
@@ -260,13 +318,10 @@ impl Canvas {
         }
     }
 
-    pub fn percent(&self) -> String {
+    pub fn percent(&self, uk: bool) -> String {
         let percent = self.view().scale(self.zoom.get()) * 100.;
-        if percent < 10. {
-            format!("{percent:.1}%")
-        } else {
-            format!("{percent:.0}%")
-        }
+        let digits = usize::from(percent < 10.);
+        crate::workspace::amount(uk, format!("{percent:.digits$}%"))
     }
 }
 

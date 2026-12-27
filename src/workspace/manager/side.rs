@@ -1,7 +1,7 @@
 //! The panel beside the charts of the Performance page: the few programs that
 //! use the most now, or for a longer period the ones that have used the most.
-//! A point pinned on the charts asks for its own time instead. A narrow window
-//! leaves the charts alone.
+//! A point on the charts asks for its own time instead, under the mouse or
+//! pinned. A narrow window leaves the charts alone.
 use super::{
     performance::{self, FIRST, Resource, SIDE, TOP},
     sections::Section,
@@ -22,7 +22,10 @@ use new_win::{
     native::clock,
     usage::{self, Totals},
 };
-use std::collections::{HashMap, VecDeque};
+use std::{
+    cell::Cell,
+    collections::{HashMap, VecDeque},
+};
 
 pub(super) const WIDTH: i32 = 302;
 /// One for every section. The first one also says why there is nothing.
@@ -308,6 +311,8 @@ pub(super) struct Side {
     at: Option<Instant>,
     sorted: Option<Instant>,
     pub(super) error: Option<String>,
+    /// The time of the point that the panel is about.
+    said: Cell<Option<(f64, f64)>>,
     /// The only line that Tab reaches, and when the arrow keys chose it.
     stop: Option<(u16, Instant)>,
 }
@@ -470,7 +475,7 @@ impl Manager {
         moments.push_back(Moment { at, most });
     }
 
-    /// What is known about the point pinned on the last minute.
+    /// What is known about the point on the last minute.
     fn held_moment(&self) -> Option<&Moment> {
         let live = self.timeline.period.is_none();
         let (at, _) = self.performance.board.held().filter(|_| live)?;
@@ -480,7 +485,7 @@ impl Manager {
         (far(near) < SAME).then_some(near)
     }
 
-    /// The hours of a point pinned on a longer period: the first one and the
+    /// The hours of a point on a longer period: the first one and the
     /// one after the last.
     fn held_hours(&self) -> Option<(u64, u64)> {
         self.timeline.period?;
@@ -649,10 +654,21 @@ impl Manager {
         }
     }
 
+    /// The point under the mouse may be at another moment now. Returns whether
+    /// it is.
+    pub(super) fn follow_side(&self, win: &Window) -> bool {
+        let other = self.side.said.get() != self.performance.board.held();
+        if other {
+            self.render_side(win);
+        }
+        other
+    }
+
     pub(super) fn render_side(&self, win: &Window) {
         if !self.side_shown(win) {
             return;
         }
+        self.side.said.set(self.performance.board.held());
         let past = self.past();
         let empty = past.as_ref().is_some_and(|past| past.empty);
         let placed = win.placed(HEADS);
@@ -829,6 +845,7 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 
     #[test]
     fn sections_fit_the_height_and_never_have_a_single_program() {
@@ -1050,6 +1067,35 @@ mod tests {
             m.programs_read(&win, sample);
         }
         assert_eq!(win.value(ROWS), "Spike, 80.0%");
+        // The mouse gets the same, but only when it stays on the charts.
+        assert!(m.chart_key(&win, VK_ESCAPE, FIRST));
+        let [.., wide, high] = win.placed(FIRST).unwrap();
+        let mouse = |m: &mut Manager, message, x: i32| {
+            let msg = MSG {
+                hwnd: win.child(FIRST),
+                message,
+                lParam: LPARAM(((high / 2) << 16 | x) as isize),
+                ..Default::default()
+            };
+            m.filter_pointer(&win, FIRST, &msg);
+        };
+        let now = "Using the most now";
+        let end = (0..wide).rev().find(|x| {
+            mouse(&mut m, WM_MOUSEMOVE, *x);
+            m.performance.board.under_mouse()
+        });
+        assert_eq!(win.value(SIDE), now);
+        mouse(&mut m, WM_MOUSELEAVE, 0);
+        m.event(&win, Event::Timer(cursor::STAY))?;
+        assert_eq!(win.value(SIDE), now);
+        mouse(&mut m, WM_MOUSEMOVE, end.unwrap() - 1);
+        m.event(&win, Event::Timer(cursor::STAY))?;
+        assert_eq!(win.value(SIDE), title);
+        assert_eq!(win.value(ROWS), "Spike, 80.0%");
+        mouse(&mut m, WM_MOUSELEAVE, 0);
+        assert_eq!(win.value(SIDE), title);
+        m.event(&win, Event::Timer(cursor::STAY))?;
+        assert_eq!(win.value(SIDE), now);
         // It has ended since then, only the history can know it.
         let name = ("Spike".to_owned(), Some(r"C:\spike.exe".into()));
         let gone = m.side.target(&Key::Process(4_000_000_001, 1), &name);
@@ -1057,7 +1103,6 @@ mod tests {
         m.side.looks.insert(Key::Process(7, 1), name.clone());
         let again = m.side.target(&Key::Process(4_000_000_001, 1), &name);
         assert!(matches!(again, Target::Process(Key::Process(7, 1))));
-        assert!(m.chart_key(&win, VK_ESCAPE, FIRST));
         assert_eq!(win.value(SIDE), "Using the most now");
 
         // A longer period has the sums of whole hours.
@@ -1071,7 +1116,11 @@ mod tests {
         m.render_performance(&win);
         pin(&mut m);
         assert_eq!(win.value(ROWS), "demo.exe, 1 min");
-        assert!(win.value(SIDE).contains(":00 – "), "{}", win.value(SIDE));
+        let hour = |n: u64| (usage::hour() + n) * 3600;
+        let ago = |n| clock::span(hour(0) - n, hour(1) - n, win.uk(), false).unwrap();
+        let title = win.value(SIDE);
+        // The hour can end while the test runs.
+        assert!([0, 3600].map(ago).contains(&title), "{title}");
         assert!(win.placed(SINCE).is_none());
         Ok(())
     }

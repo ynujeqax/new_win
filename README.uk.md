@@ -5,7 +5,7 @@
 <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/media/uk/hero-small-still.webp">
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/hero-still.webp">
 <source media="(max-width: 600px)" srcset="docs/media/uk/hero-small.webp">
-<img alt="Короткий фільм про new_win: «Пуск» відкривається й знаходить Blender попри помилку, таймер іде на панелі завдань, Провідник показує список, галерею та швидкий перегляд, знімок екрана чекає на картці, Alt+Tab показує всі вікна, скопійований текст знаходиться за словом, Диспетчер завдань називає програму, яка тримає файл відкритим" src="docs/media/uk/hero.webp" width="100%">
+<img alt="Короткий фільм про new_win: «Пуск» відкривається й знаходить Blender попри помилку, таймер іде на панелі завдань, Провідник показує список, галерею, швидкий перегляд і карту папки, на знімку екрана з’являються стрілка, рамка й слова, Alt+Tab показує всі вікна, скопійований текст знаходиться за словом, картка над панеллю називає найактивніші програми, Диспетчер завдань називає програму, яка тримає файл відкритим" src="docs/media/uk/hero.webp" width="100%">
 </picture>
 </p>
 
@@ -16,9 +16,9 @@
 <p align="center">Безкоштовно, з відкритим кодом, для 64-бітної Windows 11. Файли Windows не змінюються: закрийте панель, і все стане як було.</p>
 
 <p align="center">
-<a href="https://github.com/ynujeqax/new_win/releases/latest/download/new_win-setup-x64.exe"><img alt="Завантажити інсталятор, 15 МБ" src="docs/media/uk/get-setup.webp" height="52"></a>
+<a href="https://github.com/ynujeqax/new_win/releases/latest/download/new_win-setup-x64.exe"><img alt="Завантажити інсталятор, 17 МБ" src="docs/media/uk/get-setup.webp" height="52"></a>
 &nbsp;
-<a href="https://github.com/ynujeqax/new_win/releases/latest/download/new_win.exe"><img alt="Завантажити лише програму, 13 МБ" src="docs/media/uk/get-exe.webp" height="52"></a>
+<a href="https://github.com/ynujeqax/new_win/releases/latest/download/new_win.exe"><img alt="Завантажити лише програму, 15 МБ" src="docs/media/uk/get-exe.webp" height="52"></a>
 </p>
 
 <p align="center">
@@ -31,25 +31,62 @@
 
 <p align="center"><sub>Фільми на цій сторінці складено зі знімків справжніх вікон new_win із вигаданими файлами. Вікна інших програм у них намальовано. Вони показують, що тут є, а не наскільки це швидко. <a href="docs/media/uk/hero.mp4?raw=true">Завантажити перший як MP4</a></sub></p>
 
-## Нове у 2.2
+## Нове у 2.4
 
-Панель завдань перебрала у Windows іще чотири речі: список скопійованого, <kbd>Alt</kbd> <kbd>Tab</kbd>, нові знімки екрана та знак гучності. «Пуск» знаходить відкриті вікна, відкриває сайти й ставить таймер.
+Малюйте на новому знімку екрана: стрілки, рамки, номери, слова й мозаїка поверх приватного. Обріжте його, пересуньте позначку чи змініть її колір. Нічого не треба відкривати окремо, олівець є на картці знімка.
 
 <p align="center">
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-tab-still.webp">
-<img alt="Alt+Tab показує великі зображення всіх вікон. Вибір переходить від одного до іншого, а набране слово лишає тільки вікно з кав’ярнею" src="docs/media/uk/new-tab.webp" width="100%">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-draw-still.webp">
+<img alt="Знімок екрана відкрито з його картки. На ньому малюють стрілку, рамку, два номери й слова, частину закривають мозаїкою, а краї обрізають" src="docs/media/uk/new-draw.webp" width="100%">
 </picture>
 </p>
 
 <p align="center">
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-copies-still.webp">
-<img alt="Що ви копіювали, за одним словом. Список скопійованого шукає слово, а Enter вставляє текст у розмову" src="docs/media/uk/new-copies.webp" width="408">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-map-still.webp">
+<img alt="Карта папки показує, що займає місце. Натискання заходить у папку, Backspace повертає" src="docs/media/uk/new-map.webp" width="408">
 </picture>
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-shot-still.webp">
-<img alt="Знімок екрана чекає на картці над панеллю, кнопка зберігає його" src="docs/media/uk/new-shot.webp" width="408">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-compare-still.webp">
+<img alt="Два зображення лежать одне над одним, лінію між ними можна тягнути" src="docs/media/uk/new-compare.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-minute-still.webp">
+<img alt="Картка над панеллю показує останню хвилину процесора, відеокарти й пам’яті та найактивніші програми" src="docs/media/uk/new-minute.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-remind-still.webp">
+<img alt="«Нагадай завтра о 10 подзвонити Олі» у «Пуску» стає нагадуванням, а згодом карткою" src="docs/media/uk/new-remind.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-sound-still.webp">
+<img alt="Панель звуку з обкладинкою, часом і лінією, щоб перейти в будь-яке місце пісні" src="docs/media/uk/new-sound.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-above-still.webp">
+<img alt="Зображення зі знімка лишається поверх вікон, його зменшують коліщатком і пересувають" src="docs/media/uk/new-above.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-towns-still.webp">
+<img alt="Час у Токіо, Нью-Йорку й Лондоні під календарем" src="docs/media/uk/new-towns.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-link-still.webp">
+<img alt="Скопійоване посилання з кодом для камери телефона" src="docs/media/uk/new-link.webp" width="408">
+</picture>
+</p>
+
+<p align="center"><a href="CHANGELOG.uk.md"><b>Усе нове, покращене й виправлене після 2.1</b></a></p>
+
+## Пуск
+
+Натисніть клавішу Windows і пишіть. Програми, файли, параметри й приклади мають одне поле, і нічого з написаного не покидає комп'ютер.
+
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-ask-still.webp">
+<img alt="Час у Токіо, дата через 45 днів і колір з іншими способами його записати" src="docs/media/uk/new-ask.webp" width="408">
 </picture>
 <picture>
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-timer-still.webp">
@@ -60,30 +97,9 @@
 <img alt="Відкрите вікно знаходиться в «Пуску» за словом із назви" src="docs/media/uk/new-window.webp" width="408">
 </picture>
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-volume-still.webp">
-<img alt="Знак гучності над панеллю в стилі new_win" src="docs/media/uk/new-volume.webp" width="408">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/start-site-still.webp">
+<img alt="github.com у «Пуску» відкриває сайт" src="docs/media/uk/start-site.webp" width="408">
 </picture>
-<picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-media-still.webp">
-<img alt="Пауза, назад і далі над кнопкою програвача" src="docs/media/uk/new-media.webp" width="408">
-</picture>
-<picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-light-still.webp">
-<img alt="Вогник біжить під програмою, доки вона не відкриється" src="docs/media/uk/new-light.webp" width="408">
-</picture>
-<picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-signs-still.webp">
-<img alt="Знаки мікрофона й камери з назвою програми, яка ними користується" src="docs/media/uk/new-signs.webp" width="408">
-</picture>
-</p>
-
-<p align="center"><a href="CHANGELOG.uk.md"><b>Усе нове, покращене й виправлене у 2.2.1</b></a></p>
-
-## Пуск
-
-Натисніть клавішу Windows і пишіть. Програми, файли, параметри й приклади мають одне поле, і нічого з написаного не покидає комп'ютер.
-
-<p align="center">
 <picture>
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/start-sum-still.webp">
 <img alt="Приклади: рахує, поки ви пишете. Приклад у полі «Пуску» і його результат" src="docs/media/uk/start-sum.webp" width="408">
@@ -105,7 +121,10 @@
 - Закріплені програми, папки та групи на стількох сторінках, скільки потрібно.
 - З кількох схожих програм першою стоїть та, яку ви відкриваєте частіше. Лічильник лишається на цьому комп'ютері, а якщо в параметрах конфіденційності Windows відстеження запуску програм вимкнено, його немає зовсім.
 - Пошук файлів лише в папках, які ви дозволили. Список назв зберігається тільки в пам'яті.
-- Відкриті вікна знаходяться за словом із заголовка, `github.com` відкриває сайт, а `таймер 10` рахує час на панелі.
+- Відкриті вікна знаходяться за словом із заголовка, `github.com` відкриває сайт, а `таймер 10 чай` рахує час на панелі.
+- `час у Токіо`, `через 45 днів`, `до 1 вересня` і `#8a7cff` одразу мають відповідь.
+- `нагадай завтра о 10 подзвонити Олі` ставить нагадування: одне, щодня, у будні або щотижня.
+- У меню програми є також *Видалити з ПК…*.
 - Пошук в інтернеті починається лише тоді, коли ви натиснете його кнопку: Google, Bing або DuckDuckGo.
 
 ## Провідник
@@ -120,6 +139,14 @@
 </p>
 
 <p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-gallery-still.webp">
+<img alt="Галерея показує кадр відео, першу сторінку PDF, обкладинку пісні й перше зображення папки" src="docs/media/uk/new-gallery.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-page-still.webp">
+<img alt="Файл Markdown відкривається сторінкою із заголовками, прапорцями й таблицею" src="docs/media/uk/new-page.webp" width="408">
+</picture>
 <img alt="Поруч від двох до чотирьох папок. Дві папки поруч в одному вікні" src="docs/media/uk/files-split.webp" width="408">
 <img alt="Мітки й типи видно відразу. Результати пошуку з кольоровими мітками" src="docs/media/uk/files-find.webp" width="408">
 <picture>
@@ -138,6 +165,10 @@
 <summary><b>Більше про Провідник</b></summary>
 
 - **Усі команди** в одному вікні за <kbd>F1</kbd>: введіть слово чи клавіші й натисніть <kbd>Enter</kbd>.
+- **Карта папки** за <kbd>Пробілом</kbd>: що більше місця, то більший прямокутник, а натискання веде глибше.
+- **Порівняння** двох вибраних файлів за <kbd>Пробілом</kbd>: лінія між двома зображеннями, яку можна тягнути, або додане й прибране у двох текстах.
+- **Програвач** показує обкладинку, грає від половинної до подвійної швидкості й зберігає кадр відео.
+- **Збереження копії** зображень як JPEG, PNG або вдвічі меншими. Копія не виказує місця та камери.
 - **Копіювання** можна призупинити, воно показує час до кінця й продовжується після збою. Готову копію можна звірити з оригіналом. Переміщення, перейменування, мітки та видалення повертає <kbd>Ctrl</kbd> <kbd>Z</kbd>.
 - **Архіви:** відкриває ZIP, 7Z, RAR і TAR (також GZ, BZ2, XZ і ZST), створює ZIP, 7Z і TAR, питає пароль захищеного ZIP і може перевірити архів на пошкодження.
 - **Мітки** (схвалено, на перевірці, чернетка, джерело) лишаються з файлом, коли його перейменовано чи переміщено. Сам файл не змінюється.
@@ -146,8 +177,8 @@
 - **Усе, крім цього:** <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> вибирає все, що зараз не вибрано.
 - **Дві папки поруч:** <kbd>Ctrl</kbd> <kbd>F5</kbd> копіює в сусідню, <kbd>Ctrl</kbd> <kbd>F6</kbd> переміщує туди, а відмінне можна вибрати одразу.
 - **Походження та SHA-256** файла у властивостях, там само завантажений файл можна позначити надійним.
-- **Вставлення** скопійованого тексту чи зображення робить із нього файл. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> знову відкриває закриту вкладку, а в новому вікні вкладки попереднього.
-- **Адреса** знає і назви: `Завантаження` відкриває цю папку, `cmd` запускає програму в поточній.
+- **Вставлення** скопійованого тексту чи зображення робить із нього файл. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> знову відкриває закриту вкладку, а в новому вікні вкладки попереднього. Середня кнопка миші відкриває папку у вкладці позаду й закриває вкладку, а <kbd>Ctrl</kbd> із цифрою від <kbd>1</kbd> до <kbd>9</kbd> переходить до вкладки за номером. Меню вкладки дублює її або закриває інші.
+- **Адреса** знає і назви: `Завантаження` відкриває цю папку, `cmd` запускає програму в поточній. Стрілка між її частинами показує сусідні папки, а файли можна перетягнути на будь-яку частину.
 - **Розміри папок** на ваш запит, найбільші спершу.
 - **Сортування й вигляд** (список або галерея) кожна папка пам'ятає сама, разом з усіма папками в ній.
 - **Перейменування багатьох** файлів за шаблоном: нові назви видно ще до змін.
@@ -201,6 +232,8 @@ Windows зазвичай каже лише, що файл відкрито в і
 | Параметри Windows | Який вигляд і поведінку має сама Windows? |
 | Параметри | Як вимірювати і що зберігати |
 
+- **Хто навантажував комп'ютер тоді?** Наведіть на графік у «Продуктивності», і побачите програми, які тієї миті працювали найбільше.
+- **Що це може означати?** «Відомості про систему» пояснюють сині екрани й збої та радять, що зробити спершу.
 - **Пошук** процесів бере кілька слів: назву, видавця, команду запуску, PID або порт на зразок `:8080`.
 - **Процес за вікном:** перетягніть позначку прицілу на вікно або виберіть вікно зі списку.
 - **Тримайте <kbd>Ctrl</kbd>**, і список процесів стоїть на місці.
@@ -215,6 +248,48 @@ Windows зазвичай каже лише, що файл відкрито в і
 
 Відкриті вікна, закріплені програми, значки в треї, мова, мережа, звук і календар. Поки вона працює, вона стоїть на місці панелі Windows. Разом із нею є список скопійованого, великі зображення вікон на <kbd>Alt</kbd> <kbd>Tab</kbd> і картка нового знімка екрана. Кожне з трьох у параметрах можна лишити Windows.
 
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-tab-still.webp">
+<img alt="Alt+Tab показує великі зображення всіх вікон. Вибір переходить від одного до іншого, а набране слово лишає тільки вікно з кав’ярнею" src="docs/media/uk/new-tab.webp" width="100%">
+</picture>
+</p>
+
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-copies-still.webp">
+<img alt="Що ви копіювали, за одним словом. Список скопійованого шукає слово, а Enter вставляє текст у розмову" src="docs/media/uk/new-copies.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-shot-still.webp">
+<img alt="Знімок екрана чекає на картці над панеллю, кнопка зберігає його" src="docs/media/uk/new-shot.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-program-still.webp">
+<img alt="Коліщатко над кнопкою програвача змінює лише його гучність" src="docs/media/uk/new-program.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-volume-still.webp">
+<img alt="Знак гучності над панеллю в стилі new_win" src="docs/media/uk/new-volume.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-media-still.webp">
+<img alt="Пауза, назад і далі над кнопкою програвача" src="docs/media/uk/new-media.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-timers-still.webp">
+<img alt="Список із двох таймерів над панеллю з назвами й паузою" src="docs/media/uk/new-timers.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-light-still.webp">
+<img alt="Вогник біжить під програмою, доки вона не відкриється" src="docs/media/uk/new-light.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/uk/new-signs-still.webp">
+<img alt="Знаки мікрофона й камери з назвою програми, яка ними користується" src="docs/media/uk/new-signs.webp" width="408">
+</picture>
+</p>
+
 <p align="center"><img alt="Календар, панель звуку та швидкі налаштування над панеллю завдань" src="docs/media/uk/panels.webp" width="100%"></p>
 
 <p align="center">
@@ -223,6 +298,23 @@ Windows зазвичай каже лише, що файл відкрито в і
 <img alt="Клавіатура, на якій по черзі натискаються клавіші new_win: Win відкриває «Пуск», Win+E Провідник, Win+V список скопійованого, Alt+Tab усі вікна, Print Screen знімок, Win+A швидкі налаштування, Ctrl+Shift+Esc Диспетчер завдань" src="docs/media/uk/keyboard.webp" width="100%">
 </picture>
 </p>
+
+<details>
+<summary><b>Більше про панель завдань</b></summary>
+
+- **Навантаження на панелі:** процесор, відеокарта, зайнята пам’ять і швидкість мережі, кожен показник має свій перемикач. Затримайте мишу на показнику, і побачите його останню хвилину та три програми, які займають найбільше. Клацання відкриває його графік.
+- **Скопійоване** можна показати за видами, а <kbd>Пробіл</kbd> відкриває сторінку з повним текстом, зображенням чи списком файлів. Звідти його можна вставити одним рядком, в іншій розкладці, а посилання без міток стеження. На сторінці посилання є код для телефона.
+- **На знімку екрана** є ще олівець і маркер, і так само можна малювати на зображенні зі списку скопійованого.
+- **Поверх інших:** будь-яке вікно з <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd> або з меню його кнопки, і будь-яке зображення зі знімка чи списку скопійованого.
+- **Alt+Tab:** напишіть частину назви або натисніть цифру. <kbd>Delete</kbd>, хрестик і середня кнопка миші закривають вікно.
+- **Нагадування** бувають одноразові, щодня, по буднях чи щотижня. Картка з’являється у свою хвилину й чекає на вас.
+- **Таймери:** кілька одразу, з назвами, паузою й додатковими хвилинами.
+- **Календар** одразу переходить до будь-якого місяця чи року й показує час у містах, до трьох.
+- **Звук** має обкладинку, час і лінію, якою можна перейти в будь-яке місце пісні. Це працює для програвачів, які повідомляють про себе Windows.
+- **Ховання:** завжди або лише тоді, коли місце потрібне вікну. Поки панель схована, назва нової розкладки з’являється на мить.
+- **Усі клавіші** зібрано на одній сторінці в *Параметрах панелі завдань*.
+
+</details>
 
 <details>
 <summary><b>Клавіші, що відкривають new_win, поки працює її панель</b></summary>
@@ -237,6 +329,8 @@ Windows зазвичай каже лише, що файл відкрито в і
 | <kbd>Win</kbd> <kbd>V</kbd> | Скопійоване: тексти, посилання, кольори, файли й зображення |
 | <kbd>Alt</kbd> <kbd>Tab</kbd> | Великі живі зображення всіх вікон, із пошуком |
 | <kbd>Print Screen</kbd> | Вибір частини екрана. Знімок чекає на картці над панеллю |
+| <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> | Лупа. Натискання копіює колір цієї точки |
+| <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd> | Вікно лишається поверх інших або вже ні |
 | <kbd>Win</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Програма на панелі за її місцем |
 | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Ще одне вікно цієї програми |
 | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Її останнє вікно, з кожним натисканням наступне |
@@ -301,7 +395,7 @@ Windows зазвичай каже лише, що файл відкрито в і
 Get-FileHash .\new_win-setup-x64.exe
 ```
 
-**Щоб оновити**, відкрийте найновіший інсталятор, ваші параметри залишаться. Починаючи з 2.2.1 є також *Перевірити оновлення* в параметрах Диспетчера завдань.
+**Щоб оновити**, відкрийте найновіший інсталятор, ваші параметри залишаться. Починаючи з 2.4 є також *Перевірити оновлення* в параметрах Диспетчера завдань.
 
 **Щоб повернутися назад**, клацніть панель правою кнопкою, відкрийте *Параметри панелі* й виберіть останній рядок, *Повернути панель Windows*. Програма перепитає, і панель Windows повернеться. Щоб видалити все, відкрийте *Інстальовані програми* в параметрах Windows.
 
@@ -317,7 +411,7 @@ Get-FileHash .\new_win-setup-x64.exe
 - *Показати в папці* з деяких програм і далі відкриває Провідник Windows.
 - Зображення HEIC, AVIF і JPEG XL є у списку, але без перегляду. Так само й малюнок SVG, у якому є текст, маски, візерунки чи фільтри: краще без картинки, ніж із хибною.
 - Справжній телефон, папки OneDrive і масштаб екрана від 125 до 175 % вручну не перевірено.
-- Дещо з нового у 2.2.1 не перевірено в справжніх умовах. [Ось список](CHANGELOG.uk.md#ще-не-перевірено).
+- Дещо з нового після 2.1 не перевірено в справжніх умовах. [Ось список](CHANGELOG.uk.md#ще-не-перевірено).
 - Інтерфейс має дві мови: англійську, з якої починає, та українську. Пізніше мову змінює шестерня в «Пуску».
 
 Знайшли щось іще? [Розкажіть мені](https://github.com/ynujeqax/new_win/issues/new). Якщо new_win вам знадобився, зірка допоможе іншим його знайти.

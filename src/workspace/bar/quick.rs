@@ -124,14 +124,33 @@ impl Slide {
     }
 }
 
-/// The wheel over the speaker of the bar.
+/// The wheel over the speaker of the bar or over a program.
 #[derive(Default)]
-struct Turned {
+pub(super) struct Turned {
     /// Less than one notch.
     rest: i32,
     /// Percent that wait until the change before them is done.
     wanted: i16,
-    busy: bool,
+    pub busy: bool,
+}
+
+impl Turned {
+    /// Two percent for each notch, as on the slider.
+    pub fn turn(&mut self, delta: i16) {
+        self.rest += i32::from(delta);
+        let steps = self.rest / 120;
+        self.rest %= 120;
+        self.wanted = (self.wanted + 2 * steps as i16).clamp(-100, 100);
+    }
+
+    /// What can be written now, if anything.
+    pub fn next(&mut self) -> Option<i16> {
+        if self.busy || self.wanted == 0 {
+            return None;
+        }
+        self.busy = true;
+        Some(std::mem::take(&mut self.wanted))
+    }
 }
 
 /// Changes the output in use, whatever its level is now.
@@ -555,9 +574,15 @@ impl Bar {
             .into_iter()
             .find(|&id| self.layout.slots.iter().any(|s| status::id(s.role) == id))
             .unwrap_or(NETWORK);
+        // The way back from the sound, whose page this one covers.
+        let back = matches!(self.overlay, Some(Overlay::Sound(_)));
         self.hide_panel(win);
+        let mut panel = Panel::new(win, from, win.tr("Quick settings", "Швидкі налаштування"))?;
+        if back {
+            panel.rises = Some(0);
+        }
         let mut view = View {
-            panel: Panel::new(win, from, win.tr("Quick settings", "Швидкі налаштування"))?,
+            panel,
             order: Vec::new(),
             busy: None,
             light: Slide::default(),
@@ -569,6 +594,9 @@ impl Bar {
             pages: Pages::default(),
         };
         view.render(win, &self.known, focus, keyboard)?;
+        if back {
+            crate::surface::halo::instead(view.panel.hwnd);
+        }
         self.overlay = Some(Overlay::Quick(Box::new(view)));
         self.mark_panel(win, from);
         self.prepare_quick(win);
@@ -732,24 +760,15 @@ impl Bar {
         }
     }
 
-    /// Two percent for each notch, as on the slider.
     pub(super) fn turn_volume(&mut self, win: &Window, delta: i16) {
-        let turned = &mut self.known.turned;
-        turned.rest += i32::from(delta);
-        let steps = turned.rest / 120;
-        turned.rest %= 120;
-        turned.wanted = (turned.wanted + 2 * steps as i16).clamp(-100, 100);
+        self.known.turned.turn(delta);
         self.send_turned(win);
     }
 
     fn send_turned(&mut self, win: &Window) {
-        let turned = &mut self.known.turned;
-        if turned.busy || turned.wanted == 0 {
-            return;
+        if let Some(by) = self.known.turned.next() {
+            self.change_output(win, move |level| Change::Volume(level.adjust(by)));
         }
-        let by = std::mem::take(&mut turned.wanted);
-        turned.busy = true;
-        self.change_output(win, move |level| Change::Volume(level.adjust(by)));
     }
 
     pub(super) fn press_mute(&mut self, win: &Window) {

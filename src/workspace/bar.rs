@@ -1,11 +1,14 @@
 //! The main bar owns the window inventory. Secondary bars share the settings
 //! but expose system controls only.
+mod above;
 mod actions;
 mod arrival;
 mod below;
 mod calendar;
+mod cities;
 mod copies;
 mod desktops;
+mod dropper;
 mod flyout;
 mod hint;
 mod incoming;
@@ -16,17 +19,21 @@ mod loads;
 #[cfg(test)]
 mod look;
 mod loud;
+mod marks;
+mod minute;
 mod monitors;
 mod options;
 pub(super) mod paint;
 mod pins;
 mod preview;
 mod quick;
+mod reminders;
 mod settings;
 mod shot;
 mod sound;
 mod status;
 mod switcher;
+mod timers;
 mod transfers;
 mod tray;
 mod visibility;
@@ -90,6 +97,8 @@ const GPU: u16 = 161;
 const TIMER: u16 = 162;
 const MICROPHONE: u16 = 163;
 const CAMERA: u16 = 164;
+const MEMORY: u16 = 165;
+const TRAFFIC: u16 = 166;
 /// Program icons beside the arrow.
 const ICONS: u16 = 120;
 const POLL: usize = 1;
@@ -127,6 +136,7 @@ fn run(mut win: Window, stop: Option<Receiver<()>>, writers: Writers) -> Result<
             bar.loads.feed = history.feed();
             _background = Some(history);
             bar.open_pins(folder);
+            bar.load_reminders();
         }
         win.watch_windows();
         bar.mirrors.sync(&bar.writers);
@@ -200,17 +210,43 @@ enum Reply {
     /// Whether a program was started with the dropped files.
     Opened(bool),
     Loads(loads::Answer),
+    Minute(minute::Answer),
+    /// The reminders in the file, or what they were before a change that failed.
+    Reminders(
+        std::result::Result<
+            new_win::start::reminders::Reminders,
+            Option<new_win::start::reminders::Reminders>,
+        >,
+    ),
     /// What was pinned in the list of copied things before.
     Kept(crate::clipboard::list::Pins),
     /// What was copied, and the same when it shows the screen.
     Copied(Option<crate::clipboard::list::Content>, Option<shot::Taken>),
     ShotSaved(bool),
+    /// A picture that stays above all windows, read in its full size.
+    Above(
+        crate::clipboard::list::Picture,
+        Option<new_win::native::local::image::Bitmap>,
+        String,
+    ),
+    /// A picture that somebody wants to draw on, and the finished one.
+    Sheet(Box<marks::Opened>),
+    Marked(marks::Way, Option<crate::clipboard::list::Picture>),
+    /// A colour of the screen, and whether the clipboard has it.
+    Color([u8; 3], bool),
+    /// The volume of a program after the wheel over its button.
+    Mixed(AppKey, Option<new_win::taskbar::audio::Control>),
     /// Whether something from the list is in the clipboard now.
     Placed(bool),
+    /// The same for something that is only copied.
+    Written(bool),
+    /// The large picture for the page of one copied thing.
+    Enlarged(u32, Option<new_win::native::local::image::Bitmap>),
 }
 
 enum Overlay {
     Calendar(calendar::View),
+    Cities(cities::View),
     Sound(Box<sound::View>),
     Settings(options::View),
     Desktops(Box<desktops::View>),
@@ -221,6 +257,7 @@ enum Overlay {
     Transfers(transfers::View),
     Copies(Box<copies::View>),
     Shot(Box<shot::View>),
+    Timers(timers::View),
     Windows(Box<switcher::View>),
 }
 struct Bar {
@@ -238,6 +275,8 @@ struct Bar {
     foreground: usize,
     last: Instant,
     status: status::Status,
+    timers: Vec<timers::Timer>,
+    reminders: reminders::Known,
     icons: HashMap<Target, Option<Rc<Icon>>>,
     held: Option<(u16, Option<Target>)>,
     /// The button whose panel closes with the present press.
@@ -257,8 +296,16 @@ struct Bar {
     /// The last program that was asked and plays something.
     player: Option<(AppKey, Playing)>,
     hint: Option<hint::Hint>,
+    /// When the pointer left a button that showed its name.
+    told: Option<Instant>,
+    /// The card over a widget, in the place of its name.
+    minute: Option<minute::View>,
     overlay: Option<Overlay>,
     loud: Option<loud::View>,
+    /// The page for drawing on a picture, and what was chosen there.
+    marks: Option<Box<marks::View>>,
+    drawing: marks::Look,
+    mixed: loud::Mixed,
     /// The desktops panel waits for its first answer.
     opening: bool,
     pictures: desktops::Pictures,
@@ -311,9 +358,9 @@ impl Bar {
     fn build(win: &mut Window, stop: Option<Receiver<()>>, writers: Writers) -> Result<Self> {
         win.button(DESKTOPS, "")?;
         if win.primary() {
-            win.button(CPU, "")?;
-            win.button(GPU, "")?;
-            win.button(START, "")?;
+            for id in [CPU, GPU, MEMORY, TRAFFIC, START] {
+                win.button(id, "")?;
+            }
         }
         for id in FIRST..LAST {
             win.button(id, "")?;
@@ -370,6 +417,8 @@ impl Bar {
             foreground: 0,
             last: Instant::now(),
             status: Default::default(),
+            timers: Vec::new(),
+            reminders: Default::default(),
             icons: HashMap::new(),
             held: None,
             closing: None,
@@ -383,8 +432,13 @@ impl Bar {
             popup: None,
             player: None,
             hint: None,
+            told: None,
+            minute: None,
             overlay: None,
             loud: None,
+            marks: None,
+            drawing: marks::Look::default(),
+            mixed: Default::default(),
             opening: false,
             pictures: HashMap::new(),
             known: Default::default(),
@@ -431,12 +485,20 @@ impl Bar {
             if !self.visibility.covered() {
                 self.poll_loads(win);
             }
+            if win.primary() {
+                self.note_layout(win, new_win::native::input::Focus::current());
+            }
             return;
         }
         if self.status.refresh(win) {
             if let Some(Overlay::Calendar(view)) = &mut self.overlay
                 && let Some(today) = self.status.today
                 && view.midnight(win, today).is_err()
+            {
+                self.hide_panel(win);
+            }
+            if let Some(Overlay::Cities(view)) = &mut self.overlay
+                && view.follow(win).is_err()
             {
                 self.hide_panel(win);
             }
@@ -547,9 +609,18 @@ impl Bar {
                     }
                 }
                 Reply::Loads(answer) => self.loads_ready(win, answer),
+                Reply::Minute(answer) => self.minute_ready(win, answer),
                 Reply::Kept(pins) => self.kept(win, pins),
+                Reply::Reminders(answer) => self.reminders_ready(win, answer),
+                Reply::Enlarged(id, picture) => self.enlarged(win, id, picture),
                 Reply::Copied(content, taken) => self.copied(win, content, taken),
                 Reply::ShotSaved(done) => self.shot_saved(win, done),
+                Reply::Above(picture, image, name) => self.above_ready(win, picture, image, name),
+                Reply::Sheet(opened) => self.sheet_ready(win, *opened),
+                Reply::Marked(way, picture) => self.marked(win, way, picture),
+                Reply::Written(done) => self.written(win, done),
+                Reply::Color(colour, done) => self.color_copied(win, colour, done),
+                Reply::Mixed(app, now) => self.mixed_ready(win, app, now),
                 Reply::Placed(done) => self.placed(win, done),
                 Reply::Place(false) => self.place_missing(win),
                 Reply::Command(true) | Reply::IconSaved(true) => {}
@@ -732,6 +803,7 @@ impl Bar {
     fn panel(&self) -> Option<&flyout::Panel> {
         match self.overlay.as_ref()? {
             Overlay::Calendar(v) => Some(&v.panel),
+            Overlay::Cities(v) => Some(&v.panel),
             Overlay::Sound(v) => Some(&v.panel),
             Overlay::Settings(v) => Some(&v.panel),
             Overlay::Desktops(v) => Some(&v.panel),
@@ -742,12 +814,14 @@ impl Bar {
             Overlay::Transfers(v) => Some(&v.panel),
             Overlay::Copies(v) => Some(&v.panel),
             Overlay::Shot(v) => Some(&v.panel),
+            Overlay::Timers(v) => Some(&v.panel),
             Overlay::Windows(v) => Some(&v.panel),
         }
     }
     fn panel_mut(&mut self) -> Option<&mut flyout::Panel> {
         match self.overlay.as_mut()? {
             Overlay::Calendar(v) => Some(&mut v.panel),
+            Overlay::Cities(v) => Some(&mut v.panel),
             Overlay::Sound(v) => Some(&mut v.panel),
             Overlay::Settings(v) => Some(&mut v.panel),
             Overlay::Desktops(v) => Some(&mut v.panel),
@@ -758,19 +832,21 @@ impl Bar {
             Overlay::Transfers(v) => Some(&mut v.panel),
             Overlay::Copies(v) => Some(&mut v.panel),
             Overlay::Shot(v) => Some(&mut v.panel),
+            Overlay::Timers(v) => Some(&mut v.panel),
             Overlay::Windows(v) => Some(&mut v.panel),
         }
     }
     /// The button that closes the open panel again.
     fn toggle(&self) -> Option<u16> {
         match self.overlay.as_ref()? {
-            Overlay::Calendar(_) => Some(CLOCK),
+            Overlay::Calendar(_) | Overlay::Cities(_) => Some(CLOCK),
             Overlay::Sound(_) => Some(AUDIO),
             Overlay::Desktops(_) => Some(DESKTOPS),
             Overlay::Quick(_) => Some(NETWORK),
             Overlay::Icons(_) => Some(TRAY),
             Overlay::Language(_) => Some(LANGUAGE),
             Overlay::Transfers(v) => Some(v.panel.from),
+            Overlay::Timers(v) => (!v.card).then_some(v.panel.from),
             Overlay::Settings(_)
             | Overlay::Jump(_)
             | Overlay::Copies(_)
@@ -778,10 +854,14 @@ impl Bar {
             | Overlay::Windows(_) => None,
         }
     }
-    /// A panel that somebody has opened, not the card of a screenshot.
+    /// A panel that somebody has opened, not the card of a screenshot or of a
+    /// timer.
     fn busy(&self) -> bool {
-        let passing = |v: &Overlay| matches!(v, Overlay::Shot(_));
-        self.overlay.as_ref().is_some_and(|v| !passing(v))
+        self.overlay.as_ref().is_some_and(|v| match v {
+            Overlay::Shot(_) => false,
+            Overlay::Timers(v) => !v.card,
+            _ => true,
+        })
     }
     fn hide_panel(&mut self, win: &Window) {
         let Some(from) = self.panel().map(|p| p.from) else {
@@ -849,6 +929,7 @@ impl Bar {
         win.stop_timer(preview::LEAVE);
         self.popup = None;
         self.hint = None;
+        self.minute = None;
         self.hovered = 0;
     }
 
@@ -870,7 +951,7 @@ impl Bar {
 
     fn show(&mut self, win: &Window, id: u16, offset: usize, keyboard: bool) {
         // The new cards cover the old ones before those go away.
-        let before = self.popup.take();
+        let mut before = self.popup.take();
         self.dismiss(win);
         if let Some(group) = self.group(id) {
             let first = group.windows.first();
@@ -878,10 +959,14 @@ impl Bar {
             let player = self.player.as_ref().filter(|(app, _)| *app == group.app);
             let player = player.map(|(_, now)| now);
             self.popup = preview::Popup::new(win, id, group, icon, offset, keyboard, player).ok();
-            drop(before);
-            if self.popup.is_some() {
+            if let Some(popup) = &mut self.popup {
+                popup.appear(win, before.is_some());
                 win.timer(preview::LEAVE, 60);
             }
+            if let Some(before) = &mut before {
+                before.followed = self.popup.is_some();
+            }
+            drop(before);
         }
     }
 
@@ -952,6 +1037,9 @@ impl Bar {
             // WM_CLOSE is asynchronous. Never remove a window optimistically.
             popup.leaves(key);
             self.close_windows(win, vec![target]);
+        } else if (ABOVE..=249).contains(&id) {
+            self.dismiss(win);
+            self.window_above(win, target);
         } else {
             self.dismiss(win);
             target.activate(false);
@@ -1049,6 +1137,8 @@ impl Bar {
                 }
             } else if let Some(Overlay::Shot(_)) = &self.overlay {
                 self.shot_click(win, id);
+            } else if let Some(Overlay::Timers(_)) = &self.overlay {
+                self.timers_click(win, id);
             } else if let Some(Overlay::Windows(_)) = &self.overlay {
                 self.windows_click(win, id);
             } else if let Some(Overlay::Sound(v)) = &mut self.overlay {
@@ -1057,8 +1147,12 @@ impl Bar {
             } else if let Some(Overlay::Settings(v)) = &mut self.overlay {
                 let action = v.click(win, id, false);
                 self.settings_action(win, action);
-            } else if let Some(Overlay::Calendar(view)) = &mut self.overlay
-                && view.click(win, id, false).is_err()
+            } else if let Some(Overlay::Calendar(_)) = &self.overlay
+                && self.calendar_click(win, id, false).is_err()
+            {
+                self.hide_panel(win)
+            } else if let Some(Overlay::Cities(_)) = &self.overlay
+                && self.cities_click(win, id, false).is_err()
             {
                 self.hide_panel(win)
             }
@@ -1142,6 +1236,8 @@ impl Screen for Bar {
                     Some(Overlay::Sound(_)) => sound::BACK,
                     Some(Overlay::Quick(_)) => quick::BACK,
                     Some(Overlay::Settings(_)) => options::BACK,
+                    Some(Overlay::Copies(_)) => copies::BACK,
+                    Some(Overlay::Cities(_)) => cities::BACK,
                     _ => 0,
                 };
                 if self.panel().is_some_and(|panel| panel.contains(id)) {
@@ -1155,9 +1251,22 @@ impl Screen for Bar {
             Event::Timer(shot::COME) => self.shot_comes(win),
             Event::Timer(switcher::SHOW) => self.open_windows(win),
             Event::Timer(loud::LEAVE) => self.volume_leaves(win),
-            Event::Change(copies::SEARCH) => self.copies_typed(win),
-            Event::CountDown(seconds) => self.count_down(win, seconds),
-            Event::Timer(status::COUNT) => self.renew_timer(win),
+            Event::Timer(desktops::COME) => self.desktops_come(win),
+            Event::Timer(preview::COME) => {
+                if !self.popup.as_mut().is_some_and(preview::Popup::comes) {
+                    win.stop_timer(preview::COME);
+                }
+            }
+            Event::Timer(dropper::PICK) => self.color_picker(win),
+            Event::Change(copies::SEARCH) if matches!(self.overlay, Some(Overlay::Copies(_))) => {
+                self.copies_typed(win)
+            }
+            Event::Change(cities::FIELD) if matches!(self.overlay, Some(Overlay::Cities(_))) => {
+                self.cities_typed(win)
+            }
+            Event::Change(calendar::FIELD) => self.calendar_typed(win),
+            Event::CountDown(seconds, name) => self.count_down(win, seconds, name),
+            Event::Timer(timers::COUNT) => self.renew_timers(win),
             Event::Timer(POLL) => {
                 if !super::window::held(VK_LBUTTON) {
                     self.held = None;
@@ -1168,8 +1277,12 @@ impl Screen for Bar {
                 self.watch_move(win);
                 self.watch_windows(win);
                 self.renew_hint(win);
+                self.poll_minute(win);
                 if let Some(panel) = self.panel_mut() {
                     panel.renew_hint(win);
+                }
+                if let Some(view) = &mut self.marks {
+                    view.panel.renew_hint(win);
                 }
                 self.settle_start(win);
                 self.ready(win);
@@ -1181,6 +1294,8 @@ impl Screen for Bar {
                     self.hide_panel(win)
                 }
                 self.visibility(win, true);
+                self.watch_reminders(win);
+                self.timers_ring(win);
                 self.tick(win, false);
                 self.look_later(win);
             }
@@ -1226,9 +1341,11 @@ impl Screen for Bar {
                 let id = self.hovered;
                 if id == 0 || !preview::over(win.child(id)) {
                     self.hovered = 0;
+                } else if self.loud_over(id) {
+                    win.timer(preview::SHOW, 320);
                 } else if self.group(id).is_some() {
                     self.show(win, id, 0, false);
-                } else {
+                } else if !self.show_minute(win, id) {
                     self.show_hint(win, id);
                 }
             }
@@ -1240,6 +1357,9 @@ impl Screen for Bar {
             Event::Timer(preview::LEAVE) => {
                 if self.popup.as_mut().is_some_and(|p| p.expired(win)) {
                     self.dismiss(win);
+                } else if self.popup.is_none() {
+                    win.stop_timer(preview::LEAVE);
+                    self.poll_minute(win);
                 }
             }
             // A menu or a question of the panel gives the foreground back.
@@ -1252,10 +1372,20 @@ impl Screen for Bar {
                     // the click that follows must not open it again.
                     let pressed = self.held.map(|(id, _)| id);
                     self.closing = self.toggle().filter(|&id| pressed == Some(id));
+                    if let Some(Overlay::Timers(_)) = &self.overlay {
+                        self.timers_seen();
+                    }
                     self.hide_panel(win)
                 }
             }
             // A press beside all buttons.
+            // Another window in front of it changes nothing, Alt + F4 does.
+            Event::Dismiss(hwnd) if self.marks.as_ref().is_some_and(|v| v.panel.hwnd == hwnd) => {
+                if unsafe { GetForegroundWindow() } == hwnd {
+                    self.marks_click(win, marks::CLOSE);
+                }
+            }
+            Event::Typed(unit) => self.marks_typed(win, unit),
             Event::Dismiss(hwnd) if hwnd == win.handle => {
                 self.hide_panel(win);
                 if keys::start().is_some() {
@@ -1274,7 +1404,8 @@ impl Screen for Bar {
                     Some(Overlay::Language(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Jump(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Transfers(v)) => v.panel.scroll(win, delta),
-                    Some(Overlay::Shot(_) | Overlay::Windows(_)) => {}
+                    Some(Overlay::Timers(v)) => v.panel.scroll(win, delta),
+                    Some(Overlay::Shot(_) | Overlay::Windows(_) | Overlay::Cities(_)) => {}
                     Some(Overlay::Copies(_)) => {
                         if self.copies_scroll(win, delta).is_err() {
                             self.hide_panel(win)
@@ -1301,6 +1432,12 @@ impl Screen for Bar {
             Event::Scroll(hwnd, delta) if hwnd == win.handle && preview::over(win.child(AUDIO)) => {
                 self.turn_volume(win, delta)
             }
+            Event::Scroll(hwnd, delta) if hwnd == win.handle && !self.busy() => {
+                let apps = FIRST..FIRST + self.layout.visible as u16;
+                if let Some(id) = apps.into_iter().find(|&id| preview::over(win.child(id))) {
+                    self.turn_program(win, id, delta);
+                }
+            }
             Event::Preferences => {
                 visibility::Visibility::sync_timer(win);
                 self.follow_displays(win);
@@ -1310,6 +1447,7 @@ impl Screen for Bar {
                 self.status.refresh(win);
             }
             Event::PinsChanged => self.reload_pins(win),
+            Event::RemindersChanged => self.load_reminders(),
             Event::Displays if win.primary() => self.mirrors.sync(&self.writers),
             Event::Layout => {
                 self.context_press = None;
@@ -1326,6 +1464,9 @@ impl Screen for Bar {
                 self.poll_icons(win);
                 self.sync_sound(win, false)
             }
+            Event::Button(id) if id >= marks::FIRST => self.marks_click(win, id),
+            Event::Button(id) if id >= above::COPY => self.above_click(win, id),
+            Event::Button(dropper::TAKE) => self.color_taken(win),
             Event::Button(id) => self.click(win, id)?,
             Event::Context(id, point) if id >= tray::GRID || tray::on_bar(id).is_some() => {
                 self.icon_menu(win, id, point)
@@ -1366,10 +1507,12 @@ impl Screen for Bar {
         }
         match &mut self.overlay {
             Some(Overlay::Calendar(v)) => v.panel.pointer(id, msg),
+            Some(Overlay::Cities(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Settings(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Language(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Jump(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Transfers(v)) => v.panel.pointer(id, msg),
+            Some(Overlay::Timers(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Shot(_)) => self.shot_pointer(win, id, msg),
             Some(Overlay::Windows(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Copies(_)) => {
@@ -1435,7 +1578,13 @@ impl Screen for Bar {
             }
             windows::Win32::UI::Controls::WM_MOUSELEAVE if id == self.hovered => {
                 self.hovered = 0;
-                self.hint = None;
+                self.told = self.hint.take().map(|_| Instant::now());
+                if self.minute_stands() {
+                    // There is a gap between two widgets.
+                    win.timer(preview::LEAVE, 120);
+                } else {
+                    self.minute = None;
+                }
                 win.stop_timer(preview::SHOW);
                 if let Some(popup) = &mut self.popup {
                     popup.point(0);
@@ -1446,7 +1595,12 @@ impl Screen for Bar {
                     popup.point(id);
                 }
                 self.hovered = id;
-                let named = self.hint.take().is_some();
+                let widget = Role::WIDGETS.iter().any(|&w| status::id(w) == id);
+                let told = self.told.take().is_some_and(|at| at.elapsed() < hint::GAP);
+                let named = self.hint.take().is_some() || told || self.minute_stands();
+                if !(widget && self.minute_stands()) {
+                    self.minute = None;
+                }
                 win.stop_timer(preview::SHOW);
                 if self.busy() || self.held.is_some() || self.middle.is_some() {
                 } else if self.group(id).is_some() {
@@ -1455,11 +1609,19 @@ impl Screen for Bar {
                         win.timer(preview::SHOW, if self.popup.is_some() { 100 } else { 320 });
                     }
                 } else if id != 0 && id < preview::CARD {
-                    win.timer(preview::SHOW, if named { hint::NEXT } else { hint::DELAY });
+                    let rest = match widget {
+                        _ if named => hint::NEXT,
+                        true => minute::DELAY,
+                        false => hint::DELAY,
+                    };
+                    win.timer(preview::SHOW, rest);
                 }
             }
             _ => {}
         }
+    }
+    fn filter_pointer(&mut self, win: &Window, id: u16, msg: &MSG) -> bool {
+        self.marks_pointer(win, id, msg) || self.windows_pointer(win, id, msg)
     }
     fn key_with_modifiers(
         &mut self,
@@ -1468,8 +1630,11 @@ impl Screen for Bar {
         id: u16,
         mods: Modifiers,
     ) -> bool {
-        if self.move_key(win, key) {
+        if above::key(key, mods) || dropper::key(key, mods) || self.move_key(win, key) {
             return true;
+        }
+        if id >= marks::FIRST || self.marks.as_ref().is_some_and(|v| v.has_keyboard()) {
+            return self.marks_key(win, key, mods);
         }
         if let Some(Overlay::Desktops(_)) = &self.overlay {
             return self.desktops_key(win, key, mods.shift).unwrap_or_else(|_| {
@@ -1507,6 +1672,12 @@ impl Screen for Bar {
             self.shot_key(win, key, mods.shift);
             return true;
         }
+        if let Some(Overlay::Timers(view)) = &self.overlay
+            && (!view.card || id >= flyout::FIRST_ID)
+        {
+            self.timers_key(win, key, mods.shift);
+            return true;
+        }
         if let Some(Overlay::Quick(_)) = &self.overlay {
             if self.quick_key(win, key, mods.shift).is_err() {
                 self.hide_panel(win);
@@ -1523,14 +1694,17 @@ impl Screen for Bar {
             self.settings_action(win, action);
             return true;
         }
-        if let Some(Overlay::Calendar(view)) = &mut self.overlay {
-            if key != VK_ESCAPE
-                && let Ok(handled) = view.key(win, key, mods.shift)
-            {
-                return handled;
-            }
-            self.hide_panel(win);
-            return true;
+        if let Some(Overlay::Cities(_)) = &self.overlay {
+            return self.cities_key(win, key, mods.shift).unwrap_or_else(|_| {
+                self.hide_panel(win);
+                true
+            });
+        }
+        if let Some(Overlay::Calendar(_)) = &self.overlay {
+            return self.calendar_key(win, key, mods.shift).unwrap_or_else(|_| {
+                self.hide_panel(win);
+                true
+            });
         }
         if let Some(popup) = self.popup.as_mut() {
             let from = popup.from;
@@ -1858,6 +2032,19 @@ mod tests {
                 tasks.len()
             };
             settle(&mut bar, &mut tasks);
+            bar.show(&win, FIRST, 0, false);
+
+            // Only a window above all others has a sign, which lets it go.
+            let second = tasks[1].target;
+            let sign = |bar: &Bar| bar.popup.as_ref().unwrap().has(preview::ABOVE + 1);
+            assert!(!sign(&bar) && !second.above());
+            bar.window_above(&win, second);
+            assert!(second.above() && bar.loud_over(flyout::LOW));
+            bar.show(&win, FIRST, 0, false);
+            assert!(sign(&bar) && !bar.popup.as_ref().unwrap().has(preview::ABOVE));
+            bar.click(&win, preview::ABOVE + 1)?;
+            assert!(!second.above() && bar.popup.is_none());
+            bar.last_cross = None;
             bar.show(&win, FIRST, 0, false);
 
             // What the program plays has a row, and the keyboard reaches it.

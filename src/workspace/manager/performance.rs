@@ -86,7 +86,7 @@ impl Resource {
         }
     }
 
-    pub(super) fn color(self) -> u32 {
+    pub(in crate::workspace) fn color(self) -> u32 {
         match self {
             Processor => 0xbdb0ff,
             Memory => 0x83ccff,
@@ -193,7 +193,7 @@ pub(super) fn engine_name(name: &str) -> String {
 }
 
 /// The next edge with zeros, so the scale does not jump on every reading.
-fn ceiling(value: f64) -> f64 {
+pub(in crate::workspace) fn ceiling(value: f64) -> f64 {
     let mut step = 100_000.0;
     loop {
         if let Some(edge) = EDGES.into_iter().find(|edge| value <= edge * step) {
@@ -266,8 +266,10 @@ fn minute(win: &Window) -> ([String; 2], Vec<String>) {
     (ends.map(str::to_owned), marks.into())
 }
 
-fn percent(value: Option<f64>) -> String {
-    value.map_or("—".into(), |v| format!("{:.0}%", v.clamp(0.0, 100.0)))
+fn percent(win: &Window, value: Option<f64>) -> String {
+    value.map_or("—".into(), |v| {
+        win.percent(format_args!("{:.0}", v.clamp(0.0, 100.0)))
+    })
 }
 
 fn scaled(uk: bool, value: f64, units: [&str; 4], base: f64) -> String {
@@ -281,7 +283,7 @@ fn scaled(uk: bool, value: f64, units: [&str; 4], base: f64) -> String {
     amount(uk, format!("{value:.digits$} {}", units[unit]))
 }
 
-pub(super) fn bits(win: &Window, value: f64) -> String {
+pub(in crate::workspace) fn bits(win: &Window, value: f64) -> String {
     scaled(
         win.uk(),
         value,
@@ -307,7 +309,7 @@ pub(super) fn bytes(win: &Window, value: f64) -> String {
     )
 }
 
-pub(super) fn size(win: &Window, value: f64) -> String {
+pub(in crate::workspace) fn size(win: &Window, value: f64) -> String {
     size_in(win.uk(), value)
 }
 
@@ -324,8 +326,8 @@ pub(super) fn size_in(uk: bool, value: f64) -> String {
     )
 }
 
-fn share(_: &Window, value: f64) -> String {
-    percent(Some(value))
+fn share(win: &Window, value: f64) -> String {
+    percent(win, Some(value))
 }
 
 pub(super) fn gigabytes(win: &Window, value: f64) -> String {
@@ -758,7 +760,7 @@ impl Performance {
                     bits(win, top),
                 )
             }
-            _ => (100.0, percent(now), "100%".into()),
+            _ => (100.0, percent(win, now), "100%".into()),
         };
         // The page of one resource says both above its chart.
         let ((en, uk), note) = match self.detail {
@@ -790,7 +792,7 @@ impl Performance {
         Plot {
             name,
             note,
-            value: percent(self.recent.latest().and_then(&value)),
+            value: percent(win, self.recent.latest().and_then(&value)),
             scale: scale(win.uk(), "100%"),
             longest: Vec::new(),
             runs: self.runs(100.0, value),
@@ -1099,7 +1101,7 @@ impl Performance {
             let own = latest.and_then(|(r, name)| r.disks.iter().find(|d| d.name == name));
             let active = own.and_then(|d| d.active);
             let name = win.tr("Load", "Навантаження");
-            facts.extend(active.map(|v| (name, percent(Some(v)))));
+            facts.extend(active.map(|v| (name, percent(win, Some(v)))));
             let time = own.and_then(|d| delay(win, d));
             let name = win.tr("Response time", "Час відповіді");
             facts.extend(time.map(|text| (name, text)));
@@ -1218,7 +1220,7 @@ impl Performance {
                 // One chart of the whole processor has the number itself.
                 if self.view != View::Overall {
                     let used = win.tr("Load", "Навантаження");
-                    fact(used, percent(latest.cpu));
+                    fact(used, percent(win, latest.cpu));
                 }
                 for (name, value) in sensors.vitals(win, resource) {
                     fact(name, value);
@@ -1595,6 +1597,7 @@ mod tests {
         assert_eq!(scale(false, "16 Mbps"), ["16 Mbps", "12", "8", "4", "0"]);
         assert_eq!(scale(true, "1,6 М")[1..], ["1,2", "0,8", "0,4", "0"]);
         assert_eq!(scale(false, "100%")[1..], ["75%", "50%", "25%", "0%"]);
+        assert_eq!(scale(true, "100%")[..2], ["100\u{a0}%", "75\u{a0}%"]);
         assert_eq!(ceiling(0.0), 100_000.0);
         assert_eq!(ceiling(100_001.0), 160_000.0);
         assert_eq!(ceiling(940_000_000.0), 1e9);
@@ -1605,7 +1608,6 @@ mod tests {
         assert_eq!(scaled(false, 0.0, units, 1000.0), "0 B");
         assert_eq!(scaled(true, 9_400_000.0, units, 1000.0), "9,4\u{a0}M");
         assert_eq!(scaled(false, 5e13, units, 1000.0), "50000 G");
-        assert_eq!(percent(None), "—");
     }
 
     #[test]

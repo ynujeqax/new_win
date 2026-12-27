@@ -333,7 +333,11 @@ impl Manager {
             .collect();
         let chosen = a.chosen();
         let selected = shown.iter().position(|r| Some(r.instance) == chosen);
-        let program = |r: &Rate| self.model.program(r.instance.0, &r.name);
+        // The same icon as in the table of processes.
+        let program = |r: &Rate| {
+            let own = self.model.signs.get(&r.instance.0).cloned();
+            own.or_else(|| self.model.program(r.instance.0, &r.name))
+        };
         let all: f64 = a.rows.iter().map(|r| r.read + r.written).sum();
         let zeros = |r: &Rate| {
             let speeds = (3..).zip([r.read, r.written, r.read + r.written]);

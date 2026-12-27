@@ -34,8 +34,8 @@ use new_win::{
         App,
         commands::Command,
         history::{History, Journal},
-        menu::{Escape, Menu, Slot, View, pixels},
-        often,
+        menu::{Escape, Later, Menu, Slot, View, pixels},
+        often, reminders,
         scope::Scope,
         search::Index,
         settings::{Language, Settings, Snapshot, Store},
@@ -121,6 +121,9 @@ pub fn open(settings: bool, ahead: bool) -> Result<bool> {
 const LEAVING: std::time::Duration = std::time::Duration::from_secs(3);
 const COPY_TIMER: usize = 11;
 const ARRIVE: usize = 12;
+/// Icons in memory, 4 KB each at 100 %.
+const MOST_ICONS: usize = 96;
+const MINUTE: usize = 13;
 /// How long the window waits for its programs and their icons.
 const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(120);
 
@@ -171,7 +174,7 @@ enum PressedTarget {
     Command(Command),
     Window(tasks::Target),
     Site(String),
-    Timer(u32),
+    Timer(new_win::start::menu::Later),
 }
 
 struct Ui {
@@ -503,7 +506,8 @@ impl Ui {
         }
     }
 
-    /// To the window or the site of this result, or starts its timer.
+    /// To the window or the site of this result, or starts its timer, or keeps
+    /// what somebody wants to be reminded of.
     fn go(&mut self, id: u16) {
         // No test opens the browser, takes the keyboard from somebody or rings.
         match self.slot_for(id) {
@@ -515,8 +519,31 @@ impl Ui {
                 let site = site.clone();
                 self.perform(move || cfg!(test) || shell::open_uri(site.url()).is_ok());
             }
-            Some(Slot::Timer(seconds)) => {
-                self.perform(move || cfg!(test) || tasks::start_timer(seconds));
+            Some(Slot::Timer(Later::Timer(asked))) => {
+                let asked = asked.clone();
+                self.perform(move || {
+                    let seconds = asked.length.seconds(new_win::native::clock::second());
+                    cfg!(test) || tasks::start_timer(seconds, &asked.name)
+                });
+            }
+            Some(Slot::Timer(Later::Reminder(one))) => {
+                let one = one.clone();
+                let store = self.store.as_ref().map(|store| store.0.clone());
+                self.perform(move || {
+                    // Without a bar nobody would show it.
+                    if !cfg!(test) && tasks::own_window(Surface::Bar).is_none() {
+                        return false;
+                    }
+                    let kept = store.is_some_and(|folder| {
+                        let file = reminders::Store::new(folder);
+                        let all = file.change(|all| all.add(one.clone()));
+                        all.is_ok_and(|all| all.iter().any(|other| *other == one))
+                    });
+                    if kept && !cfg!(test) {
+                        tasks::notify_reminders();
+                    }
+                    kept
+                });
             }
             _ => {}
         }
@@ -729,9 +756,21 @@ impl Ui {
             Reply::Icons(generation, icons) => {
                 self.icon_request = false;
                 if generation == self.generation {
-                    if self.icons.len() + icons.len() > 96 {
-                        self.icons.clear();
-                        self.tried.clear();
+                    let new = icons.iter().filter(|i| !self.icons.contains_key(&i.0));
+                    if self.icons.len() + new.count() > MOST_ICONS {
+                        // Those on the page stay, or they would go for a moment.
+                        let shown: HashSet<_> = (0..self.menu.visible())
+                            .filter_map(|i| match self.menu.slot(i)? {
+                                Slot::App { app, .. } => Some(vec![app.id.clone()]),
+                                Slot::Group(g) => {
+                                    Some(g.members.iter().map(|a| a.id.clone()).collect())
+                                }
+                                _ => None,
+                            })
+                            .flatten()
+                            .collect();
+                        self.icons.retain(|id, _| shown.contains(id));
+                        self.tried.retain(|id| shown.contains(id));
                     }
                     for (id, icon) in icons {
                         self.tried.insert(id.clone());
@@ -795,10 +834,15 @@ impl Ui {
             .and_then(|e| e.preview.as_ref())
             .unwrap_or(&self.menu);
         let mut frame = Frame::build(active, self.window.dpi, self.notice, &self.icons);
+        if active.runs() {
+            let left = 60 - new_win::native::clock::second() % 60;
+            unsafe { SetTimer(Some(self.window.handle), MINUTE, left * 1000, None) };
+        }
         if active.path_query().is_some() {
             self.paths.render(&mut frame, active);
         }
         self.place_source(&mut frame);
+        frame.late = self.icon_request;
         if let Some(editor) = &self.editor {
             editor.render(
                 &mut frame,
@@ -940,7 +984,7 @@ impl Ui {
             Slot::Name(candidate) => PressedTarget::Name(self.paths.revision(), candidate.clone()),
             Slot::Window(task, _) => PressedTarget::Window(task.target),
             Slot::Site(site) => PressedTarget::Site(site.url().into()),
-            Slot::Timer(seconds) => PressedTarget::Timer(seconds),
+            Slot::Timer(asked) => PressedTarget::Timer(asked.clone()),
         })
     }
 
@@ -1695,6 +1739,13 @@ impl Ui {
             WM_TIMER if msg.hwnd == self.window.handle && msg.wParam.0 == names::TIMER => {
                 return self.names_tick();
             }
+            WM_TIMER if msg.hwnd == self.window.handle && msg.wParam.0 == MINUTE => {
+                unsafe {
+                    let _ = KillTimer(Some(self.window.handle), MINUTE);
+                }
+                self.menu.next_minute();
+                return self.redraw();
+            }
             WM_TIMER if msg.hwnd == self.window.handle && msg.wParam.0 == COPY_TIMER => {
                 unsafe {
                     let _ = KillTimer(Some(self.window.handle), COPY_TIMER);
@@ -2020,6 +2071,46 @@ fn start_appears_with_its_icons_or_after_a_short_wait() -> Result<()> {
     (ui.arriving, ui.loading) = (true, true);
     ui.arrive(true);
     assert!(!ui.arriving);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn icons_that_are_shown_stay_when_others_need_room() -> Result<()> {
+    let mut ui = Ui::new()?;
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let program = system.join(r"System32\cmd.exe");
+    let icon = || {
+        shell::file_icons(std::slice::from_ref(&program), 16)
+            .remove(0)
+            .1
+            .unwrap()
+    };
+    let apps = (0..200).map(|n| App {
+        id: format!("app {n:03}"),
+        name: format!("App {n:03}"),
+    });
+    let all = Index::new(apps.collect());
+    ui.menu.replace_catalog(all);
+    for n in 0..MOST_ICONS {
+        let icon = icon();
+        ui.receive(Reply::Icons(
+            ui.generation,
+            vec![(format!("app {n:03}"), icon)],
+        ));
+    }
+    assert_eq!(ui.icons.len(), MOST_ICONS);
+    ui.menu.set_query("App 00".into());
+    let page = (0..ui.menu.visible()).filter_map(|i| match ui.menu.slot(i)? {
+        Slot::App { app, .. } => Some(app.id.clone()),
+        _ => None,
+    });
+    let shown: Vec<_> = page.filter(|id| ui.icons.contains_key(id)).collect();
+    assert!(shown.len() > 3, "{shown:?}");
+    let icon = icon();
+    ui.receive(Reply::Icons(ui.generation, vec![("new".into(), icon)]));
+    assert_eq!(ui.icons.len(), shown.len() + 1);
+    assert!(shown.iter().all(|id| ui.icons.contains_key(id)));
     Ok(())
 }
 

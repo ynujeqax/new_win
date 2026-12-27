@@ -68,6 +68,8 @@ struct State {
     from: Cell<Option<i32>>,
     /// It is a panel, which also goes softly.
     panel: Cell<bool>,
+    /// Windows shows live pictures in it, which it does not have itself.
+    live: Cell<bool>,
     /// It is still coming.
     way: RefCell<Option<rise::Way>>,
     /// The page before this one, while it fades.
@@ -506,6 +508,14 @@ pub fn cover(hwnd: HWND, on: bool) {
     }
 }
 
+/// Together with a window Windows uncovers those that it owns. One that is
+/// still on its way would stand in its place in front of its own picture.
+pub fn coming(hwnd: HWND) {
+    if rising(hwnd) {
+        cloak(hwnd, true);
+    }
+}
+
 fn cloak(hwnd: HWND, on: bool) {
     let on = BOOL::from(on);
     unsafe {
@@ -516,10 +526,23 @@ fn cloak(hwnd: HWND, on: bool) {
 /// The next time that the window appears it comes from so many logical pixels
 /// below its place, or above it with a negative number.
 pub fn rise(hwnd: HWND, from: i32) {
-    if let Some(state) = state(hwnd, false) {
+    if let Some(state) = state(hwnd, true) {
         state.from.set(Some(pixels(from, crate::theme::dpi(hwnd))));
         state.panel.set(true);
     }
+}
+
+/// The panel goes together with the live pictures that Windows shows in it.
+pub fn live(hwnd: HWND) {
+    if let Some(state) = state(hwnd, false) {
+        state.live.set(true);
+    }
+}
+
+/// A window with the frame of Windows gets what `dissolve` needs.
+#[allow(dead_code)] // only the installer has such a window
+pub fn soften(hwnd: HWND) {
+    state(hwnd, true);
 }
 
 /// Whatever the window shows next comes through a picture of what it shows now.
@@ -537,6 +560,47 @@ pub fn dissolve(hwnd: HWND) {
 pub fn dissolved(hwnd: HWND) {
     if let Some(state) = state(hwnd, false) {
         rise::step(hwnd, state);
+    }
+}
+
+/// Gives a panel another size with `set`. A larger page comes over the old one,
+/// and a smaller one shows through it. False when nothing can move.
+pub fn swap(hwnd: HWND, larger: bool, set: impl FnOnce()) -> bool {
+    let Some(state) = state(hwnd, false) else {
+        return false;
+    };
+    let Some(old) = rise::fade(hwnd, state) else {
+        return false;
+    };
+    if larger {
+        cover(hwnd, true);
+        set();
+        rise(hwnd, 0);
+        uncover(hwnd);
+    } else {
+        // The old picture is on the screen before anything changes below it.
+        let _ = unsafe { DwmFlush() };
+        set();
+        draw(hwnd);
+        // The screen takes the size a frame earlier than what is painted.
+        let _ = unsafe { DwmFlush() };
+    }
+    rise::part(old, hwnd, state, larger);
+    true
+}
+
+/// This panel takes the place of the one that has just closed, like another
+/// page of it.
+pub fn instead(hwnd: HWND) {
+    if let Some(state) = state(hwnd, false).filter(|s| s.way.borrow().is_some())
+        && let Some(old) = rise::last()
+    {
+        let height = |hwnd| rise::place(hwnd).map_or(0, |r| r.bottom - r.top);
+        let larger = height(state.hwnd.get()) >= height(old);
+        if !larger {
+            rise::end(hwnd, state);
+        }
+        rise::part(old, hwnd, state, larger);
     }
 }
 
@@ -605,7 +669,8 @@ pub fn covered(hwnd: HWND) -> bool {
     cloak & DWM_CLOAKED_APP != 0 && !rising(hwnd)
 }
 
-fn rising(hwnd: HWND) -> bool {
+/// Whether the window is still on its way to its place.
+pub fn rising(hwnd: HWND) -> bool {
     state(hwnd, false).is_some_and(|s| s.way.borrow().is_some())
 }
 
@@ -650,7 +715,9 @@ fn bar(owner: HWND, shadow: RECT) -> Option<HWND> {
         let (mut name, mut r) = ([0; 64], RECT::default());
         unsafe {
             let len = GetClassNameW(next, &mut name) as usize;
+            // A bar that is hidden can stand below anything.
             if name[..len] == *class.as_wide()
+                && IsWindowVisible(next).as_bool()
                 && GetWindowRect(next, &mut r).is_ok()
                 && IntersectRect(&mut RECT::default(), &r, &shadow).as_bool()
             {

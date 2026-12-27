@@ -1,5 +1,6 @@
 //! Bounded local image reads. Decode from memory on the worker so that WIC
 //! cannot reopen an unverified name or discover a codec by file association.
+mod copies;
 mod encoding;
 mod preview;
 mod vector;
@@ -8,8 +9,9 @@ use crate::{
     files::{Entry, FolderOrigin, ImageFormat, Listing},
     native::shell::Apartment,
 };
+pub use copies::{Wanted, as_png, copied};
 pub use encoding::{Depth, Encoding};
-pub use preview::{Film, Frame, Picture, can_preview, picture_item, thumbnail_item};
+pub use preview::{Film, Frame, Picture, can_preview, cover, picture_item, thumbnail_item};
 use std::io::Read;
 use windows::{
     Win32::{
@@ -49,6 +51,8 @@ pub enum Room {
     Within(u32),
     /// The shorter side fills a square, unless too much would be cut off.
     Cover(u32),
+    /// Half as wide and high.
+    Half,
 }
 
 impl Room {
@@ -60,6 +64,7 @@ impl Room {
                 long.div_ceil(w.min(h).into()) as u32
             }
             Self::Within(edge) | Self::Cover(edge) => edge,
+            Self::Half => w.max(h).div_ceil(2),
         }
     }
 }
@@ -399,6 +404,29 @@ pub fn png(dib: &[u8]) -> io::Result<Vec<u8>> {
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
         fit(w, h, MAX_SIDE)?;
+        encoded(&frame)
+    }
+}
+
+/// A PNG file of a picture that was drawn. Without a transparent pixel the file
+/// knows no transparency.
+pub fn png_of(image: &Bitmap) -> io::Result<Vec<u8>> {
+    let solid = image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    let format = match solid {
+        true => GUID_WICPixelFormat32bppBGR,
+        false => GUID_WICPixelFormat32bppPBGRA,
+    };
+    let _apartment = Apartment::enter()?;
+    unsafe {
+        let factory = factory()?;
+        let (w, h) = (image.width, image.height);
+        let bitmap = factory.CreateBitmapFromMemory(w, h, &format, w * 4, &image.pixels)?;
+        encoded(&bitmap)
+    }
+}
+
+fn encoded(picture: &IWICBitmapSource) -> io::Result<Vec<u8>> {
+    unsafe {
         let out = SHCreateMemStream(None).ok_or(io::ErrorKind::OutOfMemory)?;
         let encoder: IWICBitmapEncoder =
             CoCreateInstance(&CLSID_WICPngEncoder, None, CLSCTX_INPROC_SERVER)?;
@@ -407,7 +435,7 @@ pub fn png(dib: &[u8]) -> io::Result<Vec<u8>> {
         encoder.CreateNewFrame(&mut page, std::ptr::null_mut())?;
         let page = page.ok_or(io::ErrorKind::Other)?;
         page.Initialize(None)?;
-        page.WriteSource(&frame, std::ptr::null())?;
+        page.WriteSource(picture, std::ptr::null())?;
         page.Commit()?;
         encoder.Commit()?;
         let mut about = STATSTG::default();
@@ -423,6 +451,16 @@ pub fn png(dib: &[u8]) -> io::Result<Vec<u8>> {
         }
         Ok(png)
     }
+}
+
+/// A picture that another file carries. Its name is unknown, only its beginning
+/// tells what it is.
+pub(crate) fn carried(file: &[u8], edge: u32) -> io::Result<Bitmap> {
+    let is = |ext: &&str| {
+        decoder(ext).is_some_and(|(_, signatures)| signatures.iter().any(|s| file.starts_with(s)))
+    };
+    let known = ["jpg", "png", "gif", "bmp", "webp"].into_iter().find(is);
+    decode(file, known.ok_or(io::ErrorKind::Unsupported)?, edge)
 }
 
 /// A PNG file from memory, not larger than this.

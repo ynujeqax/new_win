@@ -4,7 +4,11 @@
 //! the user scrolls rapidly.
 use super::*;
 use crate::surface::Surface;
-use new_win::{files::FolderOrigin, native::local::image};
+use new_win::{
+    files::FolderOrigin,
+    native::local::{Listed, image, media, pdf},
+    start::paths::Item,
+};
 use std::{
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
@@ -54,16 +58,22 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    /// Keep the images whose source still exists in a new listing.
-    pub(crate) fn carried(&self, kept: impl Fn(usize) -> Option<usize>) -> Self {
+    /// Keep the images whose source still exists in a new listing, and those of
+    /// `old` sources until they are read again.
+    pub(crate) fn carried(
+        &self,
+        kept: impl Fn(usize) -> Option<usize>,
+        old: impl Fn(usize) -> Option<usize>,
+    ) -> Self {
+        let mut stale: HashSet<_> = self.stale.iter().filter_map(|&i| kept(i)).collect();
+        let images = self.images.iter().filter_map(|(&i, image)| {
+            let place = kept(i).or_else(|| old(i).inspect(|&place| _ = stale.insert(place)))?;
+            Some((place, image.clone()))
+        });
         Self {
             edge: self.edge,
-            images: self
-                .images
-                .iter()
-                .filter_map(|(&i, image)| Some((kept(i)?, image.clone())))
-                .collect(),
-            stale: self.stale.iter().filter_map(|&i| kept(i)).collect(),
+            images: images.collect(),
+            stale,
         }
     }
 
@@ -324,17 +334,16 @@ impl Files {
             }
             let mut visible = HashSet::new();
             let mut restored = false;
-            for row in range {
+            // The covers of everything else come after the pictures themselves.
+            let picture = |row: &usize| p.view.entry(*row).is_some_and(image::supported);
+            let covered = |row: &usize| p.gallery && p.view.takes_cover(*row);
+            for row in range.clone().filter(picture).chain(range.filter(covered)) {
                 if visible.len() >= quota {
                     break;
                 }
                 let Some(source) = p.view.index(row) else {
                     continue;
                 };
-                let entry = p.view.listing().entries.get(source);
-                if !entry.is_some_and(image::supported) {
-                    continue;
-                }
                 visible.insert(source);
                 if cache.images.contains_key(&source) && !cache.stale.contains(&source) {
                     continue;
@@ -388,6 +397,21 @@ impl Files {
         let folder = p.location.path.clone();
         let listing = p.location.listing.clone();
         let found = p.found(source).cloned();
+        let entry = p.view.listing().entries.get(source);
+        let cover = entry.is_some_and(|e| !image::supported(e));
+        let read = move |item: &Item, stop: &dyn Fn() -> bool| {
+            // The cover stands in a folder that takes half of the tile.
+            if item.is_directory() {
+                return image::cover(item, edge / 2, stop);
+            }
+            match media::kind(item.path()) {
+                Some(_) => media::cover(item, edge, stop),
+                None => pdf::cover(item, edge, stop).map(|page| image::Thumbnail {
+                    bitmap: page.picture.bitmap,
+                    encoding: page.picture.encoding,
+                }),
+            }
+        };
         let token = Token::default();
         let job = Job {
             owner: Rc::downgrade(&p.view),
@@ -398,7 +422,12 @@ impl Files {
         if self.jobs.submit(move || {
             let stop = || cancelled(&token);
             let result = match found {
+                Some(item) if cover => read(&item, &stop),
                 Some(item) => image::thumbnail_item(&item, edge, stop),
+                None if cover => Listed::new(&folder, &listing, source)
+                    .and_then(|listed| listed.item())
+                    .ok_or(io::ErrorKind::Unsupported.into())
+                    .and_then(|item| read(&item, &stop)),
                 None => image::thumbnail_with_info(&folder, &listing, source, edge, stop),
             };
             Reply::Thumbnail(token, result)
@@ -465,10 +494,13 @@ impl Files {
         if let Some(row) = shown {
             let mut cache = owner.thumbnails.borrow_mut();
             cache.stale.remove(&job.source);
-            cache.images.insert(job.source, result.clone());
+            let before = cache.images.insert(job.source, result.clone());
             drop(cache);
-            if result.is_ok() {
-                controls::gallery::repaint(win.child(LIST + n as u16), row);
+            let list = win.child(LIST + n as u16);
+            if result.is_ok() && self.tab().panes[n].gallery && !matches!(before, Some(Ok(_))) {
+                controls::gallery::arrive(list, row);
+            } else if result.is_ok() {
+                controls::gallery::repaint(list, row);
             }
         }
         if selected {

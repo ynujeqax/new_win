@@ -166,6 +166,11 @@ impl Focus {
         }
     }
 
+    /// Whether the same program types with another layout than before.
+    pub fn switched(self, before: Self) -> bool {
+        (self.thread, self.pid) == (before.thread, before.pid) && self.layout != before.layout
+    }
+
     /// The layout of this recipient now, also while another window is in front.
     pub fn now(self) -> Option<Layout> {
         let mut pid = 0;

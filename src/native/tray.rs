@@ -34,6 +34,8 @@ use windows::{
 /// check on it.
 const BUILD: u32 = 26_100;
 const CLASS: PCWSTR = w!("Shell_TrayWnd");
+/// Icons of one process. Some that watch sensors have dozens.
+const MOST: usize = 200;
 const AREA: PCWSTR = w!("TrayNotifyWnd");
 /// A hung Explorer must not stop the programs that report an icon.
 const PATIENCE: u32 = 3000;
@@ -229,6 +231,11 @@ impl State {
                 let Some(icon) = self.updated(before.clone(), data) else {
                     return (false, false);
                 };
+                // A program with a fault would take all pictures of Windows.
+                let own = |other: &&Icon| other.owner.pid == icon.owner.pid;
+                if found.is_none() && self.icons.iter().filter(own).count() >= MOST {
+                    return (false, false);
+                }
                 let changed = before
                     .as_ref()
                     .is_none_or(|b| *b != icon || b.hidden != icon.hidden);

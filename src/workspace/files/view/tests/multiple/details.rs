@@ -157,7 +157,7 @@ fn current_details_and_copyable_properties_share_original_fields() -> Result<()>
     );
     win.test_language(Language::Ukrainian);
     f.event(&win, Event::Preferences)?;
-    assert_eq!(win.value(DETAIL_DEPTH), "8 біт/канал, альфа-канал");
+    assert_eq!(win.value(DETAIL_DEPTH), "8 біт/канал, альфа");
     assert_eq!(win.value(DETAIL_ALL), "Усі відомості");
     f.event(&win, Event::Button(DETAIL_ALL))?;
     assert!(win.placed(DETAIL_THUMB).is_none());
@@ -248,15 +248,23 @@ fn an_open_folder_tells_its_kinds_and_its_largest_files() -> Result<()> {
     // An empty folder has no panel.
     f.read(&win, sample.0.join("folder"), Move::Open);
     complete(&mut f, &win);
-    assert!(win.value(INFO + 1).is_empty() && !f.metadata_visible(&win));
-    // The strip tells nothing about it but its name.
+    assert!(!f.metadata_visible(&win));
+    // The strip tells its name and that it is empty.
     win.resize_hidden(1584, 960)?;
     f.layout(&win);
     f.change(&win, SPLIT);
     show(&win, &mut f);
-    assert_eq!(win.value(INFO), "folder");
+    assert_eq!(
+        (win.value(INFO), win.value(INFO + 1)),
+        ("folder".into(), "Empty".into())
+    );
     assert!(win.placed(INFO).is_some() && win.placed(INFO + 1).is_some());
     assert!((INFO + 2..TAB).all(|id| win.placed(id).is_none()));
+    // The other pane shows the same folder, and says the same.
+    let told = |n: usize| crate::workspace::controls::vacant_words(LIST + n as u16);
+    let other = 1 - f.tab().active;
+    assert_eq!(told(other).unwrap()[1], "This folder is empty");
+    assert!(told(f.tab().active).is_none() && win.placed(EMPTY_TITLE).is_some());
     Ok(())
 }
 

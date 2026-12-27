@@ -28,13 +28,13 @@ fn turned(f: &mut Files, win: &Window, page: u32) {
 fn a_text_shows_its_encoding_and_a_guess_can_be_corrected() -> Result<()> {
     use new_win::files::Encoding;
     let (sample, win, mut f) = Sample::open("text-card")?;
-    let path = sample.0.join("d.md");
+    let path = sample.0.join("d.log");
     fs::write(&path, "# {\\rtf1 A}\r\nЖ\r\n")?;
     fs::write(sample.0.join("e.txt"), b"\xf0\xd2\xc9\xd7\xc5\xd4")?;
     fs::write(sample.0.join("f.txt"), "")?;
     f.action(&win, REFRESH);
     complete(&mut f, &win);
-    choose(&mut f, &win, "d.md");
+    choose(&mut f, &win, "d.log");
     f.preview(&win);
     finish(&mut f, &win);
     assert_eq!(win.value(PREVIEW), "# {\\rtf1 A}\r\nЖ\r\n");
@@ -445,4 +445,101 @@ fn a_long_text_stays_where_it_was_read() {
     std::thread::spawn(move || crate::message::tests::unseen(work))
         .join()
         .unwrap();
+}
+
+#[test]
+fn a_page_in_the_field_has_its_links_where_they_are_told() -> Result<()> {
+    use controls::reader::{self, Look};
+    use windows::Win32::UI::Controls::EM_SETSEL;
+    let (sample, win, mut f) = Sample::open("page")?;
+    let field = win.child(PREVIEW);
+    let text = include_str!("../../../../controls/reader/page.md");
+    fs::write(sample.0.join("d.md"), text)?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    choose(&mut f, &win, "d.md");
+    f.preview(&win);
+    finish(&mut f, &win);
+    assert!(win.value(PREVIEW).contains("Дорожній щоденник"));
+    win.place(PREVIEW, 0, 0, 800, 600);
+    // The words of a link are exactly where the page says, after tables and
+    // code too, whatever the width.
+    let text = format!("{text}\n\n[after all](#end)\n");
+    reader::show(field, &text, Look::Page);
+    for (width, zoom) in [(320, 100), (800, 100), (800, 200)] {
+        win.place(PREVIEW, 0, 0, width, 600);
+        reader::enlarge(field, zoom);
+        let links = reader::links(field);
+        assert!(links.len() == 6, "{links:?}");
+        for (range, address) in links {
+            controls::send(field, EM_SETSEL, range.start as usize, range.end as isize);
+            let words = match address.as_str() {
+                "https://example.com/build" => "збірка успішна",
+                "LICENSE" => "ліцензія MIT",
+                "docs/guide.md" => "посібнику",
+                "https://example.com" => "https://example.com",
+                "#команди" => "Команди",
+                "#end" => "after all",
+                other => panic!("{other}"),
+            };
+            assert_eq!(reader::selected(field), words, "{address}");
+            assert_eq!(
+                reader::link_chosen(field).as_deref(),
+                Some(address.as_str())
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_arrow_moves_a_text_at_once_and_stops_at_both_ends() -> Result<()> {
+    use controls::reader::{self, Look};
+    use windows::Win32::UI::{
+        Controls::RichEdit::EM_GETSCROLLPOS, WindowsAndMessaging::WM_KEYDOWN,
+    };
+    let (_sample, win, _f) = Sample::open("arrows")?;
+    let field = win.child(PREVIEW);
+    win.place(PREVIEW, 0, 0, 500, 300);
+    let text: Vec<_> = (1..=60).map(|n| format!("Line {n}\n\n")).collect();
+    for look in [Look::Page, Look::Lines] {
+        reader::show(field, &text.concat(), look);
+        let state = || {
+            let (mut top, mut at, mut caret) = (POINT::default(), POINT::default(), 0u32);
+            send(field, EM_GETSCROLLPOS, 0, &raw mut top as isize);
+            send(field, EM_GETSEL, 0, &raw mut caret as isize);
+            send(field, EM_POSFROMCHAR, &raw mut at as usize, caret as isize);
+            (top.y, at.y)
+        };
+        let press = |key: VIRTUAL_KEY| {
+            send(field, WM_KEYDOWN, key.0.into(), 1);
+            state()
+        };
+        let (mut top, high) = state();
+        for n in 0..10 {
+            let next = press(VK_DOWN);
+            assert!(next.0 > top && (next.1 - high).abs() <= 3, "{n} {next:?}");
+            top = next.0;
+        }
+        // The wheel took the text away. The keyboard goes on from there.
+        send(field, EM_LINESCROLL, 0, 30);
+        let away = state().0;
+        let near = press(VK_DOWN);
+        assert!(near.0 > away && near.0 < away + 60 && near.1 >= 0);
+        for _ in 0..200 {
+            press(VK_DOWN);
+        }
+        let end = state();
+        assert!(end.1 > 200 && press(VK_DOWN) == end, "{end:?}");
+        assert!(press(VK_UP).0 < end.0);
+        for _ in 0..200 {
+            press(VK_UP);
+        }
+        assert_eq!(state(), (0, high));
+        if look == Look::Page {
+            assert_eq!(press(VK_END).0, end.0);
+            assert_eq!(press(VK_HOME), (0, high));
+        }
+    }
+    Ok(())
 }

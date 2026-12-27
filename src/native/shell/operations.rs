@@ -241,9 +241,7 @@ pub fn gather(
     }
     // Undoing starts from the last step, so the folder is empty when it goes.
     let mut undo = Undo::created(folder);
-    undo.steps.extend(moved.steps);
-    undo.incomplete |= moved.incomplete;
-    undo.shifts = moved.shifts;
+    undo.extend(moved);
     (result, Some(name), undo)
 }
 

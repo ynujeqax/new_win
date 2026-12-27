@@ -714,6 +714,44 @@ fn live_strip_of_a_lost_bar() {
 }
 
 #[test]
+fn a_program_with_a_fault_does_not_fill_the_list() {
+    let class = w!("STATIC");
+    let style = WS_POPUP;
+    let window = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            class,
+            style,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let window = window.unwrap();
+    let mut state = State::default();
+    let ask = |id| Data {
+        window: window.0 as usize,
+        id,
+        ..Default::default()
+    };
+    for id in 0..MOST as u32 {
+        assert_eq!(state.apply(NIM_ADD, &ask(id)), (true, true));
+    }
+    assert_eq!(state.apply(NIM_ADD, &ask(9999)), (false, false));
+    assert_eq!(state.icons.len(), MOST);
+    // Those that are there still change and go.
+    assert!(state.apply(NIM_MODIFY, &ask(0)).0 && state.apply(NIM_DELETE, &ask(0)).1);
+    assert_eq!(state.apply(NIM_ADD, &ask(9999)), (true, true));
+    let _ = unsafe { DestroyWindow(window) };
+}
+
+#[test]
 fn only_explorer_receives_the_messages() {
     let shell = tasks::pid(unsafe { GetShellWindow() });
     assert!(shell == 0 || is_explorer(shell));

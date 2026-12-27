@@ -22,7 +22,8 @@ impl News {
                 .tr("This is the newest version", "Це найновіша версія")
                 .into(),
             Self::Loading(part) => {
-                format!("{} {part}%", win.tr("Downloading", "Завантаження"))
+                let part = win.percent(part);
+                format!("{} {part}", win.tr("Downloading", "Завантаження"))
             }
             Self::Failed(why) => why.clone(),
         })

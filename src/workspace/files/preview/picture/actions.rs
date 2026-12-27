@@ -31,9 +31,12 @@ impl Files {
     pub(in crate::workspace::files) fn enable_picture_actions(&self, win: &Window) {
         if let Some(Preview::Picture(state)) = &self.preview {
             for id in [PIC_OPEN, PIC_WITH, PIC_USAGE] {
-                win.enable(id, !self.launching && state.item.is_some());
+                let known = state.item.is_some() || state.canvas.folder();
+                win.enable(id, !self.launching && known);
             }
-            win.enable(PIC_BIN, self.can_recycle_shown());
+            // Only the folder of the list goes there, not one inside it.
+            let inner = state.canvas.map.get().is_some_and(Map::inner);
+            win.enable(PIC_BIN, self.can_recycle_shown() && !inner);
         }
     }
 
@@ -41,6 +44,9 @@ impl Files {
         let Some(Preview::Picture(state)) = &self.preview else {
             return;
         };
+        if state.pair.is_some() {
+            return state.layout_side(win, l);
+        }
         let open = win.tr("Open", "Відкрити");
         let right = l.x + l.width;
         if l.width < 800 {
@@ -72,7 +78,10 @@ impl Files {
         let chosen = pane.selected();
         let mut number = 0;
         let mut count = 0;
-        for row in (0..pane.view.len()).filter(|&row| self.previewable(row)) {
+        // Folders are counted without files, as the arrows go.
+        let folder = chosen.is_some_and(|row| self.is_place(row));
+        let same = |row: &usize| self.previewable(*row) && self.is_place(*row) == folder;
+        for row in (0..pane.view.len()).filter(same) {
             count += 1;
             if Some(row) == chosen {
                 number = count;
@@ -90,10 +99,11 @@ impl Files {
         let color = id.checked_sub(PIC_COLOR).filter(|_| id < PIC_COLOR_END);
         let copied = match id {
             PIC_COPY => clipboard::copy_files(win.handle, &[canvas.path()], false).is_ok(),
-            PIC_ROUTE => canvas
-                .path()
-                .to_str()
-                .is_some_and(|path| clipboard::copy(win.handle, path).is_ok()),
+            PIC_ROUTE => {
+                let path = canvas.map.get().map(Map::path);
+                let path = path.as_deref().unwrap_or(canvas.path()).to_str();
+                path.is_some_and(|path| clipboard::copy(win.handle, path).is_ok())
+            }
             PIC_GRAB if canvas.text() => state
                 .text
                 .as_ref()
@@ -135,6 +145,7 @@ impl Files {
             let layout = state.canvas.layout.get();
             state.layout_tools(win, layout);
             state.layout_side(win, layout);
+            state.player_buttons(win);
             win.repaint(PICTURE);
         }
     }
@@ -219,12 +230,30 @@ impl State {
             }
             win.hide(id);
         };
-        for (n, command) in COMMANDS.iter().enumerate() {
-            let Some([x, y, w, h]) = l.command(n as i32) else {
+        let folder = self.canvas.folder();
+        let pair = self.canvas.pair.get();
+        let fits = |id| match id {
+            PIC_ONE | PIC_OTHER => pair.is_some(),
+            PIC_ROUTE | PIC_BIN => pair.is_none(),
+            _ => pair.is_none() && !folder,
+        };
+        let all = COMMANDS.iter().filter(|command| fits(command.id)).count() as i32;
+        let mut n = 0;
+        for command in &COMMANDS {
+            let place = fits(command.id).then(|| l.command(n, all)).flatten();
+            let Some([x, y, w, h]) = place else {
                 hide(command.id);
                 continue;
             };
+            n += 1;
             let (en, uk) = command.name;
+            let one = (command.id == PIC_OTHER).into();
+            if let Some(side) = pair.and_then(|pair| pair.sides.get::<usize>(one)) {
+                let name = format!("{} {}", win.tr(en, uk), side.name);
+                win.tool(command.id, Face::Nav, command.glyph, &name, false);
+                win.place(command.id, l.x + x, l.y + y, w, h);
+                continue;
+            }
             let (glyph, name) = match (self.copied == Some(command.id), command.id) {
                 (true, PIC_COPY) => ("\u{e73e}", win.tr("File copied", "Файл скопійовано")),
                 (true, _) => ("\u{e73e}", win.tr("Path copied", "Шлях скопійовано")),

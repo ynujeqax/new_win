@@ -270,7 +270,9 @@ impl Process {
             let r = pen.line(LEFT, VALUE - 10, y);
             pen.text(r, name, t.body, t.faint, DT_LEFT);
             let r = pen.line(VALUE, right - BUTTON, y);
-            let font = if n == COMMAND { t.mono } else { t.body };
+            // The dash for no command is the same as in the other rows.
+            let code = n == COMMAND && value != "—";
+            let font = if code { t.mono } else { t.body };
             pen.text(r, value, font, t.text, DT_LEFT);
             pen.rule(LEFT, right, y + step / 2 - 1);
             y += step;

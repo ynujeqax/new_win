@@ -112,6 +112,7 @@ impl Manager {
         // The point stays under the mouse while the curve goes on below it.
         if board.under_mouse() {
             board.mark(win);
+            self.follow_side(win);
         }
         let steps = charts
             .into_iter()

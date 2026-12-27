@@ -53,6 +53,9 @@ pub enum Role {
     Desktops,
     Cpu,
     Gpu,
+    Memory,
+    /// What the network carries. `Network` is the button of the connection.
+    Traffic,
     Start,
     App(usize),
     More,
@@ -73,6 +76,12 @@ pub enum Role {
     Status,
     Rest,
 }
+
+impl Role {
+    /// The widgets, as they stand from the left.
+    pub const WIDGETS: [Self; 4] = [Self::Cpu, Self::Gpu, Self::Memory, Self::Traffic];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot {
     pub role: Role,
@@ -98,6 +107,8 @@ pub struct Words {
     pub date: i32,
     /// A load of two digits.
     pub load: i32,
+    /// The longest speed of the network.
+    pub speed: i32,
     /// What is left of a timer, 0 without one.
     pub timer: i32,
     pub microphone: bool,
@@ -115,7 +126,7 @@ enum Density {
 impl Layout {
     /// The app counts are already in stable display order. A zero is a closed
     /// pin. There is no bell while Windows cannot notify. Only the primary
-    /// display has Start and the loads.
+    /// display has Start and the widgets.
     pub fn fit(
         w: i32,
         primary: bool,
@@ -155,18 +166,29 @@ impl Layout {
                     _ => 12 + all_signs - GAP + RULE + bell,
                 }
         };
-        let load = 3 * LOAD + 16 + words.load;
-        let mut loads = Vec::new();
-        if primary {
-            loads.extend(options.cpu.then_some(Role::Cpu));
-            loads.extend(options.gpu.then_some(Role::Gpu));
+        let widget = |role| {
+            let words = match role {
+                Role::Traffic => words.speed,
+                _ => words.load,
+            };
+            3 * LOAD + 16 + words
+        };
+        let shown = |role: &Role| match role {
+            Role::Cpu => options.cpu,
+            Role::Gpu => options.gpu,
+            Role::Memory => options.memory,
+            _ => options.network,
+        };
+        let mut widgets: Vec<_> = Role::WIDGETS.into_iter().filter(shown).collect();
+        if !primary {
+            widgets.clear();
         }
         // A line stands after the desktops.
         let first = |desk| if desk == 0 { END } else { END + desk + RULE };
-        let edges = |desk, loads: usize| match loads as i32 {
-            0 if desk == 0 => 12,
-            0 => desk + 18,
-            n => first(desk) + (load + GAP) * n + 8,
+        let edges = |desk, widgets: &[Role]| match widgets {
+            [] if desk == 0 => 12,
+            [] => desk + 18,
+            all => first(desk) + all.iter().map(|&w| widget(w) + GAP).sum::<i32>() + 8,
         };
         // The line behind Start is 15 from its picture and from the first
         // program. Buttons with words have a ground, and it begins sooner.
@@ -183,10 +205,12 @@ impl Layout {
             Grouping::Never => open + closed,
             _ => groups,
         };
-        if right(density) - 12 - edges(desk, loads.len()) - start < least * pitch {
-            loads.clear();
+        while !widgets.is_empty()
+            && right(density) - 12 - edges(desk, &widgets) - start < least * pitch
+        {
+            widgets.pop();
         }
-        let left = |desk| edges(desk, loads.len());
+        let left = |desk| edges(desk, &widgets);
         let spare = right(density) - 12 - left(desk) - start - least * pitch - ARROW;
         let icons = (icons.min(MAX_ICONS) as i32).min(spare / ICON).max(0);
         let shown = icons * ICON + if icons > 0 { ARROW } else { 0 };
@@ -228,8 +252,10 @@ impl Layout {
             return result;
         }
         result.add(Role::Desktops, END, desk);
-        for (n, &role) in (0..).zip(&loads) {
-            result.add(role, first(desk) + (load + GAP) * n, load);
+        let mut x = first(desk);
+        for &role in &widgets {
+            result.add(role, x, widget(role));
+            x += widget(role) + GAP;
         }
         if primary || total > 0 {
             let text_width = if !grouped && open > 0 {
@@ -337,6 +363,7 @@ mod tests {
         time: 34,
         date: 52,
         load: 24,
+        speed: 60,
         timer: 0,
         microphone: false,
         camera: false,
@@ -433,10 +460,19 @@ mod tests {
             Some((112, 64))
         );
         assert_eq!(place(Options::default(), 2560, Cpu), None);
-        // Ten programs of 44 fit beside both values from this width on.
+        // Ten programs of 44 fit beside both values from this width on. The
+        // last one leaves first.
         assert!(place(opt, 1045, Gpu).is_some());
         assert_eq!(place(opt, 1044, Gpu), None);
-        assert!(place(opt, 1044, App(9)).is_some());
+        assert!(place(opt, 1044, Cpu).is_some() && place(opt, 1044, App(9)).is_some());
+        assert_eq!(place(opt, 976, Cpu), None);
+        let all = Options {
+            memory: true,
+            network: true,
+            ..opt
+        };
+        assert_eq!(place(all, 2560, Memory), Some((248, 64)));
+        assert_eq!(place(all, 2560, Traffic), Some((316, 100)));
     }
 
     #[test]
@@ -473,6 +509,8 @@ mod tests {
                             edge: width % 2 == 0,
                             cpu: width % 3 == 0,
                             gpu: width % 5 < 2,
+                            memory: width % 4 == 0,
+                            network: width % 7 < 3,
                             ..Default::default()
                         };
                         for counts in [&[][..], &[0, 0, 1, 2, 1], &[3; 12], &[5; 120]] {
@@ -489,7 +527,8 @@ mod tests {
                                 );
                                 end = slot.left + slot.width;
                                 if !primary {
-                                    assert!(!matches!(slot.role, Start | Cpu | Gpu));
+                                    assert!(slot.role != Start);
+                                    assert!(!Role::WIDGETS.contains(&slot.role));
                                 }
                             }
                             assert_eq!(layout.find(Start).is_some(), primary);

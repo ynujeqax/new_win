@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     clipboard::{data_object, dragged_files},
     workspace::{
-        controls,
+        chrome, controls,
         window::{emit, while_dragging},
     },
 };
@@ -21,7 +21,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{HWND, POINT, POINTL, RECT},
-        Graphics::Gdi::ScreenToClient,
+        Graphics::Gdi::{MapWindowPoints, ScreenToClient},
         System::{
             Com::IDataObject,
             Ole::*,
@@ -52,6 +52,8 @@ pub(in crate::workspace) enum Over {
         name: String,
     },
     Tab(u16),
+    /// One of the folders in the address.
+    Above(PathBuf),
 }
 
 #[derive(Default)]
@@ -156,6 +158,8 @@ struct Spot {
     list: Option<u16>,
     row: Option<(usize, String)>,
     folder: PathBuf,
+    /// The field of the address and the place in it, if the folder stands there.
+    above: Option<(HWND, i32)>,
 }
 
 impl Spot {
@@ -228,6 +232,17 @@ impl Target {
                 list: Some(id),
                 row,
                 folder,
+                above: None,
+            });
+        }
+        if let Some((field, x)) = self.address(hwnd, point) {
+            // Only the pane in use shows its path as a field.
+            return Some(Spot {
+                pane: 0,
+                list: None,
+                row: None,
+                folder: controls::address::folder_at(field, x)?,
+                above: Some((field, x)),
             });
         }
         // An empty folder has no list, only a note in the middle.
@@ -246,10 +261,21 @@ impl Target {
                     list: None,
                     row: None,
                     folder: folder.clone(),
+                    above: None,
                 })
             }
             _ => None,
         }
+    }
+
+    /// The field of the address below a point of the screen. Its frame is a
+    /// part of it.
+    fn address(&self, hwnd: HWND, mut at: POINT) -> Option<(HWND, i32)> {
+        let field = unsafe { GetDlgItem(Some(self.owner), i32::from(ADDRESS)) }.ok()?;
+        unsafe { ScreenToClient(self.owner, &mut at) }.ok().ok()?;
+        let frame = hwnd == self.owner && chrome::field_at(self.owner, at) == Some(field);
+        unsafe { MapWindowPoints(Some(self.owner), Some(field), std::slice::from_mut(&mut at)) };
+        (hwnd == field || frame).then_some((field, at.x))
     }
 
     fn tab(&self, at: &POINTL) -> Option<Over> {
@@ -363,6 +389,7 @@ impl Target {
         self.mark.borrow_mut().show(self.owner, line);
         if let Some((_, _, wanted)) = pin {
             self.mark(None);
+            controls::address::mark(None);
             let here = ["Pin here", "Закріпити тут"][usize::from(controls::speaks_uk())];
             self.tell(at, Some(here.into()));
             unsafe { *effect = wanted };
@@ -378,6 +405,7 @@ impl Target {
             aim.as_ref()
                 .and_then(|(s, _)| Some((s.list?, s.row.as_ref()?.0))),
         );
+        controls::address::mark(aim.as_ref().and_then(|(s, _)| s.above));
         unsafe {
             *effect = match aim {
                 None => DROPEFFECT_NONE,
@@ -427,6 +455,9 @@ impl IDropTarget_Impl for Target_Impl {
         self.scroll(at);
         let allowed = unsafe { *effect };
         let folder = self.aim(keys, at, allowed).and_then(|(spot, _)| {
+            if spot.above.is_some() {
+                return Some(Over::Above(spot.folder));
+            }
             let (row, name) = spot.row?;
             Some(Over::Folder {
                 pane: spot.pane,
@@ -453,6 +484,7 @@ impl IDropTarget_Impl for Target_Impl {
         self.dwell.take();
         self.paths.take();
         self.mark(None);
+        controls::address::mark(None);
         self.mark.take();
         Ok(())
     }
@@ -469,6 +501,7 @@ impl IDropTarget_Impl for Target_Impl {
         let pin = self.pin(at, unsafe { *effect });
         let aim = self.aim(keys, at, unsafe { *effect });
         self.mark(None);
+        controls::address::mark(None);
         self.mark.take();
         self.dwell.take();
         let paths = self.paths.take();
@@ -551,8 +584,7 @@ impl Files {
             "—" | "" => view::entry_type(win, entry),
             _ => note,
         };
-        let (glyph, _) = model::entry_icon(entry);
-        let glyph = if entry.folder { "\u{e8b7}" } else { glyph };
+        let (glyph, _) = pane.view.icon(row)?;
         let text = [glyph, &title, &note].map(|part| part.replace(char::is_control, " "));
         Some(Own {
             paths: paths.iter().map(|path| path.to_path_buf()).collect(),
@@ -567,6 +599,11 @@ impl Files {
             Over::Tab(id) => {
                 if self.tab_offset + usize::from(id - TAB) != self.active {
                     self.action(win, id);
+                }
+            }
+            Over::Above(folder) => {
+                if self.leads(&folder) {
+                    self.read(win, folder, Move::Open);
                 }
             }
             Over::Folder {
@@ -595,6 +632,12 @@ impl Files {
         }
     }
 
+    /// The folder is still in the address, on the way to the open one.
+    fn leads(&self, folder: &Path) -> bool {
+        let open = self.pane().location.folder();
+        self.preview.is_none() && open.is_some_and(|open| open.starts_with(folder))
+    }
+
     pub(super) fn dropped(&mut self, win: &Window, drop: Dropped) {
         let (spot, moving) = match drop.onto {
             Onto::Pins(gap) => {
@@ -602,6 +645,12 @@ impl Files {
             }
             Onto::Folder(spot, moving) => (spot, moving),
         };
+        if spot.above.is_some() {
+            if self.leads(&spot.folder) {
+                self.receive_files(win, drop.paths, spot.folder, moving, None);
+            }
+            return;
+        }
         let Some(pane) = self.tab().panes.get(spot.pane) else {
             return;
         };
@@ -645,6 +694,7 @@ mod tests {
             list: None,
             row: None,
             folder: r"D:\".into(),
+            above: None,
         };
         assert_eq!(spot.words(false, false), "Copy to D:");
         spot.row = Some((3, "Фото 2026".into()));
@@ -724,29 +774,34 @@ mod tests {
         f.layout(&win);
         // A new page is drawn aside, and nothing lies under the cursor meanwhile.
         win.finish_page();
-        let target: IDropTarget = Target {
-            owner: win.handle,
-            folders: f.landing.folders.clone(),
-            rack: Rack::default(),
-            mark: RefCell::default(),
-            carried: RefCell::default(),
-            own: Rc::default(),
-            pinnable: Cell::default(),
-            paths: RefCell::new(vec![root.join("file 00.txt")]),
-            shown: Cell::default(),
-            dwell: RefCell::default(),
-            scrolled: Cell::default(),
-        }
-        .into();
+        let folders = f.landing.folders.clone();
+        let carrying = |path: PathBuf| -> IDropTarget {
+            Target {
+                owner: win.handle,
+                folders: folders.clone(),
+                rack: Rack::default(),
+                mark: RefCell::default(),
+                carried: RefCell::default(),
+                own: Rc::default(),
+                pinnable: Cell::default(),
+                paths: RefCell::new(vec![path]),
+                shown: Cell::default(),
+                dwell: RefCell::default(),
+                scrolled: Cell::default(),
+            }
+            .into()
+        };
+        let target = carrying(root.join("file 00.txt"));
         let list = win.child(LIST);
         let mut area = RECT::default();
         unsafe { GetWindowRect(list, &mut area)? };
-        let over = |x: i32, y: i32| -> DROPEFFECT {
+        let onto = |target: &IDropTarget, x: i32, y: i32| -> DROPEFFECT {
             let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
             let at = POINTL { x, y };
             unsafe { target.DragOver(MODIFIERKEYS_FLAGS(0), at, &mut effect) }.unwrap();
             effect
         };
+        let over = |x: i32, y: i32| onto(&target, x, y);
         let _ = win.take_events();
         let bottom = area.bottom - 4;
         assert_eq!(controls::first_row(list), 0);
@@ -780,6 +835,39 @@ mod tests {
         unsafe { GetWindowRect(win.child(BACK), &mut back)? };
         assert_eq!(over(back.left + 9, bottom), DROPEFFECT_MOVE);
         assert_eq!(over(back.left - 40, bottom), DROPEFFECT_NONE);
+
+        // A file from inside goes up to a folder in the address, also when it
+        // is above the line of the text. Its own folder takes nothing.
+        let field = win.child(ADDRESS);
+        unsafe { GetWindowRect(field, &mut area)? };
+        let place = |folder: &Path| {
+            let found =
+                |x: &i32| controls::address::folder_at(field, *x).as_deref() == Some(folder);
+            (0..area.right - area.left).find(found)
+        };
+        let up = area.left + place(&root).unwrap() + 6;
+        assert_eq!(place(&root.join("a folder")), None);
+        let inside = carrying(root.join(r"a folder\inner.txt"));
+        assert_eq!(over(up, area.top + 4), DROPEFFECT_NONE);
+        assert!(controls::address::lit(field).is_none());
+        assert_eq!(onto(&inside, up, area.top - 4), DROPEFFECT_MOVE);
+        assert!(controls::address::lit(field).is_some());
+        std::thread::sleep(DWELL);
+        onto(&inside, up + 1, area.top - 4);
+        let _ = win.take_events();
+        onto(&inside, up + 1, area.top - 4);
+        let (mut effect, at) = (DROPEFFECT_MOVE, POINTL { x: up, y: area.top });
+        unsafe { inside.Drop(None, MODIFIERKEYS_FLAGS(0), at, &mut effect) }?;
+        assert!(controls::address::lit(field).is_none());
+        let events = win.take_events();
+        let Some(Event::Dropped(dropped)) = events.into_iter().next_back() else {
+            panic!("nothing was dropped");
+        };
+        assert!(matches!(dropped.onto, Onto::Folder(spot, true) if spot.folder == root));
+        assert!(f.leads(&root) && !f.leads(&root.join("other")));
+        f.open_over(&win, Over::Above(root.clone()));
+        settle(&mut f);
+        assert_eq!(f.pane().location.path, root);
         drop(f);
         std::fs::remove_dir_all(root).unwrap();
         Ok(())

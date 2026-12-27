@@ -18,6 +18,7 @@ use windows::{
     core::HSTRING,
 };
 
+pub(super) mod address;
 pub(super) mod chart;
 pub(super) mod drift;
 pub(super) mod gallery;
@@ -57,6 +58,15 @@ pub trait Rows {
     }
     fn thumbnail(&self, _row: usize) -> Option<Rc<crate::surface::Surface>> {
         None
+    }
+    /// The picture that stands in a folder of the gallery, or for a file that
+    /// is not a picture itself.
+    fn cover(&self, _row: usize) -> Option<Rc<crate::surface::Surface>> {
+        None
+    }
+    /// The cover is a page. It is seen whole.
+    fn paper(&self, _row: usize) -> bool {
+        false
     }
     /// The icon of a program in place of the glyph, for a row or for a tile.
     fn sign(&self, _row: usize, _tile: bool) -> Option<Rc<crate::surface::Surface>> {
@@ -305,7 +315,7 @@ struct State {
     /// Sorted column and whether the order is descending.
     sorts: HashMap<u16, (usize, bool)>,
     /// What a list without rows says instead of them.
-    vacant: HashMap<u16, [&'static str; 3]>,
+    vacant: HashMap<u16, Vacant>,
     hot: Option<(u16, usize)>,
     /// Columns of the row under the mouse whose text is cut short.
     cut: Cell<u64>,
@@ -329,6 +339,8 @@ struct State {
     drives: HashMap<u8, String>,
     /// The address begins with the name of a phone.
     phone: bool,
+    /// Its folders are on that phone or in an archive.
+    inside: bool,
     /// What the rows of plain lists showed when they were last drawn.
     drawn: RefCell<HashMap<(u16, usize), u64>>,
     /// Focus marks stay hidden while the mouse is in use.
@@ -397,7 +409,9 @@ fn logical_width(text: &str, font: impl Fn(&Theme) -> HFONT) -> Option<i32> {
     STATE.with_borrow(|s| {
         let (width, _) = crate::ink::measure(font(s.theme.as_ref()?), text)?;
         let dpi = s.dpi.max(1) as i32;
-        Some((width * 96 + dpi - 1) / dpi)
+        // The spaces on both sides are rounded one by one, and can take a pixel.
+        let spare = i32::from(dpi % 96 != 0);
+        Some((width * 96 + dpi - 1) / dpi + spare)
     })
 }
 pub fn title_width(text: &str) -> Option<i32> {
@@ -457,8 +471,8 @@ pub fn name_drives(names: HashMap<u8, String>) {
     STATE.with_borrow_mut(|s| s.drives = names);
 }
 /// The folders of a phone make no path of Windows, but look like one.
-pub fn address_of_phone(phone: bool) {
-    STATE.with_borrow_mut(|s| s.phone = phone);
+pub fn address_of(phone: bool, archive: bool) {
+    STATE.with_borrow_mut(|s| (s.phone, s.inside) = (phone, phone || archive));
 }
 pub fn high_contrast() -> bool {
     STATE.with_borrow(|s| s.theme.as_ref().is_some_and(|t| t.contrast))
@@ -778,8 +792,8 @@ fn draw_cue(hwnd: HWND, id: u16, into: Option<HDC>) {
         } else {
             crate::theme::rgb(0xb8b8b8)
         };
-        r.left += pixels(INSET, s.dpi);
-        r.right -= pixels(INSET, s.dpi);
+        r.left += pixels(address::INSET, s.dpi);
+        r.right -= pixels(address::INSET, s.dpi);
         let line = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
         unsafe {
             let dc = into.unwrap_or_else(|| GetDC(Some(hwnd)));
@@ -844,7 +858,7 @@ unsafe fn caret(field: HWND) {
 fn before_cue(field: HWND, id: u16) {
     let look = STATE.with_borrow(|s| {
         let shown = s.cues.contains_key(&id) && s.composing != Some(id);
-        shown.then_some((pixels(INSET, s.dpi), pixels(4, s.dpi)))
+        shown.then_some((pixels(address::INSET, s.dpi), pixels(4, s.dpi)))
     });
     let mut at = POINT::default();
     unsafe {
@@ -929,208 +943,6 @@ unsafe extern "system" fn edit_proc(
     result
 }
 
-// Keep the actual EDIT buffer, selection and accessibility value intact.
-// If subclass installation fails the plain editable path still works.
-pub fn path_edit(hwnd: HWND) {
-    unsafe {
-        let _ = windows::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(path_proc), 1, 0);
-    }
-}
-
-unsafe extern "system" fn path_proc(
-    hwnd: HWND,
-    msg: u32,
-    w: WPARAM,
-    l: LPARAM,
-    id: usize,
-    _: usize,
-) -> LRESULT {
-    use windows::Win32::UI::{
-        Input::KeyboardAndMouse::GetFocus,
-        Shell::{DefSubclassProc, RemoveWindowSubclass},
-    };
-    unsafe {
-        if msg == WM_NCDESTROY {
-            let _ = RemoveWindowSubclass(hwnd, Some(path_proc), id);
-        }
-        if matches!(msg, WM_PAINT | WM_PRINTCLIENT) && GetFocus() != hwnd {
-            let n = GetWindowTextLengthW(hwnd);
-            if (1..=32767).contains(&n) {
-                let mut text = vec![0; n as usize + 1];
-                let len = GetWindowTextW(hwnd, &mut text) as usize;
-                if len != 0 && msg == WM_PRINTCLIENT {
-                    draw_path(hwnd, HDC(w.0 as *mut _), &text[..len]);
-                    return LRESULT(0);
-                }
-                if len != 0 {
-                    let mut ps = PAINTSTRUCT::default();
-                    let dc = BeginPaint(hwnd, &mut ps);
-                    draw_path(hwnd, dc, &text[..len]);
-                    let _ = EndPaint(hwnd, &ps);
-                    return LRESULT(0);
-                }
-            }
-        }
-        if msg == WM_LBUTTONDOWN
-            && GetFocus() != hwnd
-            && let Some(folder) = crumb_at(hwnd, i32::from(l.0 as i16))
-        {
-            emit(Event::Crumb(folder));
-            return LRESULT(0);
-        }
-        let result = DefSubclassProc(hwnd, msg, w, l);
-        if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS | WM_SETTEXT | WM_SIZE) {
-            let _ = InvalidateRect(Some(hwnd), None, false);
-        }
-        result
-    }
-}
-
-/// From the edge of a field to its text.
-const INSET: i32 = 7;
-/// Between two folders of a path, and in place of the ones that do not fit.
-const STEP: i32 = 24;
-const CUT: i32 = 36;
-/// From the end of a name to the arrow after it.
-const ARROW: i32 = 6;
-
-struct Crumb {
-    path: std::path::PathBuf,
-    name: String,
-    left: i32,
-    right: i32,
-}
-
-/// Folders from the drive to the current one that fit in the field. The last
-/// one always stays. None for text that is not a full path or on a phone.
-fn crumbs(text: &str, width: i32, t: &Theme, dpi: u32) -> Option<(bool, Vec<Crumb>)> {
-    let path = std::path::Path::new(text);
-    if t.contrast || !path.is_absolute() && !STATE.with_borrow(|s| s.phone) {
-        return None;
-    }
-    let (gap, dots) = (pixels(STEP, dpi), pixels(CUT, dpi));
-    let mut room = width;
-    let mut found: Vec<Crumb> = Vec::new();
-    let mut cut = false;
-    let folders = path
-        .ancestors()
-        .filter(|folder| !folder.as_os_str().is_empty());
-    for (n, folder) in folders.enumerate() {
-        let name = match folder.file_name() {
-            Some(name) => name.to_string_lossy().into_owned(),
-            None => root_name(&folder.to_string_lossy()),
-        };
-        let font = if n == 0 { t.caption } else { t.note };
-        let size = crate::ink::measure(font, &name)?.0;
-        if n > 0 && size + gap + dots > room {
-            cut = true;
-            break;
-        }
-        room -= size + gap;
-        found.push(Crumb {
-            path: folder.to_owned(),
-            name,
-            left: 0,
-            right: size,
-        });
-    }
-    found.reverse();
-    let mut x = if cut { dots } else { 0 };
-    for crumb in &mut found {
-        (crumb.left, crumb.right) = (x, x + crumb.right);
-        x = crumb.right + gap;
-    }
-    Some((cut, found))
-}
-
-/// "Projects (D:)", or only the letter while the name is not known.
-fn root_name(root: &str) -> String {
-    let short = root.trim_end_matches('\\');
-    let letter = match short.as_bytes() {
-        [letter, b':'] => letter.to_ascii_uppercase(),
-        _ => 0,
-    };
-    STATE.with_borrow(|s| match s.drives.get(&letter) {
-        Some(name) => format!("{name} ({short})"),
-        None => short.to_owned(),
-    })
-}
-
-fn crumb_at(hwnd: HWND, x: i32) -> Option<std::path::PathBuf> {
-    let mut r = RECT::default();
-    let mut text = [0; 1024];
-    unsafe { GetClientRect(hwnd, &mut r).ok()? };
-    let len = unsafe { GetWindowTextW(hwnd, &mut text) } as usize;
-    STATE.with_borrow(|s| {
-        let inset = pixels(INSET, s.dpi);
-        let text = String::from_utf16_lossy(&text[..len]);
-        let (_, mut list) = crumbs(&text, r.right - 2 * inset, s.theme.as_ref()?, s.dpi)?;
-        // The current folder opens the field for typing instead.
-        list.pop();
-        let slack = pixels(4, s.dpi);
-        list.into_iter()
-            .find(|c| (c.left - slack..c.right + slack).contains(&(x - inset)))
-            .map(|c| c.path)
-    })
-}
-
-fn draw_path(hwnd: HWND, dc: HDC, text: &[u16]) {
-    let mut r = RECT::default();
-    if dc.is_invalid() || unsafe { GetClientRect(hwnd, &mut r) }.is_err() {
-        return;
-    }
-    themed(|theme, dpi, _| unsafe {
-        let state = SaveDC(dc);
-        if state == 0 {
-            return;
-        }
-        crate::ink::together(dc, r, || {
-            crate::ink::rounded(dc, r, 0, theme.field);
-            r.left += pixels(INSET, dpi);
-            r.right -= pixels(INSET, dpi);
-            trail(dc, r, &String::from_utf16_lossy(text), theme, dpi);
-        });
-        let _ = RestoreDC(dc, state);
-    });
-}
-
-/// The folders of a path with arrows between them.
-pub(super) fn trail(dc: HDC, r: RECT, text: &str, theme: &Theme, dpi: u32) {
-    let line = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
-    let Some((cut, list)) = crumbs(text, r.right - r.left, theme, dpi) else {
-        let align = line | DT_PATH_ELLIPSIS;
-        // The name of a page stands like the last folder of a path.
-        return crate::ink::text(dc, r, text, theme.caption, theme.text, align);
-    };
-    let arrow = |left| {
-        let left = left + pixels(ARROW, dpi);
-        let area = RECT { left, ..r };
-        let look = (theme.small_symbol, pixels(12, dpi));
-        crate::ink::mark(dc, area, "\u{e76c}", look, theme.faint, DT_LEFT);
-    };
-    if cut {
-        crate::ink::text(dc, r, "…", theme.note, theme.soft, line);
-        arrow(r.left + pixels(CUT - STEP, dpi));
-    }
-    let last = list.len() - 1;
-    for (n, crumb) in list.iter().enumerate() {
-        let area = RECT {
-            left: r.left + crumb.left,
-            right: (r.left + crumb.right).min(r.right),
-            ..r
-        };
-        let (font, color) = if n == last {
-            (theme.caption, theme.text)
-        } else {
-            (theme.note, theme.soft)
-        };
-        crate::ink::text(dc, area, &crumb.name, font, color, line);
-        if n != last {
-            arrow(area.right);
-        }
-    }
-}
-
 /// Whether the button looks different now.
 pub fn button(id: u16, button: Button) -> bool {
     STATE.with_borrow_mut(|s| {
@@ -1154,19 +966,31 @@ pub fn set_button_active(id: u16, active: bool) {
     });
 }
 /// Another pointer than the usual one. A film on a full screen has none.
-pub fn cursor(id: u16) -> bool {
-    let (face, film) = STATE.with_borrow(|s| {
+pub fn cursor(child: HWND) -> bool {
+    let id = unsafe { GetDlgCtrlID(child) } as u16;
+    let (face, canvas) = STATE.with_borrow(|s| {
         let button = s.buttons.get(&id);
         let canvas = button.and_then(|b| b.picture.upgrade());
-        let alone = canvas.is_some_and(|c| c.player.get().is_some_and(|p| !p.controls.get()));
-        (button.and_then(|b| b.frame), alone)
+        (button.and_then(|b| b.frame), canvas)
     });
-    if film {
+    let alone = |p: &picture::Player| !p.controls.get();
+    if canvas
+        .as_ref()
+        .is_some_and(|c| c.player.get().is_some_and(alone))
+    {
         unsafe { SetCursor(None) };
         return true;
     }
-    let Some(super::chrome::Face::Divider { vertical }) = face else {
-        return false;
+    let on_line = |canvas: Rc<picture::Canvas>| {
+        let mut at = POINT::default();
+        let known =
+            unsafe { GetCursorPos(&mut at).is_ok() && ScreenToClient(child, &mut at).0 != 0 };
+        known && canvas.on_line(at).is_some()
+    };
+    let vertical = match face {
+        Some(super::chrome::Face::Divider { vertical }) => vertical,
+        _ if canvas.is_some_and(on_line) => true,
+        _ => return false,
     };
     unsafe {
         let name = if vertical { IDC_SIZEWE } else { IDC_SIZENS };
@@ -2486,13 +2310,27 @@ fn clear_below(dc: HDC, list: HWND) {
     }
 }
 
-/// Says why a list has no rows: a sign, a title and a line.
+/// Why a list has no rows: a sign, a title and a line.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Vacant {
+    pub words: [&'static str; 3],
+    /// Where the free room begins, how wide it is, and how high everything in
+    /// its middle. Without it that is below the names of the columns, and the
+    /// words alone.
+    pub room: Option<[i32; 3]>,
+}
+
 pub fn vacant(list: HWND, id: u16, words: Option<[&'static str; 3]>) {
-    let before = STATE.with_borrow_mut(|s| match words {
-        Some(words) => s.vacant.insert(id, words),
+    let room = None;
+    vacant_in(list, id, words.map(|words| Vacant { words, room }));
+}
+
+pub fn vacant_in(list: HWND, id: u16, now: Option<Vacant>) {
+    let before = STATE.with_borrow_mut(|s| match now {
+        Some(now) => s.vacant.insert(id, now),
         None => s.vacant.remove(&id),
     });
-    if before != words {
+    if before != now {
         unsafe {
             let _ = InvalidateRect(Some(list), None, false);
         }
@@ -2501,7 +2339,7 @@ pub fn vacant(list: HWND, id: u16, words: Option<[&'static str; 3]>) {
 
 #[cfg(test)]
 pub fn vacant_words(id: u16) -> Option<[&'static str; 3]> {
-    STATE.with_borrow(|s| s.vacant.get(&id).copied())
+    STATE.with_borrow(|s| s.vacant.get(&id).map(|vacant| vacant.words))
 }
 
 #[cfg(test)]
@@ -2521,18 +2359,22 @@ fn vacancy(dc: HDC, list: HWND) {
         let _ = GetClientRect(list, &mut area);
     }
     STATE.with_borrow(|s| {
-        let (Some(t), Some([mark, title, note])) = (s.theme.as_ref(), s.vacant.get(&id)) else {
+        let (Some(t), Some(vacant)) = (s.theme.as_ref(), s.vacant.get(&id)) else {
             return;
         };
+        let [mark, title, note] = vacant.words;
         let px = |v| pixels(v, s.dpi);
-        let room = area.bottom - head.bottom;
+        let from = vacant.room.map_or(head.bottom, |[from, ..]| px(from));
+        let right = vacant.room.map_or(area.right, |[_, wide, _]| px(wide));
+        let room = area.bottom - from;
         let tall = room >= px(180);
         let (above, higher) = if tall { (44, 23) } else { (0, 0) };
-        let height = above + if note.is_empty() { 24 } else { 49 };
-        let top = head.bottom + ((room - px(height)) / 2 - px(higher)).max(0);
+        let words = above + if note.is_empty() { 24 } else { 49 };
+        let height = vacant.room.map_or(words, |[.., height]| height);
+        let top = from + ((room - px(height)) / 2 - px(higher)).max(0);
         let part = |from: i32, height: i32| RECT {
             left: area.left + px(12),
-            right: area.right - px(12),
+            right: right - px(12),
             top: top + px(from),
             bottom: top + px(from + height),
         };
@@ -2545,9 +2387,9 @@ fn vacancy(dc: HDC, list: HWND) {
         };
         let line = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
         if tall {
-            crate::ink::mark(dc, part(0, 28), mark, (t.symbol, px(28)), sign, DT_CENTER);
+            crate::ink::mark(dc, part(0, 26), mark, (t.symbol, px(26)), sign, DT_CENTER);
         }
-        crate::ink::text(dc, part(above, 24), title, t.name, t.text, line);
+        crate::ink::text(dc, part(above, 24), title, t.bold, t.text, line);
         crate::ink::text(dc, part(above + 29, 20), note, t.body, quiet, line);
     });
 }
@@ -3067,7 +2909,7 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
                         + px(match n {
                             0 => lead,
                             // It ends at the right edge, so a long one may begin earlier.
-                            _ if *numeric && !header && grid.is_some() => 0,
+                            _ if *numeric && !header => 0,
                             _ => 9,
                         }),
                     right: start + rect.right
@@ -3240,7 +3082,7 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
                         crate::ink::picture(dc, icon(side), px(8), &image, true)
                     });
                     if rows.is_folder(row) {
-                        crate::ink::folder(dc, icon(22), !rows.cut(row));
+                        crate::ink::signed_folder(dc, icon(22), !rows.cut(row), glyph, t.symbol);
                     } else if picture {
                     } else if let Some(sign) = rows.sign(row, false) {
                         sign.centred(dc, icon(side));

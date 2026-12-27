@@ -21,16 +21,21 @@ pub(super) struct Unit {
 
 impl Unit {
     pub(super) fn label(&self, number: &str) -> &'static str {
-        let digits = number.as_bytes();
-        let teen = digits.len() > 1 && digits[digits.len() - 2] == b'1';
-        let form = match digits.last() {
-            _ if number.contains([',', '.']) => 3,
-            Some(b'1') if !teen => 0,
-            Some(b'2'..=b'4') if !teen => 1,
-            _ => 2,
-        };
-        self.label.split(' ').nth(form).unwrap_or(self.label)
+        plural(self.label, number)
     }
+}
+
+/// The form of a Ukrainian word after 1, 2, 5 and a fraction, or the only one.
+pub fn plural(forms: &'static str, number: &str) -> &'static str {
+    let digits = number.as_bytes();
+    let teen = digits.len() > 1 && digits[digits.len() - 2] == b'1';
+    let form = match digits.last() {
+        _ if number.contains([',', '.']) => 3,
+        Some(b'1') if !teen => 0,
+        Some(b'2'..=b'4') if !teen => 1,
+        _ => 2,
+    };
+    forms.split(' ').nth(form).unwrap_or(forms)
 }
 
 /// The words for a unit. A star stands for the regular endings.

@@ -22,6 +22,9 @@ impl Files {
         if let Some(handled) = self.search_key(win, key, id, mods) {
             return Some(handled);
         }
+        if let Some(handled) = self.pair_key(win, key, id, mods) {
+            return handled;
+        }
         let edit = matches!(id, PIC_FIND | PIC_PAGE);
         let copy = match (key, mods.ctrl, mods.shift) {
             (VK_C, true, true) => Some(PIC_ROUTE),
@@ -49,6 +52,9 @@ impl Files {
         }
         if key == VK_Z && mods.ctrl && !mods.shift && !edit {
             self.bring_back(win);
+            return Some(true);
+        }
+        if mods.plain() && self.map_key(win, key, id) {
             return Some(true);
         }
         if key == VK_RETURN && mods.plain() && matches!(id, PICTURE | PREVIEW) {
@@ -107,6 +113,15 @@ impl Files {
     }
 
     pub(in crate::workspace::files) fn picture_button(&mut self, win: &Window, id: u16) {
+        if let Some(Preview::Picture(s)) = &self.preview
+            && s.canvas.folder()
+        {
+            match id {
+                PIC_OPEN => return self.leave_map(win, None),
+                PIC_LEFT => return self.map_up(win),
+                _ => {}
+            }
+        }
         if id == PIC_OPEN {
             self.picture_action(win, id, |item| {
                 // Tests check the item but never start a program.
@@ -132,6 +147,10 @@ impl Files {
             self.recycle_shown(win);
             return;
         }
+        if matches!(id, PIC_ONE | PIC_OTHER) {
+            self.leave_pair(win, usize::from(id - PIC_ONE));
+            return;
+        }
         if matches!(id, PIC_BEFORE | PIC_AFTER) {
             self.next_match(win, id == PIC_AFTER);
             return;
@@ -145,6 +164,10 @@ impl Files {
         }
         if id == PIC_CODE {
             self.encoding_menu(win);
+            return;
+        }
+        if id == PIC_SOURCE {
+            self.toggle_source(win);
             return;
         }
         if matches!(id, PIC_TRACK..PIC_END) {
@@ -252,6 +275,22 @@ impl Files {
         }
         let l = s.canvas.layout.get();
         let outside = !contains(l.body(), p);
+        if s.canvas.mapped() && s.drag.is_none() && id == PICTURE {
+            match message {
+                WM_MOUSEMOVE => {
+                    self.point_at_map(win, Some(p));
+                    return false;
+                }
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.press_map(win, p) => {
+                    win.focus(PICTURE);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let Some(Preview::Picture(s)) = &mut self.preview else {
+            return false;
+        };
         let view = s.canvas.view();
         let old = s.canvas.zoom.get();
         let on_image = l.image_visible() && s.canvas.shown() && contains(view.area, p);
@@ -265,6 +304,11 @@ impl Files {
                 if let Drag::Pan(origin) = drag {
                     s.set_zoom(win, view.pan(old, p.x - origin.x, p.y - origin.y));
                     s.drag = Some(Drag::Pan(p));
+                }
+                if let Drag::Line(beside) = drag
+                    && s.canvas.move_line(p.x - beside)
+                {
+                    win.repaint(PICTURE);
                 }
                 if matches!(drag, Drag::Seek) {
                     self.drag_track(win, msg.pt, message == WM_LBUTTONUP);
@@ -318,8 +362,17 @@ impl Files {
             WM_LBUTTONDBLCLK if on_image => self.picture_button(win, PICTURE),
             WM_LBUTTONDOWN => {
                 win.focus(PICTURE);
+                let taken = s.canvas.on_line(p);
                 let drag = if outside {
                     Drag::Backdrop
+                } else if let Some(beside) = taken {
+                    Drag::Line(beside)
+                } else if on_image && s.canvas.compares() && old == Zoom::Fit {
+                    // The whole picture has nothing to move but the line.
+                    if s.canvas.move_line(p.x) {
+                        win.repaint(PICTURE);
+                    }
+                    Drag::Line(0)
                 } else if on_image {
                     Drag::Pan(p)
                 } else if video {

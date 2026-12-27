@@ -106,6 +106,32 @@ fn panels() -> Result<()> {
     }
     bar.volume_leaves(&win);
 
+    win.test_bar_options(new_win::taskbar::Options {
+        cpu: true,
+        gpu: true,
+        memory: true,
+        network: true,
+        ..Default::default()
+    });
+    bar.layout(&win);
+    bar.loads = loads::tests::at_work();
+    let programs = [
+        ("Blender 5.0", 214, 6100),
+        ("Firefox", 63, 2900),
+        ("Visual Studio Code", 8, 1200),
+        ("Explorer", 2, 90),
+    ];
+    for role in Role::WIDGETS {
+        assert!(bar.show_minute(&win, status::id(role)));
+        if matches!(role, Role::Cpu | Role::Memory) {
+            bar.minute_ready(&win, minute::tests::answer(role, &programs));
+        }
+        bar.draw_minute(&win);
+        let name = format!("minute-{}", status::id(role));
+        bar.minute_kept(|panel| keep(panel, &folder, &name));
+    }
+    bar.dismiss(&win);
+
     bar.settings_panel(&win)?;
     show(&bar, "settings");
     bar.click(&win, options::WINDOWS)?;

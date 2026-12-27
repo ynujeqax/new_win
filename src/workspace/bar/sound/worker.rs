@@ -146,7 +146,11 @@ impl Worker {
                     }
                     let icons = load(&seen[from..], side);
                     let playing = (page == Page::Output && calm && audio.is_some())
-                        .then(|| media.get_or_insert_with(Media::connect).read())
+                        .then(|| {
+                            let media = media.get_or_insert_with(Media::connect);
+                            media.side = side as u32 * super::view::COVER as u32 / 24;
+                            media.read()
+                        })
                         .flatten();
                     let reading = Reading {
                         page,

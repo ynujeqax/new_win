@@ -34,6 +34,10 @@ const COPIES: u16 = CLOSE + 17;
 const SHOTS: u16 = CLOSE + 18;
 const SWITCHER: u16 = CLOSE + 19;
 const DISPLAYS: u16 = CLOSE + 20;
+/// The page of the keys.
+pub(super) const KEYBOARD: u16 = CLOSE + 21;
+/// The switches of the widgets, as `Role::WIDGETS` has them.
+const WIDGETS: u16 = CLOSE + 22;
 /// The values of a choice follow it, at most eight of each.
 const VALUES: u16 = CLOSE + 100;
 const WIDTH: i32 = 386;
@@ -55,7 +59,7 @@ pub(super) enum Action {
 
 pub(super) struct View {
     pub panel: flyout::Panel,
-    /// `WINDOWS`, or 0 for the first page.
+    /// `LOADS`, `WINDOWS`, `KEYBOARD`, or 0 for the first page.
     page: u16,
     options: Options,
     startup: bool,
@@ -140,15 +144,6 @@ fn middle(win: &Window, value: Middle) -> Names {
     }
 }
 
-fn loads(win: &Window, value: Options) -> Names {
-    match (value.cpu, value.gpu) {
-        (false, false) => (win.tr("Off", "Ні"), win.tr("Off", "Вимкнено")),
-        (true, false) => ("CPU", "CPU"),
-        (false, true) => ("GPU", "GPU"),
-        (true, true) => (win.tr("Both", "Обидва"), win.tr("CPU and GPU", "CPU і GPU")),
-    }
-}
-
 fn title(win: &Window, id: u16) -> &'static str {
     match id {
         HEIGHT => win.tr("Height", "Висота"),
@@ -158,6 +153,7 @@ fn title(win: &Window, id: u16) -> &'static str {
         HIDE => win.tr("Hide taskbar", "Ховати панель"),
         LOADS => win.tr("Resource widgets", "Показники ресурсів"),
         WINDOWS => win.tr("Window buttons", "Кнопки вікон"),
+        KEYBOARD => win.tr("Keys", "Клавіші"),
         _ => win.tr("Taskbar settings", "Параметри панелі завдань"),
     }
 }
@@ -209,14 +205,18 @@ fn values(win: &Window, id: u16, now: Options) -> Vec<Value> {
         HIDE => [Hide::Never, Hide::Covered, Hide::Always]
             .map(|value| named(Options { hide: value, ..now }, hide(win, value)))
             .into(),
-        LOADS => [(false, false), (true, false), (false, true), (true, true)]
-            .map(|(cpu, gpu)| {
-                let next = Options { cpu, gpu, ..now };
-                named(next, loads(win, next))
-            })
-            .into(),
         _ => Vec::new(),
     }
+}
+
+/// The width of a value beside others. The chosen one is bold, and the others
+/// stay when it changes.
+pub(super) fn cell_width(text: &str) -> i32 {
+    let wide = controls::themed(|t, dpi, _| {
+        let wide = crate::ink::measure(t.caption, text).map_or(0, |(w, _)| w);
+        (wide * 96 + dpi as i32 - 1) / dpi as i32
+    });
+    (wide + 16).max(37)
 }
 
 /// A choice with its values side by side. A value that is not possible now
@@ -229,15 +229,10 @@ fn choice(win: &Window, id: u16, y: i32, now: Options, v: &mut Vec<Item>) {
     };
     v.push(Item::label([20, y, 200, 36], Style::Notice, label));
     let values = values(win, id, now);
-    // The chosen value is bold, and the others stay when it changes.
-    let width = |text: &str| {
-        let wide = controls::themed(|t, dpi, _| {
-            let wide = crate::ink::measure(t.caption, text).map_or(0, |(w, _)| w);
-            (wide * 96 + dpi as i32 - 1) / dpi as i32
-        });
-        (wide + 16).max(37)
-    };
-    let widths: Vec<_> = values.iter().map(|value| width(&value.label)).collect();
+    let widths: Vec<_> = values
+        .iter()
+        .map(|value| cell_width(&value.label))
+        .collect();
     // It ends where the switches end.
     let whole = track_width(&widths);
     let (x, y) = (363 - whole, y + 2);
@@ -262,6 +257,43 @@ fn choice(win: &Window, id: u16, y: i32, now: Options, v: &mut Vec<Item>) {
     }
 }
 
+/// The name of a group of rows, which begin below it.
+fn heading(name: &str, y: &mut i32, v: &mut Vec<Item>) {
+    v.push(Item::label([20, *y, 346, 18], Style::Hint(false), name));
+    *y += 26;
+}
+
+/// The line between two groups.
+fn rule(y: &mut i32, v: &mut Vec<Item>) {
+    v.push(Item::label([20, *y + 8, 343, 1], Style::Rule, ""));
+    *y += 21;
+}
+
+fn switch(win: &Window, id: u16, name: &str, on: bool, y: &mut i32, v: &mut Vec<Item>) {
+    let state = if on {
+        win.tr("On", "Увімкнено")
+    } else {
+        win.tr("Off", "Вимкнено")
+    };
+    v.push(
+        Item::label([12, *y, 362, 36], Style::Switch(on), name)
+            .button(id, format!("{name} · {state}")),
+    );
+    *y += ROW;
+}
+
+/// The way to another page, and what it says now.
+fn page(id: u16, name: &str, now: &str, y: &mut i32, v: &mut Vec<Item>) {
+    let spoken = match now {
+        "" => name.to_owned(),
+        _ => format!("{name} · {now}"),
+    };
+    let mut row = Item::label([12, *y, 362, 36], Style::Choice, name).button(id, spoken);
+    row.detail = now.into();
+    v.push(row);
+    *y += ROW;
+}
+
 impl View {
     pub fn open(win: &Window, from: u16) -> Result<Self> {
         let panel = flyout::Panel::new(win, from, title(win, 0))?;
@@ -280,47 +312,94 @@ impl View {
 
     fn first_page(&self, win: &Window, v: &mut Vec<Item>) -> i32 {
         let o = self.options;
-        v.push(Item::label(
-            [20, 61, 346, 18],
-            Style::Hint(false),
-            win.tr("Appearance", "Вигляд"),
-        ));
-        let y = |row: i32| 87 + ROW * row;
-        for (row, id) in (0..).zip([HEIGHT, ICONS, GROUPING, MIDDLE]) {
-            choice(win, id, y(row), o, v);
+        let mut y = 61;
+        heading(win.tr("Appearance", "Вигляд"), &mut y, v);
+        for id in [HEIGHT, ICONS] {
+            choice(win, id, y, o, v);
+            y += ROW;
         }
-        let name = title(win, WINDOWS);
-        let rule = if o.displays {
+        let shown = match o.widgets(win.uk()) {
+            none if none.is_empty() => win.tr("Off", "Вимкнено").into(),
+            on => on.join(", "),
+        };
+        page(LOADS, title(win, LOADS), &shown, &mut y, v);
+        let name = win.tr("Virtual desktops button", "Кнопка віртуальних столів");
+        switch(win, DESKTOP_BUTTON, name, o.desktops, &mut y, v);
+
+        rule(&mut y, v);
+        heading(win.tr("Behavior", "Поведінка"), &mut y, v);
+        for id in [GROUPING, MIDDLE, HIDE] {
+            choice(win, id, y, o, v);
+            y += ROW;
+        }
+        let name = win.tr(
+            "Right edge shows the desktop",
+            "Правий край показує робочий стіл",
+        );
+        switch(win, RIGHT_EDGE, name, o.edge, &mut y, v);
+        let shown = if o.displays {
             win.tr("On the display of the window", "На моніторі вікна")
         } else {
             win.tr("Main display only", "Лише на основному моніторі")
         };
-        let mut windows = Item::label([12, y(4), 362, 36], Style::Choice, name)
-            .button(WINDOWS, format!("{name} · {rule}"));
-        windows.detail = rule.into();
-        v.push(windows);
-        v.push(Item::label([20, 290, 346, 1], Style::Rule, ""));
-        choice(win, HIDE, 303, o, v);
-        choice(win, LOADS, 303 + ROW, o, v);
-        for (row, (id, on, name)) in (2..).zip([
+        page(WINDOWS, title(win, WINDOWS), shown, &mut y, v);
+
+        rule(&mut y, v);
+        heading(
+            win.tr("Together with Windows", "Разом із Windows"),
+            &mut y,
+            v,
+        );
+        let own = [
+            ("Win", true),
+            ("Win+S", o.search),
+            ("Win+V", o.copies),
+            ("Alt+Tab", o.switcher),
+        ];
+        let own: Vec<_> = own.iter().filter(|key| key.1).map(|key| key.0).collect();
+        let shown = match o.keys {
+            true => own.join(", "),
+            false => win.tr("Off", "Вимкнено").into(),
+        };
+        page(KEYBOARD, title(win, KEYBOARD), &shown, &mut y, v);
+        for (id, on, name) in [
             (
-                DESKTOP_BUTTON,
-                o.desktops,
-                win.tr("Virtual desktops button", "Кнопка віртуальних столів"),
+                SHOTS,
+                o.shots,
+                win.tr("Show a new screenshot", "Показувати новий знімок екрана"),
             ),
             (
-                RIGHT_EDGE,
-                o.edge,
-                win.tr(
-                    "Right edge shows the desktop",
-                    "Правий край показує робочий стіл",
-                ),
+                FOLDERS,
+                o.folders && !self.taken,
+                win.tr("Folders open in new_win", "Папки відкриває new_win"),
             ),
             (
-                KEYS,
-                o.keys,
-                win.tr("Windows key opens new_win", "Клавіша Win відкриває new_win"),
+                STARTUP,
+                self.startup,
+                win.tr("Start when I sign in", "Запускати при вході в Windows"),
             ),
+        ] {
+            switch(win, id, name, on, &mut y, v);
+        }
+
+        rule(&mut y, v);
+        let name = win.tr("Start settings", "Параметри «Пуску»");
+        page(APPEARANCE, name, "", &mut y, v);
+        let name = win.tr(
+            "Switch back to the Windows taskbar",
+            "Повернути панель Windows",
+        );
+        page(EXIT, name, "", &mut y, v);
+        y + 9
+    }
+
+    /// Which keys are ours, and what the others do.
+    fn keys_page(win: &Window, o: Options, v: &mut Vec<Item>) -> i32 {
+        let mut y = 53;
+        let name = win.tr("Windows key opens new_win", "Клавіша Win відкриває new_win");
+        switch(win, KEYS, name, o.keys, &mut y, v);
+        let reason = win.tr("needs the Windows key", "потрібна клавіша Win");
+        for (id, on, name) in [
             (
                 SEARCH,
                 o.search,
@@ -339,58 +418,67 @@ impl View {
                     "Alt+Tab показує великі зображення",
                 ),
             ),
-            (
-                SHOTS,
-                o.shots,
-                win.tr("Show a new screenshot", "Показувати новий знімок екрана"),
-            ),
-            (
-                FOLDERS,
-                o.folders && !self.taken,
-                win.tr("Folders open in new_win", "Папки відкриває new_win"),
-            ),
-            (
-                STARTUP,
-                self.startup,
-                win.tr("Start when I sign in", "Запускати при вході в Windows"),
-            ),
-        ]) {
-            let y = 303 + ROW * row;
-            if matches!(id, SEARCH | COPIES | SWITCHER) && !o.keys {
-                let reason = win.tr("needs the Windows key", "потрібна клавіша Win");
-                let text = format!("{name} · {reason}");
-                v.push(Item::label([20, y, 346, 36], Style::Muted, text));
+        ] {
+            if o.keys {
+                switch(win, id, name, on, &mut y, v);
                 continue;
             }
-            let state = if on {
-                win.tr("On", "Увімкнено")
-            } else {
-                win.tr("Off", "Вимкнено")
-            };
-            v.push(
-                Item::label([12, y, 362, 36], Style::Switch(on), name)
-                    .button(id, format!("{name} · {state}")),
-            );
+            let text = format!("{name} · {reason}");
+            v.push(Item::label([20, y, 346, 36], Style::Muted, text));
+            y += ROW;
         }
-        for (row, id, name) in [
+        if !o.keys {
+            return y + 9;
+        }
+        rule(&mut y, v);
+        heading(win.tr("Also", "А ще"), &mut y, v);
+        for (name, keys) in [
+            (win.tr("Files", "Провідник"), "Win+E"),
             (
-                11,
-                APPEARANCE,
-                win.tr("Start settings", "Параметри «Пуску»"),
+                win.tr("Task Manager", "Диспетчер завдань"),
+                "Ctrl+Shift+Esc",
+            ),
+            (win.tr("Quick settings", "Швидкі налаштування"), "Win+A"),
+            (
+                win.tr("A program by its place", "Програма за її місцем"),
+                "Win+1…9",
             ),
             (
-                12,
-                EXIT,
-                win.tr(
-                    "Switch back to the Windows taskbar",
-                    "Повернути панель Windows",
-                ),
+                win.tr("Window on top of others", "Вікно поверх інших"),
+                "Win+Ctrl+T",
+            ),
+            (
+                win.tr("Color from the screen", "Колір з екрана"),
+                "Win+Shift+C",
+            ),
+            (
+                win.tr("Part of the screen", "Частина екрана"),
+                "Print Screen",
             ),
         ] {
-            let rect = [12, 303 + row * ROW, 362, 36];
-            v.push(Item::label(rect, Style::Choice, name).button(id, name));
+            if keys == "Print Screen" && !o.shots {
+                continue;
+            }
+            v.push(Item::label([20, y, 200, 30], Style::Notice, name));
+            v.push(Item::label([190, y, 173, 30], Style::Keys, keys));
+            y += 32;
         }
-        303 + 13 * ROW + 9
+        y + 11
+    }
+
+    /// What stands at the left end of the bar.
+    fn loads_page(win: &Window, o: Options, v: &mut Vec<Item>) -> i32 {
+        let mut y = 53;
+        let on = [o.cpu, o.gpu, o.memory, o.network];
+        for ((id, role), on) in (WIDGETS..).zip(Role::WIDGETS).zip(on) {
+            switch(win, id, loads::name(win, role), on, &mut y, v);
+        }
+        let text = win.tr(
+            "A click on one opens its chart in Task Manager.",
+            "Клацання по показнику відкриває його графік.",
+        );
+        v.push(Item::label([20, y + 1, 346, 20], Style::Notice, text));
+        y + 33
     }
 
     /// Where the buttons of windows are, and the displays that are connected.
@@ -463,6 +551,8 @@ impl View {
         );
         let height = match self.page {
             0 => self.first_page(win, &mut v),
+            KEYBOARD => Self::keys_page(win, self.options, &mut v),
+            LOADS => Self::loads_page(win, self.options, &mut v),
             _ => Self::windows_page(win, self.options.displays, &displays::list()?, &mut v),
         };
         self.order = v.iter().map(|item| item.id).filter(|&id| id != 0).collect();
@@ -491,6 +581,7 @@ impl View {
     fn open_page(&mut self, win: &Window, page: u16, keyboard: bool) -> Result<Action> {
         let from = std::mem::replace(&mut self.page, page);
         let focus = if page == 0 { from } else { BACK };
+        self.panel.turns = true;
         self.render(win, focus, keyboard)?;
         Ok(Action::Stay)
     }
@@ -537,7 +628,7 @@ impl View {
         match id {
             CLOSE => return Ok(Action::Close),
             BACK => return self.open_page(win, 0, keyboard),
-            WINDOWS => return self.open_page(win, WINDOWS, keyboard),
+            LOADS | WINDOWS | KEYBOARD => return self.open_page(win, id, keyboard),
             APPEARANCE => return Ok(Action::Appearance),
             EXIT => return Ok(Action::Exit),
             STARTUP => return Ok(Action::Startup(!self.startup)),
@@ -549,6 +640,15 @@ impl View {
             SHOTS => next.shots = !next.shots,
             SWITCHER => next.switcher = !next.switcher,
             DISPLAYS => next.displays = !next.displays,
+            _ if (WIDGETS..WIDGETS + 4).contains(&id) => {
+                let on = match id - WIDGETS {
+                    0 => &mut next.cpu,
+                    1 => &mut next.gpu,
+                    2 => &mut next.memory,
+                    _ => &mut next.network,
+                };
+                *on = !*on;
+            }
             FOLDERS if self.taken => return Ok(Action::Taken),
             FOLDERS => next.folders = !next.folders,
             _ => return Ok(Action::Stay),
@@ -635,6 +735,7 @@ impl Bar {
         self.follow_folders(win);
         let kept = match &mut self.overlay {
             Some(Overlay::Settings(view)) => view.follow(win).unwrap_or(false),
+            Some(Overlay::Cities(view)) => view.follow(win).is_ok(),
             _ => false,
         };
         if !kept {
@@ -660,8 +761,9 @@ mod tests {
             unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
             (r.left, r.right, r.top)
         };
-        let (above, own) = (row(STARTUP), row(APPEARANCE));
-        assert_eq!(own, (above.0, above.1, above.2 + win.px(ROW)));
+        let (above, own, last) = (row(STARTUP), row(APPEARANCE), row(EXIT));
+        assert_eq!(own, (above.0, above.1, above.2 + win.px(ROW + 21)));
+        assert_eq!(last, (own.0, own.1, own.2 + win.px(ROW)));
         Ok(())
     }
 
@@ -673,7 +775,7 @@ mod tests {
             win.resize_hidden(1440, 48)?;
             let _bar = Bar::build(&mut win, None, Writers::new())?;
             win.test_language(language);
-            for id in [HEIGHT, ICONS, GROUPING, MIDDLE, HIDE, LOADS] {
+            for id in [HEIGHT, ICONS, GROUPING, MIDDLE, HIDE] {
                 let mut row = Vec::new();
                 choice(&win, id, 0, Options::default(), &mut row);
                 let (name, track) = (&row[0], &row[1]);
@@ -689,6 +791,23 @@ mod tests {
                 assert_eq!(row[2].rect[0] - track.rect[0], size::WELL);
                 assert_eq!(end(track) - end(row.last().unwrap()), size::WELL);
                 assert_eq!(end(track), 363);
+            }
+            let now = Options {
+                keys: true,
+                shots: true,
+                ..Options::default()
+            };
+            let mut page = Vec::new();
+            View::keys_page(&win, now, &mut page);
+            let from = page.iter().position(|item| item.label == "Win+E").unwrap() - 1;
+            for row in page[from..].chunks(2) {
+                let taken = controls::themed(|t, dpi, _| {
+                    let wide = |font, text| crate::ink::measure(font, text).unwrap().0;
+                    let caps = row[1].label.split('+').map(|key| wide(t.small, key));
+                    let caps: i32 = caps.map(|wide| wide * 96 / dpi as i32 + 18).sum();
+                    wide(t.body, &row[0].label) * 96 / dpi as i32 + caps
+                });
+                assert!((60..330).contains(&taken), "{}: {taken}", row[0].label);
             }
             for on in [true, false] {
                 let mut page = Vec::new();
@@ -778,7 +897,7 @@ mod tests {
             (VK_DOWN, button(ICONS, 1)),
             (VK_LEFT, button(ICONS, 0)),
             (VK_LEFT, button(ICONS, 0)),
-            (VK_TAB, button(GROUPING, 0)),
+            (VK_TAB, LOADS),
             (VK_UP, button(ICONS, 1)),
             (VK_UP, button(HEIGHT, 1)),
             (VK_UP, CLOSE),
@@ -836,11 +955,19 @@ mod tests {
                 ..now
             })
         );
-        assert_eq!(view.choose(&win, LOADS, 0), Action::Stay, "off at first");
-        assert_eq!(
-            view.choose(&win, LOADS, 2),
-            Action::Save(Options { gpu: true, ..now })
-        );
+        assert_eq!(view.click(&win, LOADS, true)?, Action::Stay);
+        assert_eq!((view.page, view.panel.focused()), (LOADS, BACK));
+        let gpu = Options { gpu: true, ..now };
+        assert_eq!(view.click(&win, WIDGETS + 1, true)?, Action::Save(gpu));
+        let network = Options {
+            network: true,
+            ..now
+        };
+        assert_eq!(view.click(&win, WIDGETS + 3, true)?, Action::Save(network));
+        assert_eq!(view.key(&win, VK_ESCAPE, false)?, Action::Stay);
+        assert_eq!((view.page, view.panel.focused()), (0, LOADS));
+        assert_eq!(view.click(&win, KEYBOARD, true)?, Action::Stay);
+        assert_eq!((view.page, view.panel.focused()), (KEYBOARD, BACK));
         assert_eq!(
             view.click(&win, KEYS, false)?,
             Action::Save(Options {
@@ -863,11 +990,14 @@ mod tests {
         view.render(&win, KEYS, true)?;
         assert!(!view.order.contains(&SEARCH), "needs the keys of Windows");
         let mut items = Vec::new();
-        view.first_page(&win, &mut items);
+        View::keys_page(&win, view.options, &mut items);
         let search = win.tr("Win+S searches in new_win", "");
         let row = items.iter().find(|i| i.label.starts_with(search)).unwrap();
         assert!(row.label.ends_with("needs the Windows key"));
+        assert!(items.iter().all(|i| i.label != "Win+E"), "it does nothing");
         view.options = now;
+        assert_eq!(view.key(&win, VK_ESCAPE, false)?, Action::Stay);
+        assert_eq!((view.page, view.panel.focused()), (0, KEYBOARD));
         view.taken = false;
         let explorer = Options {
             folders: false,

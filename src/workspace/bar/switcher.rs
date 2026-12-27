@@ -6,7 +6,9 @@ use super::{
     preview::Live,
     *,
 };
-use windows::Win32::UI::{Accessibility::NotifyWinEvent, WindowsAndMessaging::OBJID_CLIENT};
+use windows::Win32::UI::{
+    Accessibility::NotifyWinEvent, Controls::WM_MOUSELEAVE, WindowsAndMessaging::OBJID_CLIENT,
+};
 
 pub(super) const SHOW: usize = 21;
 /// A quick press only changes the window.
@@ -42,6 +44,9 @@ pub(super) struct View {
     shown: Vec<(usize, [i32; 4])>,
     selected: usize,
     words: String,
+    /// The card with the pointer on its cross, and the one pressed to close.
+    cross: Option<usize>,
+    pressed: Option<usize>,
 }
 
 /// Rows of cards in the middle of each other, and the size of all. Windows of
@@ -161,6 +166,15 @@ impl View {
     }
 
     fn render(&mut self, win: &Window) -> Result<()> {
+        self.cards(win)?;
+        // The keyboard is elsewhere, but a screen reader reads the window.
+        if let Some(card) = self.panel.child(CARD + self.selected as u16) {
+            unsafe { NotifyWinEvent(EVENT_OBJECT_FOCUS, card, OBJID_CLIENT.0, 0) };
+        }
+        Ok(())
+    }
+
+    fn cards(&mut self, win: &Window) -> Result<()> {
         let words = self.words.trim().to_lowercase();
         let all = self.all.iter().enumerate();
         let found: Vec<_> = all
@@ -203,7 +217,12 @@ impl View {
                 AppKey::Manager => paint::Mark::Manager,
                 _ => paint::Mark::App,
             };
-            let mut item = Item::label(rect, Style::Window(mark, current), one.task.label())
+            let style = Style::Window {
+                mark,
+                current,
+                cross: self.cross == Some(place),
+            };
+            let mut item = Item::label(rect, style, one.task.label())
                 .button(CARD + place as u16, &one.task.title);
             item.art = one.art.clone();
             // This number chooses the window.
@@ -224,10 +243,6 @@ impl View {
                 right: win.px(x + w - EDGE),
                 bottom: win.px(y + h - EDGE),
             }));
-        }
-        // The keyboard is elsewhere, but a screen reader reads the window.
-        if let Some(card) = self.panel.child(focus) {
-            unsafe { NotifyWinEvent(EVENT_OBJECT_FOCUS, card, OBJID_CLIENT.0, 0) };
         }
         Ok(())
     }
@@ -306,6 +321,7 @@ impl Bar {
             return;
         };
         panel.passive = true;
+        panel.live = true;
         let all = turn.windows.into_iter().map(|task| {
             let live = task
                 .target
@@ -326,6 +342,8 @@ impl Bar {
             shown: Vec::new(),
             selected: turn.selected,
             words: String::new(),
+            cross: None,
+            pressed: None,
         };
         self.overlay = Some(Overlay::Windows(Box::new(view)));
         self.show_windows(win);
@@ -380,6 +398,52 @@ impl Bar {
         }
     }
 
+    /// The cross of a card, or the middle button on all of it, closes a window.
+    /// True for what is not a click on the card.
+    pub(super) fn windows_pointer(&mut self, win: &Window, id: u16, msg: &MSG) -> bool {
+        let Some(view) = self.windows_view() else {
+            return false;
+        };
+        let place = usize::from(id.wrapping_sub(CARD));
+        let Some(&(_, [x, y, w, _])) = view.shown.get(place) else {
+            return false;
+        };
+        let away = msg.message == WM_MOUSELEAVE;
+        let at = |by: u32| i32::from((msg.lParam.0 >> by) as i16);
+        let on = !away && at(0) >= win.px(w - HEAD) && at(16) < win.px(HEAD);
+        // A card can hear that the pointer left it after the next one has it.
+        if !away || view.cross == Some(place) {
+            let cross = on.then_some(place);
+            let name = win.tr("Close window · Delete", "Закрити вікно · Delete");
+            let corner = [x + w - 28, y + 6, 22, 22];
+            view.panel.part(on.then(|| (name.to_owned(), corner)));
+            if std::mem::replace(&mut view.cross, cross) != cross && view.cards(win).is_err() {
+                self.hide_panel(win);
+                return true;
+            }
+        }
+        match msg.message {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => view.pressed = on.then_some(place),
+            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => view.pressed = Some(place),
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                let ours = view.pressed.take() == Some(place);
+                if ours && (on || msg.message == WM_MBUTTONUP) {
+                    self.close_shown(win, place);
+                }
+                return ours;
+            }
+            _ => return false,
+        }
+        view.pressed.is_some()
+    }
+
+    fn close_shown(&mut self, win: &Window, place: usize) {
+        let target = self.windows_view().and_then(|view| view.target(place));
+        if let Some(target) = target.filter(|_| !cfg!(test)) {
+            self.close_windows(win, vec![target]);
+        }
+    }
+
     /// The release of Alt can go to a program that shows no keys.
     pub(super) fn watch_windows(&mut self, win: &Window) {
         let open = self.turn.is_some() || self.windows_view().is_some();
@@ -404,6 +468,9 @@ impl Bar {
         if view.all.is_empty() {
             self.hide_panel(win);
         } else if view.all.len() != count {
+            // The next move of the pointer finds what is under it now.
+            (view.cross, view.pressed) = (None, None);
+            view.panel.part(None);
             self.show_windows(win);
         }
     }
@@ -441,10 +508,8 @@ impl Bar {
                 return;
             }
             VK_DELETE => {
-                if let Some(target) = view.target(view.selected).filter(|_| !cfg!(test)) {
-                    self.close_windows(win, vec![target]);
-                }
-                return;
+                let place = view.selected;
+                return self.close_shown(win, place);
             }
             VK_BACK => {
                 view.words.pop();
@@ -566,6 +631,36 @@ mod tests {
         assert_eq!(shown(&mut bar).0, "Report Notes Letters");
         bar.windows_left(&win, &all[..2]);
         assert_eq!(shown(&mut bar).0, "Notes Letters");
+
+        // The corner of a card is its cross, the rest of it chooses the window.
+        let [_, _, w, h] = bar.windows_view().unwrap().shown[1].1;
+        let send = |bar: &mut Bar, message, x: i32, y: i32| {
+            let at = LPARAM((win.px(y) << 16 | win.px(x)) as isize);
+            let msg = MSG {
+                message,
+                lParam: at,
+                ..Default::default()
+            };
+            let ours = bar.windows_pointer(&win, CARD + 1, &msg);
+            let view = bar.windows_view().unwrap();
+            (ours, view.cross, view.pressed)
+        };
+        let (middle, corner) = ((w / 2, h / 2), (w - 10, 10));
+        for (message, (x, y), expected) in [
+            (WM_MOUSEMOVE, middle, (false, None, None)),
+            (WM_LBUTTONDOWN, middle, (false, None, None)),
+            (WM_LBUTTONUP, middle, (false, None, None)),
+            (WM_MOUSEMOVE, corner, (false, Some(1), None)),
+            (WM_LBUTTONDOWN, corner, (true, Some(1), Some(1))),
+            // Released beside the cross, the press means nothing.
+            (WM_LBUTTONUP, middle, (true, None, None)),
+            (WM_MBUTTONDOWN, middle, (true, None, Some(1))),
+            (WM_MBUTTONUP, middle, (true, None, None)),
+            (WM_MOUSEMOVE, corner, (false, Some(1), None)),
+            (WM_MOUSELEAVE, middle, (false, None, None)),
+        ] {
+            assert_eq!(send(&mut bar, message, x, y), expected, "{message:x}");
+        }
         bar.windows_key(&win, VK_ESCAPE, false);
         assert!(bar.overlay.is_none());
         Ok(())

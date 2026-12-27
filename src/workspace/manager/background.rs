@@ -11,7 +11,7 @@ use new_win::{
     load,
     native::{
         displays, foreground,
-        loads::Overview,
+        loads::{Loads, Overview},
         tasks::{self, Surface},
     },
     tracking::{self, Background as Mode, Lease},
@@ -41,9 +41,7 @@ const SAVE: Duration = Duration::from_secs(300);
 /// Without a load from the bar for so long its widgets are off or covered.
 const SILENT: Duration = SAVE;
 
-/// Percent of the processor and of the graphics card, as the bar shows them.
-pub(in crate::workspace) type Loads = (Option<f64>, Option<f64>);
-/// None ends the thread.
+/// What the bar shows. None ends the thread.
 pub(in crate::workspace) type Feed = Sender<Option<Loads>>;
 
 pub(in crate::workspace) struct Background(Option<(Feed, JoinHandle<()>)>);
@@ -256,7 +254,7 @@ impl Session {
         }
     }
 
-    fn shown(&mut self, (cpu, gpu): Loads, now: Instant) {
+    fn shown(&mut self, loads: Loads, now: Instant) {
         if self.choice.background != Mode::Widgets {
             return;
         }
@@ -266,9 +264,12 @@ impl Session {
         self.heard = Some(now);
         let end = timeline::now();
         let values = Resource::ALL.map(|r| match r {
-            Resource::Processor => cpu,
-            Resource::Graphics => gpu,
-            _ => None,
+            Resource::Processor => loads.cpu,
+            Resource::Graphics => loads.gpu,
+            Resource::Memory => loads.memory.map(|(used, _)| used),
+            // In bits, as its page has them.
+            Resource::Network => loads.network.map(|(down, up)| (down + up) * 8.0),
+            Resource::Disk => None,
         });
         let start = end - passed.as_secs_f64();
         self.computer.1.record(start, end, values);
@@ -408,12 +409,17 @@ mod tests {
         state.step(false, start);
         assert!(state.session.is_none(), "no widgets, nothing to record");
         // The user turns the processor on. Its file has not changed.
-        state.shown((Some(40.0), None), at(1));
+        let shown = Loads {
+            cpu: Some(40.0),
+            network: Some((1000.0, 250.0)),
+            ..Default::default()
+        };
+        state.shown(shown, at(1));
         state.step(false, at(2));
         let session = state.session.as_ref().unwrap();
         assert!(session.monitor.is_none() && !session.choice.programs);
         for n in 3..60 {
-            state.shown((Some(40.0), None), at(n));
+            state.shown(shown, at(n));
             state.step(false, at(n));
         }
         // The widget is off again.
@@ -423,7 +429,8 @@ mod tests {
         for (n, resource) in Resource::ALL.into_iter().enumerate() {
             let line = data.line(load::Period::ALL[0], n, timeline::now());
             let any = !line.runs.is_empty();
-            assert_eq!(any, resource == Resource::Processor, "{resource:?}");
+            let on = matches!(resource, Resource::Processor | Resource::Network);
+            assert_eq!(any, on, "{resource:?}");
         }
         let programs = usage::Store::new(folder.clone()).load()?;
         assert!(programs.is_empty());

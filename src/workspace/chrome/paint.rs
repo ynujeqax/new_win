@@ -247,6 +247,9 @@ pub(in crate::workspace) fn still(win: &Window, shown: bool) -> Option<surface::
     let mut image = surface::Surface::new(size.0, size.1)?;
     if shown {
         unsafe {
+            // A control that still waits for its turn is blank there.
+            let now = RDW_UPDATENOW | RDW_ALLCHILDREN;
+            let _ = RedrawWindow(Some(hwnd), None, None, now);
             let from = GetDCEx(Some(hwnd), None, DCX_CACHE);
             let dc = image.destination();
             let copied = BitBlt(dc, 0, 0, size.0, size.1, Some(from), 0, 0, SRCCOPY);
@@ -444,6 +447,26 @@ impl Window {
             18,
         );
     }
+}
+/// The field with a point of the window in its frame.
+pub fn field_at(hwnd: HWND, at: POINT) -> Option<HWND> {
+    FRAME.with(|f| {
+        let f = f.try_borrow().ok()?;
+        let dpi = crate::theme::dpi(hwnd);
+        let ids = f.fields.iter().filter(|(_, area, _)| {
+            let r = rect(dpi, *area);
+            (r.left..r.right).contains(&at.x) && (r.top..r.bottom).contains(&at.y)
+        });
+        let mut children = ids.filter_map(|(id, ..)| {
+            let child = unsafe { GetDlgItem(Some(hwnd), i32::from(*id)) }.ok()?;
+            let ready = unsafe {
+                IsWindowVisible(child).as_bool()
+                    && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(child).as_bool()
+            };
+            ready.then_some(child)
+        });
+        children.next_back()
+    })
 }
 fn record_field(id: u16, bounds: [i32; 4], mark: &'static str) -> Option<[i32; 4]> {
     FRAME.with_borrow_mut(|f| {
@@ -677,6 +700,8 @@ const NAME_EDGE: i32 = 11;
 pub(crate) enum Beside {
     Thumbnail(Rc<surface::Surface>),
     Icon(Rc<surface::Surface>),
+    /// The sign belongs on the picture of a folder.
+    Folder,
     Sign(u32),
 }
 
@@ -712,8 +737,12 @@ fn row_hint(dc: HDC, r: RECT, dpi: u32, t: &Theme, text: &str, beside: &Beside) 
             image.blend_rounded(dc, icon, p(16));
         }
         Beside::Icon(image) => image.icon(dc, rect(dpi, [29, 29, 48, 48])),
-        Beside::Sign(_) if glyph == "\u{e8b7}" && !t.contrast => {
-            crate::ink::folder(dc, rect(dpi, [31, 31, 44, 44]), true);
+        Beside::Folder if !t.contrast => {
+            let area = rect(dpi, [31, 31, 44, 44]);
+            crate::ink::signed_folder(dc, area, true, glyph, t.symbol);
+        }
+        Beside::Folder => {
+            crate::ink::mark(dc, icon, glyph, (t.large_symbol, p(28)), t.text, DT_CENTER);
         }
         Beside::Sign(color) => {
             let ink = if t.contrast { t.text } else { rgb(*color) };
@@ -759,8 +788,12 @@ fn files_card(dc: HDC, r: RECT, dpi: u32, t: &Theme, text: &str, beside: &Beside
             image.blend_rounded(dc, tile, p(10));
         }
         Beside::Icon(image) => image.icon(dc, rect(dpi, [13, 12, 33, 33])),
-        Beside::Sign(_) if glyph == "\u{e8b7}" && !t.contrast => {
-            crate::ink::folder(dc, rect(dpi, [13, 12, 33, 33]), true);
+        Beside::Folder if !t.contrast => {
+            let area = rect(dpi, [13, 12, 33, 33]);
+            crate::ink::signed_folder(dc, area, true, glyph, t.symbol);
+        }
+        Beside::Folder => {
+            crate::ink::mark(dc, tile, glyph, (t.large_symbol, p(24)), t.text, DT_CENTER);
         }
         Beside::Sign(color) => {
             let ink = if t.contrast { t.text } else { rgb(*color) };
@@ -1574,6 +1607,15 @@ pub fn background(hwnd: HWND, dst: HDC) {
                 for &(id, v, glyph) in &fields {
                     let inside = panes.iter().any(|&(pane, _)| address(pane)[1] == v[1]);
                     field(dc, bounds(v), glyph, (inside, focus == id), t, dpi);
+                    // The text is lower than the ground of a part of a path.
+                    let child = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) };
+                    if let Ok(child) = child
+                        && let Some((mut part, fill)) = controls::address::lit(child)
+                    {
+                        let corners: &mut [POINT; 2] = unsafe { &mut *(&raw mut part).cast() };
+                        unsafe { MapWindowPoints(Some(child), Some(hwnd), corners) };
+                        controls::address::shine(dc, part, fill, dpi);
+                    }
                 }
             })
         })
@@ -1935,28 +1977,28 @@ impl Key<'_> {
         sign(self.dc, area, glyph, self.p(side), self.t, color);
     }
 
-    fn folder_sign(&self, x: i32, y: i32, side: i32) {
+    fn folder_sign(&self, x: i32, y: i32, side: i32, glyph: &str) {
         let picture = RECT {
             right: self.p(x + side),
             ..self.row([x, y, 0, side])
         };
         if self.t.contrast {
-            sign(self.dc, picture, "\u{e8b7}", self.p(30), self.t, self.ink);
+            sign(self.dc, picture, glyph, self.p(30), self.t, self.ink);
         } else {
-            crate::ink::folder(self.dc, picture, true);
+            crate::ink::signed_folder(self.dc, picture, true, glyph, self.t.symbol);
         }
     }
 
     fn store(&self) {
         let (dc, t, b) = (self.dc, self.t, self.b);
-        self.folder_sign(21, 22, 36);
+        self.folder_sign(21, 22, 36, "\u{e8b7}");
         let name = self.row([74, 20, 16, 22]);
         label(dc, name, &b.label, t.medium, self.ink, DT_LEFT);
         let (count, faint) = (self.row([74, 44, 16, 18]), self.quiet(t.muted));
         label(dc, count, &b.glyph, t.note, faint, DT_LEFT);
     }
 
-    fn folder(&self) {
+    fn folder(&self, glyph: &str) {
         let (dc, t, b) = (self.dc, self.t, self.b);
         // In a low window the words stand beside the sign.
         let low = self.rc.bottom <= self.p(70);
@@ -1967,7 +2009,7 @@ impl Key<'_> {
         } else {
             ((17, 14), [20, 61, 16, 22], [20, 86, 16, 18])
         };
-        self.folder_sign(sign.0, sign.1, 34);
+        self.folder_sign(sign.0, sign.1, 34, glyph);
         if let Some(tint) = b.dot {
             let area = self.row([17, if low { 11 } else { 14 }, 0, 22]);
             let x = self.rc.right - self.p(30);
@@ -2104,7 +2146,7 @@ pub(in crate::workspace) fn emblem(
             right: x + half,
             bottom: y + half,
         };
-        crate::ink::folder(dc, r, true);
+        crate::ink::signed_folder(dc, r, true, glyph, t.symbol);
     } else {
         kind_tile(dc, rc, d, Emblem::Glyph(glyph, tint), kind, t, dpi);
     }
@@ -2343,7 +2385,9 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
         Face::Part(_) if b.active => (accented_part(shade::PLACE), CLEAR, corner::BUTTON),
         Face::Icon if b.active => (0xffffff18, 0xffffff17, corner::ROW),
         Face::RecentRow => (CLEAR, CLEAR, corner::ROW),
-        Face::FolderCard | Face::DriveCard { .. } => (shade::CARD, shade::CARD_EDGE, corner::CARD),
+        Face::FolderCard(_) | Face::DriveCard { .. } => {
+            (shade::CARD, shade::CARD_EDGE, corner::CARD)
+        }
         Face::StoreCard => (shade::CARD, shade::CARD_EDGE, corner::PANE),
         _ if sign_only || node => (CLEAR, CLEAR, corner::ROW),
         _ => (CLEAR, CLEAR, corner::BUTTON),
@@ -2512,12 +2556,12 @@ fn face_button(dc: HDC, rc: RECT, b: &Button, face: Face, t: &Theme, dpi: u32, s
             crate::ink::mark(dc, area, &b.glyph, (t.small_symbol, p(14)), ink, DT_LEFT);
         }
         Face::StoreCard => key.store(),
-        Face::FolderCard => key.folder(),
+        Face::FolderCard(glyph) => key.folder(glyph),
         Face::DriveCard { used, waits } => key.drive(used, waits),
         Face::RecentRow => key.recent(),
         Face::Path => {
             key.sign(18, &b.glyph, 15, key.quiet(t.muted));
-            controls::trail(dc, key.part(37, -4), &b.label, t, dpi);
+            controls::address::trail(dc, key.part(37, -4), &b.label, t, dpi);
         }
         Face::Stage { large: true } => {
             let color = if s.disabled || marked { ink } else { t.accent };

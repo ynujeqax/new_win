@@ -749,6 +749,7 @@ fn overview() -> system::Overview {
             },
         },
         absences,
+        check: None,
         failures: Some(vec![
             failure(Kind::Crash("Figma.exe".into()), at(9.0, 15.3), None),
             failure(Kind::Crash("Figma.exe".into()), at(5.0, 18.8), None),

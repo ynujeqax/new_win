@@ -2,12 +2,16 @@
 //! to. The words are private: they are shown and never written anywhere.
 use super::{
     audio::Runtime,
+    local::image::{self, Bitmap},
     shell::{Apartment, take_string},
     tasks::AppKey,
 };
 use std::{
     path::Path,
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    sync::{
+        Arc,
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
     time::Duration,
 };
 use windows::{
@@ -15,10 +19,15 @@ use windows::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionMediaProperties as Properties,
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo as Playback,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     },
-    Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY},
-    core::{HSTRING, Result},
+    Storage::Streams::DataReader,
+    Win32::{
+        System::SystemInformation::GetSystemTimeAsFileTime,
+        UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY},
+    },
+    core::{Error, HSTRING, Result},
 };
 
 /// The volume waits on the same thread, and a program may never answer.
@@ -26,6 +35,15 @@ const PATIENCE: Duration = Duration::from_millis(100);
 /// What a program needs to obey, before it is asked what it does now.
 const OBEYS: Duration = Duration::from_millis(300);
 const LONGEST: usize = 200;
+/// The picture may come with the next reading.
+const COVER: Duration = Duration::from_millis(40);
+/// The file of a picture.
+const LARGEST: u64 = 16 << 20;
+/// Many programs tell the new title before the new picture, so they are asked
+/// so many times.
+const LOOKS: u8 = 5;
+/// The units of the times that Windows tells.
+const SECOND: i64 = 10_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -33,7 +51,28 @@ pub enum Command {
     Play,
     Pause,
     Next,
+    /// To this second.
+    To(u32),
 }
+
+/// Where it is now and how long it is, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Time {
+    pub at: u32,
+    pub whole: u32,
+    /// The program goes to another place when somebody asks.
+    pub moves: bool,
+}
+
+/// Compared by its place in memory: a new picture is a new thing.
+#[derive(Clone, Debug)]
+pub struct Cover(pub Arc<Bitmap>);
+impl PartialEq for Cover {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Cover {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Playing {
@@ -45,6 +84,9 @@ pub struct Playing {
     pub program: String,
     /// What it can do now, in the order of the buttons.
     pub commands: Vec<Command>,
+    /// Only for a reader that shows them.
+    pub cover: Option<Cover>,
+    pub time: Option<Time>,
 }
 
 type Answer<T> = Receiver<Result<T>>;
@@ -79,6 +121,72 @@ fn clean(text: &HSTRING) -> String {
 
 fn words(found: Properties) -> Result<Words> {
     Ok((clean(&found.Title()?), clean(&found.Artist()?)))
+}
+
+/// The file of the picture of what plays. Nothing is sent when there is none.
+fn picture(found: &Properties, tx: Sender<Result<Vec<u8>>>) -> Result<()> {
+    found.Thumbnail()?.OpenReadAsync()?.when(move |stream| {
+        let _ = stream.and_then(|stream| {
+            let size = stream.Size()?;
+            if !(1..=LARGEST).contains(&size) {
+                return Err(Error::empty());
+            }
+            let reader = DataReader::CreateDataReader(&stream)?;
+            reader.LoadAsync(size as u32)?.when(move |loaded| {
+                let _ = tx.send(loaded.and_then(|count| {
+                    let mut file = vec![0; count as usize];
+                    reader.ReadBytes(&mut file)?;
+                    Ok(file)
+                }));
+            })
+        });
+    })
+}
+
+/// The decoder needs a thread of another kind than the sound does.
+fn decoded(file: &[u8], side: u32) -> Option<Bitmap> {
+    let read = || image::carried(file, 2 * side);
+    std::thread::scope(|s| s.spawn(read).join()).ok()?.ok()
+}
+
+/// The second it is at and how many there are. A program tells the place only
+/// now and then, `since` that it went on by itself.
+fn place(from: i64, to: i64, told: i64, since: i64, rate: f64) -> Option<(u32, u32)> {
+    const DAY: i64 = 24 * 60 * 60 * SECOND;
+    let whole = to.checked_sub(from)?;
+    // A live broadcast has no end, or one that is far away.
+    if !(SECOND..DAY).contains(&whole) {
+        return None;
+    }
+    let on = match (0..DAY).contains(&since) {
+        true => (since as f64 * rate.clamp(0.0, 16.0)) as i64,
+        false => 0,
+    };
+    let at = told.saturating_sub(from).saturating_add(on).clamp(0, whole);
+    Some(((at / SECOND) as u32, (whole / SECOND) as u32))
+}
+
+fn time(session: &Session, now: &Playback, playing: bool) -> Option<Time> {
+    let line = session.GetTimelineProperties().ok()?;
+    let since = match playing {
+        true => {
+            let clock = unsafe { GetSystemTimeAsFileTime() };
+            let clock = i64::from(clock.dwHighDateTime) << 32 | i64::from(clock.dwLowDateTime);
+            clock - line.LastUpdatedTime().ok()?.UniversalTime
+        }
+        false => 0,
+    };
+    let rate = now.PlaybackRate().and_then(|rate| rate.Value());
+    let (at, whole) = place(
+        line.StartTime().ok()?.Duration,
+        line.EndTime().ok()?.Duration,
+        line.Position().ok()?.Duration,
+        since,
+        rate.unwrap_or(1.0),
+    )?;
+    let moves = now.Controls().and_then(|c| c.IsPlaybackPositionEnabled());
+    let moves = moves.unwrap_or(false);
+    Some(Time { at, whole, moves })
 }
 
 fn commands(playing: bool, can: impl Fn(Command) -> bool) -> Vec<Command> {
@@ -126,6 +234,12 @@ struct Asked {
     program: String,
     words: Option<Words>,
     late: Option<Answer<Words>>,
+    /// The words that the picture belongs to, and how often to ask for it yet.
+    of: Option<Words>,
+    looks: u8,
+    comes: Option<Answer<Vec<u8>>>,
+    file: Vec<u8>,
+    cover: Option<Cover>,
 }
 
 impl Asked {
@@ -143,6 +257,41 @@ impl Asked {
         self.late = late;
         self.words.clone()
     }
+
+    /// The old picture stays until the program has told the new one.
+    fn cover(
+        &mut self,
+        ask: impl FnOnce() -> Answer<Vec<u8>>,
+        read: impl Fn(&[u8]) -> Option<Bitmap>,
+    ) -> Option<Cover> {
+        let new = self.of != self.words;
+        if new {
+            self.of.clone_from(&self.words);
+            (self.looks, self.comes) = (LOOKS, None);
+        }
+        let answer = match self.comes.take() {
+            Some(comes) => comes,
+            None if self.looks == 0 => return self.cover.clone(),
+            None => {
+                self.looks -= 1;
+                ask()
+            }
+        };
+        let (file, comes) = wait(answer, if new { COVER } else { Duration::ZERO });
+        self.comes = comes;
+        match file {
+            Some(file) if file != self.file => {
+                self.cover = read(&file).map(|picture| Cover(Arc::new(picture)));
+                self.file = file;
+            }
+            Some(_) => {}
+            None if self.comes.is_none() && self.looks == 0 => {
+                (self.cover, self.file) = (None, Vec::new());
+            }
+            None => {}
+        }
+        self.cover.clone()
+    }
 }
 
 pub struct Media {
@@ -151,6 +300,9 @@ pub struct Media {
     asked: Asked,
     /// The last reading was told to come again.
     waited: bool,
+    /// The side of the picture in pixels. Without one nobody asks for it, nor
+    /// for the time.
+    pub side: u32,
 }
 
 impl Media {
@@ -167,6 +319,7 @@ impl Media {
             late,
             asked: Asked::default(),
             waited: false,
+            side: 0,
         }
     }
 
@@ -174,7 +327,7 @@ impl Media {
     /// outer one that the answer is late for the first time. What is shown may
     /// stay until the next reading then.
     pub fn read(&mut self) -> Option<Option<Playing>> {
-        let playing = made_up().or_else(|| self.now());
+        let playing = made_up(self.side).or_else(|| self.now());
         let late = self.late.is_some() || self.asked.late.is_some();
         self.waited = playing.is_none() && late && !self.waited;
         (!self.waited).then_some(playing)
@@ -208,20 +361,38 @@ impl Media {
                 })
             })
         })?;
+        let playing = status == Status::Playing;
+        let side = self.side;
+        let cover = match side {
+            0 => None,
+            _ => self.asked.cover(
+                || {
+                    ask(|tx| {
+                        session.TryGetMediaPropertiesAsync()?.when(move |found| {
+                            let _ = found.and_then(|found| picture(&found, tx));
+                        })
+                    })
+                },
+                |file| decoded(file, side),
+            ),
+        };
         Some(Playing {
             app,
             title,
             artist,
             program: self.asked.program.clone(),
-            commands: commands(status == Status::Playing, |command| {
+            commands: commands(playing, |command| {
                 match command {
                     Command::Previous => controls.IsPreviousEnabled(),
                     Command::Play => controls.IsPlayEnabled(),
                     Command::Pause => controls.IsPauseEnabled(),
                     Command::Next => controls.IsNextEnabled(),
+                    Command::To(_) => controls.IsPlaybackPositionEnabled(),
                 }
                 .unwrap_or(false)
             }),
+            cover,
+            time: (side > 0).then(|| time(session, &now, playing)).flatten(),
         })
     }
 
@@ -237,28 +408,36 @@ impl Media {
     /// Only the program that was shown gets it. False if it refused.
     #[cfg(not(any(test, feature = "test-profile")))]
     pub fn press(&self, app: &str, command: Command) -> bool {
-        let Some(session) = self.session(|id| id == app) else {
-            return false;
-        };
-        let answer = ask(|tx| {
-            match command {
-                Command::Previous => session.TrySkipPreviousAsync(),
-                Command::Play => session.TryPlayAsync(),
-                Command::Pause => session.TryPauseAsync(),
-                Command::Next => session.TrySkipNextAsync(),
-            }?
-            .when(move |done| {
-                let _ = tx.send(done);
-            })
-        });
-        // A slow program may still do it.
-        let (done, late) = wait(answer, PATIENCE);
-        late.is_some() || done == Some(true)
+        self.session(|id| id == app)
+            .is_some_and(|session| send(&session, command))
     }
     #[cfg(any(test, feature = "test-profile"))]
     pub fn press(&self, _: &str, _: Command) -> bool {
         false
     }
+}
+
+#[cfg(any(test, not(feature = "test-profile")))]
+fn send(session: &Session, command: Command) -> bool {
+    let answer = ask(|tx| {
+        match command {
+            Command::Previous => session.TrySkipPreviousAsync(),
+            Command::Play => session.TryPlayAsync(),
+            Command::Pause => session.TryPauseAsync(),
+            Command::Next => session.TrySkipNextAsync(),
+            Command::To(second) => {
+                let from = session.GetTimelineProperties()?.StartTime()?.Duration;
+                let place = from + i64::from(second) * SECOND;
+                session.TryChangePlaybackPositionAsync(place)
+            }
+        }?
+        .when(move |done| {
+            let _ = tx.send(done);
+        })
+    });
+    // A slow program may still do it.
+    let (done, late) = wait(answer, PATIENCE);
+    late.is_some() || done == Some(true)
 }
 
 /// What this program plays, also while another one is the current one for
@@ -273,7 +452,7 @@ pub fn of(app: &AppKey, command: Option<(String, Command)>) -> (bool, Option<Pla
         std::thread::sleep(OBEYS);
         done
     });
-    let playing = made_up().or_else(|| {
+    let playing = made_up(0).or_else(|| {
         let session = media.session(|id| belongs(id, app))?;
         media.playing(&session)
     });
@@ -309,8 +488,9 @@ fn belongs(id: &str, app: &AppKey) -> bool {
 }
 
 /// A file with a title, an artist and a program on its lines, for pictures of
-/// a test build. A fourth line stops the music.
-fn made_up() -> Option<Playing> {
+/// a test build. Words on the fourth line stop the music. Then there can be the
+/// path of a picture, and the second it is at with the number of all.
+fn made_up(side: u32) -> Option<Playing> {
     let file = std::env::var_os("NEW_WIN_TEST_MEDIA").filter(|_| cfg!(feature = "test-profile"))?;
     let text = std::fs::read_to_string(file).ok()?;
     let mut lines = text.lines().map(str::to_owned);
@@ -319,7 +499,20 @@ fn made_up() -> Option<Playing> {
         title: lines.next()?,
         artist: lines.next()?,
         program: lines.next()?,
-        commands: commands(lines.next().is_none(), |_| true),
+        commands: commands(lines.next().is_none_or(|line| line.is_empty()), |_| true),
+        cover: lines.next().filter(|_| side > 0).and_then(|file| {
+            // One picture as long as the program runs, as from a real player.
+            static KNOWN: std::sync::OnceLock<Option<Cover>> = std::sync::OnceLock::new();
+            let read = || decoded(&std::fs::read(file).ok()?, side);
+            let known = KNOWN.get_or_init(|| read().map(|picture| Cover(Arc::new(picture))));
+            known.clone()
+        }),
+        time: lines.next().filter(|_| side > 0).and_then(|line| {
+            let (at, whole) = line.split_once(' ')?;
+            let (at, whole) = (at.parse().ok()?, whole.parse().ok()?);
+            let moves = true;
+            Some(Time { at, whole, moves })
+        }),
     })
 }
 
@@ -354,6 +547,7 @@ mod tests {
             late: Some(rx),
             asked: Asked::default(),
             waited: false,
+            side: 0,
         };
         assert_eq!(media.read(), None);
         assert_eq!(media.read(), Some(None));
@@ -401,6 +595,93 @@ mod tests {
     }
 
     #[test]
+    fn the_place_goes_on_while_it_plays_and_a_broadcast_has_none() {
+        let at = |told: i64, since: i64, rate| {
+            place(
+                5 * SECOND,
+                185 * SECOND,
+                told * SECOND,
+                since * SECOND,
+                rate,
+            )
+        };
+        assert_eq!(at(65, 0, 1.0), Some((60, 180)));
+        assert_eq!(at(65, 10, 1.0), Some((70, 180)));
+        assert_eq!(at(65, 10, 2.0), Some((80, 180)));
+        assert_eq!(at(65, 1000, 1.0), Some((180, 180)));
+        // Never told when, or by a clock that was changed since.
+        assert_eq!(at(65, 400 * 366 * 86_400, 1.0), Some((60, 180)));
+        assert_eq!(at(65, -9, 1.0), Some((60, 180)));
+        assert_eq!(at(0, 0, 1.0), Some((0, 180)));
+        assert_eq!(place(0, 0, 0, 0, 1.0), None);
+        assert_eq!(place(0, i64::MAX, 0, 0, 1.0), None);
+        assert_eq!(place(i64::MIN, i64::MAX, 0, 0, 1.0), None);
+    }
+
+    #[test]
+    fn a_picture_is_read_where_the_sound_is() {
+        let mut file = b"BM".to_vec();
+        for value in [58u32, 0, 54, 40, 1, 1, 24 << 16 | 1, 0, 4, 0, 0, 0, 0] {
+            file.extend(value.to_le_bytes());
+        }
+        file.extend([1, 2, 3, 0]);
+        let _runtime = Runtime::enter().unwrap();
+        let picture = decoded(&file, 40).unwrap();
+        assert_eq!((picture.width, picture.height), (1, 1));
+        assert_eq!(picture.pixels, [1, 2, 3, 255]);
+        assert!(decoded(b"BM", 40).is_none() && decoded(b"", 40).is_none());
+    }
+
+    #[test]
+    fn a_picture_belongs_to_its_words_and_a_late_one_still_comes() {
+        let mut asked = Asked::default();
+        let read = |file: &[u8]| {
+            let pixels = file.to_vec();
+            let (width, height, source) = (1, 1, (1, 1));
+            (file != b"bad").then_some(Bitmap {
+                source,
+                width,
+                height,
+                pixels,
+            })
+        };
+        let sends = |file: &'static [u8]| {
+            move || {
+                ask(move |tx| {
+                    tx.send(Ok(file.to_vec())).unwrap();
+                    Ok(())
+                })
+            }
+        };
+        let none = || ask::<Vec<u8>>(|_| Ok(()));
+        let shown = |cover: Option<Cover>| cover.map(|cover| cover.0.pixels.clone());
+        let song = |title: &str| Some((title.to_owned(), String::new()));
+        asked.words = song("one");
+        let first = asked.cover(sends(b"1"), read);
+        assert_eq!(shown(first.clone()), Some(b"1".to_vec()));
+        assert_eq!(asked.cover(sends(b"1"), read), first, "the same thing");
+        // The next song, and a program that is slow with its picture.
+        asked.words = song("two");
+        assert_eq!(asked.cover(sends(b"1"), read), first);
+        let (tx, late) = channel();
+        assert_eq!(asked.cover(|| late, read), first);
+        tx.send(Ok(b"2".to_vec())).unwrap();
+        let second = asked.cover(|| panic!("the answer is on its way"), read);
+        assert_eq!(shown(second.clone()), Some(b"2".to_vec()));
+        for _ in 0..LOOKS {
+            asked.cover(sends(b"2"), read);
+        }
+        let asks = || panic!("it is known by now");
+        assert_eq!(asked.cover(asks, read), second);
+        // The third one has none.
+        asked.words = song("three");
+        let covers: Vec<_> = (0..LOOKS).map(|_| asked.cover(none, read)).collect();
+        assert_eq!((covers[0].clone(), &covers[4]), (second, &None));
+        asked.words = song("four");
+        assert_eq!(asked.cover(sends(b"bad"), read), None);
+    }
+
+    #[test]
     fn only_what_the_program_can_do_has_a_button() {
         use Command::*;
         assert_eq!(commands(true, |_| true), [Previous, Pause, Next]);
@@ -421,6 +702,44 @@ mod tests {
         assert_eq!(file_name("Vendor.App_1abc!App"), "");
     }
 
+    /// Only a player that PowerShell runs for this test gets any command.
+    #[test]
+    #[ignore = "needs a player of its own, run by PowerShell"]
+    fn a_real_player_shows_its_picture_and_goes_to_a_second() {
+        let _runtime = Runtime::enter().unwrap();
+        let mut media = Media::connect();
+        media.side = 38;
+        let own = |id: &str| id.to_ascii_lowercase().contains("powershell");
+        let session = media.session(own).expect("no player of PowerShell");
+        let mut read = |wait| {
+            std::thread::sleep(Duration::from_millis(wait));
+            let start = Instant::now();
+            let now = media.playing(&session).unwrap();
+            let (cover, time) = (now.cover.is_some(), now.time);
+            println!("{:?} {time:?} {cover} {:?}", now.commands, start.elapsed());
+            now
+        };
+        for _ in 0..4 {
+            read(300);
+        }
+        let first = read(0);
+        assert_eq!((&*first.title, &*first.artist), ("Test song", "Test"));
+        let picture = first.cover.clone().expect("no picture").0;
+        assert_eq!((picture.width, picture.height), (76, 76));
+        let time = first.time.expect("no time");
+        assert!(time.moves && time.whole == 60 && time.at < 40, "{time:?}");
+        let later = read(2100);
+        assert_eq!(later.cover, first.cover, "the same picture");
+        assert!(later.time.unwrap().at >= time.at + 2);
+        assert!(send(&session, Command::To(45)));
+        let there = read(1000).time.unwrap().at;
+        assert!((45..=47).contains(&there), "{there}");
+        assert!(send(&session, Command::Pause));
+        let stands = read(1000);
+        assert!(stands.commands.contains(&Command::Play));
+        assert_eq!(read(1500).time, stands.time);
+    }
+
     /// Only reads, and says nothing about what it has read.
     #[test]
     #[ignore = "asks Windows what plays now"]
@@ -428,6 +747,7 @@ mod tests {
         let _sound = super::super::audio::Audio::connect().unwrap();
         let start = Instant::now();
         let mut media = Media::connect();
+        media.side = 40;
         println!(
             "connected: {} {:?}",
             media.manager.is_some(),
@@ -439,7 +759,10 @@ mod tests {
             let took = start.elapsed();
             let named = playing.as_ref().map(|p| !p.program.is_empty());
             let buttons = playing.as_ref().map(|p| p.commands.len());
+            let cover = playing.as_ref().map(|p| p.cover.is_some());
+            let time = playing.as_ref().map(|p| p.time.is_some());
             println!("a program: {named:?}, buttons: {buttons:?}, {took:?}");
+            println!("a cover: {cover:?}, a time: {time:?}");
             assert!(took < PATIENCE * 10);
         }
         assert!(!media.press("nothing", Command::Pause));

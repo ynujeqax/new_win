@@ -20,6 +20,7 @@ use crate::workspace::{
 };
 use new_win::{
     native::{clock, shell, tasks, tray::Own},
+    taskbar::Options,
     tracking::{Background, DAYS, INTERVALS, PAGES, Store, Tracking},
     usage,
 };
@@ -61,26 +62,19 @@ const EXPIRE: Duration = Duration::from_secs(300);
 const HEAD: i32 = 38;
 const GAP: i32 = 24;
 
-/// What goes on with the processor and the graphics card on the taskbar.
-fn widgets_note(win: &Window, shown: (bool, bool)) -> &'static str {
-    match shown {
-        (false, false) => win.tr(
-            "Nothing is recorded after closing: no widget is on",
-            "Після закриття запису не буде: показники вимкнено",
-        ),
-        (true, false) => win.tr(
-            "Only the CPU is recorded after this window closes",
-            "Після закриття вікна пишеться лише процесор",
-        ),
-        (false, true) => win.tr(
-            "Only the GPU is recorded after this window closes",
-            "Після закриття вікна пишеться лише відеокарта",
-        ),
-        (true, true) => win.tr(
-            "Only CPU and GPU are recorded after this window closes",
-            "Після закриття пишуться лише процесор і відеокарта",
-        ),
+/// What goes on with the widgets on the taskbar.
+fn widgets_note(win: &Window, shown: Options) -> String {
+    let names = shown.widgets(win.uk());
+    if names.is_empty() {
+        return win
+            .tr(
+                "Nothing is recorded after closing: no widget is on",
+                "Після закриття запису не буде: показники вимкнено",
+            )
+            .into();
     }
+    let lead = win.tr("After closing it records", "Після закриття пише");
+    format!("{lead}: {}", names.join(", "))
 }
 
 /// The height of a line when both groups have a heading.
@@ -345,10 +339,10 @@ impl Manager {
     }
 
     /// The real state below the choice.
-    fn background_note(&self, win: &Window, recording: bool) -> &'static str {
+    fn background_note(&self, win: &Window, recording: bool) -> String {
         let shown = win.bar_options();
         let widgets = self.settings.data.background == Background::Widgets;
-        if self.settings.data.background == Background::Off {
+        let note = if self.settings.data.background == Background::Off {
             win.tr(
                 "Nothing is recorded after this window closes",
                 "Після закриття вікна запису не буде",
@@ -360,17 +354,18 @@ impl Manager {
             )
         } else if tasks::own_window(Surface::Bar).is_none() {
             win.tr(
-                "Needs the new_win taskbar. It is not running now.",
-                "Потрібна панель завдань new_win. Зараз вона не працює.",
+                "Needs the new_win taskbar, which is not running",
+                "Потрібна панель new_win, а вона не працює",
             )
         } else if widgets {
-            widgets_note(win, (shown.cpu, shown.gpu))
+            return widgets_note(win, shown);
         } else {
             win.tr(
                 "Short records go on after this window closes",
                 "Стислий запис триває й після закриття вікна",
             )
-        }
+        };
+        note.into()
     }
 
     fn setting_lines(&self, win: &Window) -> [(u16, Setting, bool); 8] {
@@ -410,7 +405,7 @@ impl Manager {
                 line(
                     '\u{e9d9}',
                     win.tr("Background monitoring", "Фоновий збір"),
-                    self.background_note(win, recording),
+                    &self.background_note(win, recording),
                     End::Choice(background(win, data.background).into()),
                 ),
                 true,
@@ -960,10 +955,17 @@ mod tests {
                 let mut notes = Vec::new();
                 for background in [Background::Off, Background::Widgets, Background::Adaptive] {
                     m.settings.data.background = background;
-                    notes.extend([false, true].map(|on| m.background_note(&win, on).to_owned()));
+                    notes.extend([false, true].map(|on| m.background_note(&win, on)));
                 }
-                for shown in [(false, false), (true, false), (false, true), (true, true)] {
-                    notes.push(widgets_note(&win, shown).into());
+                for on in [false, true] {
+                    let shown = Options {
+                        cpu: on,
+                        gpu: on,
+                        memory: on,
+                        network: on,
+                        ..Default::default()
+                    };
+                    notes.push(widgets_note(&win, shown));
                 }
                 for refresh in [0, 1] {
                     m.settings.data.refresh = refresh;

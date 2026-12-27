@@ -116,10 +116,8 @@ fn description(win: &Window, view: &Directory, row: usize) -> Option<String> {
     let entry = view.entry(row)?;
     let glyph = if entry.link {
         "\u{e71b}"
-    } else if entry.folder {
-        "\u{e8b7}"
     } else {
-        model::entry_icon(entry).0
+        view.icon(row)?.0
     };
     // The native caption holds the icon and four single-line fields.
     let clean = |s: String| s.replace(char::is_control, " ");
@@ -245,7 +243,7 @@ impl Hint {
         self.keyboard = false;
         self.dismiss(win);
         self.last = Some((id, msg.pt));
-        let named = (LIST..LABEL).contains(&id) || has_name(win, id);
+        let named = (LIST..LABEL).contains(&id) || id == PREVIEW || has_name(win, id);
         if hover && named && (off.is_some() || msg.hwnd == win.child(id)) {
             self.schedule(win, id, Some(msg.pt), DELAY);
         }
@@ -259,8 +257,10 @@ impl Pane {
             Beside::Thumbnail(image)
         } else if let Some(icon) = self.view.sign(row, true) {
             Beside::Icon(icon)
+        } else if self.view.is_folder(row) {
+            Beside::Folder
         } else {
-            Beside::Sign(model::entry_icon(self.view.entry(row)?).1)
+            Beside::Sign(self.view.icon(row)?.1)
         })
     }
 }
@@ -295,6 +295,17 @@ impl Files {
             return None;
         }
         let id = if id == 0 { win.focused() } else { id };
+        // A link says where it leads.
+        if id == PREVIEW {
+            let at = cursor.filter(|&pt| pt == pointer)?;
+            let (area, mut address) = controls::reader::link_at(win.child(id), at)?;
+            const MOST: usize = 90;
+            if let Some((end, _)) = address.char_indices().nth(MOST) {
+                address.truncate(end);
+                address.push('…');
+            }
+            return Some(Target::Name(area, address));
+        }
         if !(LIST..LABEL).contains(&id) {
             return self.name_target(win, id, cursor, pointer);
         }

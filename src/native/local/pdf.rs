@@ -13,8 +13,7 @@ use windows::{
 // shortcut: a page enlarged beyond this gets soft, draw the visible part
 // again if that gets noticed.
 const EDGE: f32 = 3000.;
-/// The same for the small picture of the first page.
-const COVER: f32 = image::THUMBNAIL_EDGE as f32;
+
 /// The encoder that packs nothing. The bytes only travel inside the process.
 const BMP: GUID = GUID::from_u128(0x69be8bb4_d66d_47c8_865a_ed1589433782);
 const WRONG_PASSWORD: i32 = 0x8007_052B_u32 as i32;
@@ -46,8 +45,8 @@ pub fn page(item: &Item, index: u32, cancelled: impl Fn() -> bool) -> io::Result
 }
 
 /// The first page, small.
-pub fn cover(item: &Item, cancelled: impl Fn() -> bool) -> io::Result<Page> {
-    read_item(item, |file| draw(file, 0, COVER, &cancelled))
+pub fn cover(item: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Result<Page> {
+    read_item(item, |file| draw(file, 0, edge as f32, &cancelled))
 }
 
 fn draw(file: &File, index: u32, edge: f32, cancelled: &impl Fn() -> bool) -> io::Result<Page> {

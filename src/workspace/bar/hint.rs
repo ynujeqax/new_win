@@ -11,6 +11,8 @@ use windows::{Win32::Graphics::Gdi::*, core::w};
 pub(super) const DELAY: u32 = 500;
 /// From one button to the next while a name is shown.
 pub(super) const NEXT: u32 = 100;
+/// The way over the gap between two buttons takes less.
+pub(super) const GAP: Duration = Duration::from_millis(300);
 
 pub(super) struct Hint {
     window: HWND,
@@ -113,7 +115,7 @@ impl Hint {
 
 impl Bar {
     /// What the pointer rests on. A program with windows has its preview.
-    fn hint_text(&self, win: &Window, id: u16) -> Option<String> {
+    pub(super) fn hint_text(&self, win: &Window, id: u16) -> Option<String> {
         let busy = self.busy() || self.popup.is_some() || self.held.is_some();
         if id == 0 || busy || self.below_card(win.child(id)) {
             return None;

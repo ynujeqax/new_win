@@ -16,8 +16,10 @@ use windows::{
     core::HSTRING,
 };
 mod frame;
+mod still;
 mod tags;
 mod wave;
+
 pub use tags::Tags;
 pub use wave::{BARS, wave};
 
@@ -106,6 +108,8 @@ pub struct Media {
     source: MediaSource,
     shared: Arc<Shared>,
     pub details: Details,
+    /// The file of the picture of the album, as the sound carries it.
+    art: Vec<u8>,
 }
 
 impl Drop for Media {
@@ -135,6 +139,30 @@ fn refused() -> io::Error {
     io::ErrorKind::Unsupported.into()
 }
 
+pub fn is_sound(path: &Path) -> bool {
+    kind(path) == Some(Kind::Audio)
+}
+
+/// The picture of the album that a sound carries, or one out of a video, without
+/// a player.
+pub fn cover(item: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Result<image::Thumbnail> {
+    image::check_cancelled(&cancelled)?;
+    let (kind, mime) = format(item.path()).ok_or_else(refused)?;
+    if kind == Kind::Video {
+        return still::still(item, edge, cancelled);
+    }
+    let bitmap = read_item(item, |file| {
+        apartment()?;
+        let (_, art) = tags::read(file, mime)?;
+        image::check_cancelled(&cancelled)?;
+        guarded(|| image::carried(&art, edge))
+    })?;
+    Ok(image::Thumbnail {
+        bitmap,
+        encoding: image::Encoding::default(),
+    })
+}
+
 /// Opens the file and stays paused at its start. `notify` is called from
 /// other threads when a picture, the end or a failure has to be shown.
 pub fn open(
@@ -152,6 +180,7 @@ pub fn open(
             source,
             shared: Arc::default(),
             details: Details::default(),
+            art: Vec::new(),
         };
         let player = &media.player;
         player.SetAutoPlay(false)?;
@@ -247,7 +276,7 @@ pub fn open(
         }
         if kind == Kind::Audio {
             // A file without them is as good as any other.
-            media.details.tags = tags::read(file, mime).unwrap_or_default();
+            (media.details.tags, media.art) = tags::read(file, mime).unwrap_or_default();
         }
         Ok(media)
     })
@@ -266,6 +295,12 @@ fn codec(subtype: &HSTRING) -> String {
 }
 
 impl Media {
+    /// The picture of the album, no larger than this. It is given only once.
+    pub fn art(&mut self, edge: u32) -> Option<image::Bitmap> {
+        let file = std::mem::take(&mut self.art);
+        guarded(|| image::carried(&file, edge)).ok()
+    }
+
     fn read_details(&self, play: &MediaPlaybackItem) -> io::Result<Details> {
         let session = self.player.PlaybackSession()?;
         let duration = span(session.NaturalDuration()?);
@@ -355,7 +390,9 @@ impl Media {
             }
         } else if ended {
             // Windows does not move in a file of unknown length.
+            let speed = self.speed();
             self.player.SetSource(&self.player.Source()?)?;
+            self.set_speed(speed)?;
         }
         Ok(self.player.Play()?)
     }
@@ -392,6 +429,24 @@ impl Media {
 
     pub fn set_volume(&self, share: f64) -> io::Result<()> {
         Ok(self.player.SetVolume(share.clamp(0., 1.))?)
+    }
+
+    /// How fast it plays. The voices keep their pitch.
+    pub fn speed(&self) -> f64 {
+        let rate = self.player.PlaybackSession().and_then(|s| s.PlaybackRate());
+        rate.unwrap_or(1.)
+    }
+
+    pub fn set_speed(&self, rate: f64) -> io::Result<()> {
+        Ok(self.player.PlaybackSession()?.SetPlaybackRate(rate)?)
+    }
+
+    /// The picture of this moment as large as the video itself.
+    pub fn still(&self) -> io::Result<image::Bitmap> {
+        let video = self.details.video.as_ref().ok_or_else(refused)?;
+        let frame = self.shared.frame.lock();
+        let mut frame = frame.map_err(|_| io::ErrorKind::Other)?;
+        Ok(frame.whole(&self.player, (video.width, video.height))?)
     }
 
     /// The size of the picture on screen. Every next picture has it. Its

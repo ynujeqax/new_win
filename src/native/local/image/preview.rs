@@ -137,6 +137,21 @@ impl Picture {
         Ok(out)
     }
 
+    /// The share of the pixels that look different, from 0 to 1. Nothing for
+    /// images of different sizes. A photo that was saved again has a few steps
+    /// of a colour almost everywhere, which nobody can see.
+    pub fn differs(&self, other: &Self) -> Option<f64> {
+        const SEEN: u8 = 16;
+        let size = |b: &Bitmap| (b.source, b.width, b.height);
+        if size(&self.bitmap) != size(&other.bitmap) {
+            return None;
+        }
+        let [own, other] = [self, other].map(|p| p.bitmap.pixels.as_chunks::<4>().0);
+        let seen = |(a, b): (&[u8; 4], &[u8; 4])| (0..3).any(|n| a[n].abs_diff(b[n]) >= SEEN);
+        let count = own.iter().zip(other).filter(|&pair| seen(pair)).count();
+        Some(count as f64 / own.len().max(1) as f64)
+    }
+
     /// Only use the overview when both dimensions still shrink. In
     /// particular, never enlarge its pixels to supply a 1:1 view.
     pub fn raster(&self, width: u32, height: u32) -> &Bitmap {
@@ -186,6 +201,53 @@ pub fn thumbnail_item(
         let length = file.metadata()?.len();
         load(file, length, &ext, Room::Cover(edge), &cancelled)
     })
+}
+
+/// The first picture that lies in a folder, for the folder itself, or that of
+/// its first sound or video. A file that is hidden, or that Windows would have
+/// to fetch first, is not read.
+pub fn cover(folder: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Result<Thumbnail> {
+    /// Enough for the pictures behind a few documents. The rest is not looked at.
+    const SEEN: usize = 256;
+    const TRIED: usize = 3;
+    const BYTES: u64 = 24 * 1024 * 1024;
+    /// An icon would only be a blur.
+    const LEAST: u32 = 96;
+
+    folder.verify().map_err(|_| io::ErrorKind::InvalidData)?;
+    let mut left = TRIED;
+    let mut other = None;
+    for child in fs::read_dir(folder.path())?.take(SEEN) {
+        check_cancelled(&cancelled)?;
+        let child = child?;
+        if left == 0 {
+            break;
+        }
+        if other.is_none() && media::kind(&child.path()).is_some() {
+            other = Item::enumerated(&child, false).ok();
+        }
+        if extension(&child.path()).is_none()
+            || !child.metadata()?.is_file()
+            || !(1..=BYTES).contains(&child.metadata()?.len())
+        {
+            continue;
+        }
+        let Ok(item) = Item::enumerated(&child, false) else {
+            continue;
+        };
+        left -= 1;
+        match thumbnail_item(&item, edge, &cancelled) {
+            Ok(found) if found.bitmap.source.0.min(found.bitmap.source.1) >= LEAST => {
+                folder.verify().map_err(|_| io::ErrorKind::InvalidData)?;
+                return Ok(found);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+            _ => {}
+        }
+    }
+    let found = media::cover(&other.ok_or(io::ErrorKind::NotFound)?, edge, &cancelled)?;
+    folder.verify().map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(found)
 }
 
 fn prepare(file: &File, ext: &str, cancelled: &impl Fn() -> bool) -> io::Result<Picture> {

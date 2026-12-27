@@ -21,12 +21,13 @@ use windows::{
             Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
         },
         System::{
+            DataExchange::{GlobalAddAtomW, GlobalDeleteAtom, GlobalGetAtomNameW},
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
             Threading::*,
         },
         UI::{Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
     },
-    core::{BOOL, PCWSTR, Result, s, w},
+    core::{BOOL, HSTRING, PCWSTR, Result, s, w},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +206,30 @@ impl Target {
         }
     }
 
+    /// The window that the user works in, also when a dialog of it is in front.
+    pub fn front() -> Option<Self> {
+        let window = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
+        Self::capture(window).filter(|front| front.window().is_some())
+    }
+
+    /// Whether it stays above the windows of all programs.
+    pub fn above(&self) -> bool {
+        self.existing().is_some_and(|window| {
+            let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
+            WINDOW_EX_STYLE(style).contains(WS_EX_TOPMOST)
+        })
+    }
+
+    /// Windows refuses for a program that runs as administrator.
+    pub fn keep_above(&self, on: bool) -> bool {
+        let place = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        // A program that does not answer must not hold the bar.
+        let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        self.window().is_some_and(|window| {
+            unsafe { SetWindowPos(window, Some(place), 0, 0, 0, 0, still) }.is_ok()
+        })
+    }
+
     pub fn pid(&self) -> u32 {
         self.pid
     }
@@ -291,6 +316,8 @@ pub const COUNT_DOWN: u32 = WM_APP + 60;
 pub const SETTINGS_CHANGED: u32 = WM_APP + 42;
 pub const LOCATIONS_CHANGED: u32 = WM_APP + 46;
 pub const PINS_CHANGED: u32 = WM_APP + 47;
+/// Start has added a reminder.
+pub const REMINDERS_CHANGED: u32 = WM_APP + 61;
 /// Start is about to come (0) and is there with the next frame (1).
 pub const WITH_START: u32 = WM_APP + 55;
 /// See `starting`.
@@ -337,6 +364,10 @@ pub fn notify_locations() {
 /// Start has changed the programs pinned to the taskbar.
 pub fn notify_pins() {
     notify(PINS_CHANGED, &[Surface::Bar.class()]);
+}
+
+pub fn notify_reminders() {
+    notify(REMINDERS_CHANGED, &[Surface::Bar.class()]);
 }
 
 fn notify(message: u32, classes: &[PCWSTR]) {
@@ -389,10 +420,33 @@ pub fn bars_below(hwnd: HWND) {
 }
 
 /// Asks the bar to count down so many seconds. False without a bar.
-pub fn start_timer(seconds: u32) -> bool {
+pub fn start_timer(seconds: u32, name: &str) -> bool {
     own_window(Surface::Bar).is_some_and(|bar| {
-        unsafe { PostMessageW(Some(bar), COUNT_DOWN, WPARAM(seconds as usize), LPARAM(0)) }.is_ok()
+        // The bar may run in another process, which can read an atom.
+        // Windows takes at most 255 letters.
+        let name: String = name.chars().take(100).collect();
+        let atom = match name.is_empty() {
+            true => 0,
+            false => unsafe { GlobalAddAtomW(&HSTRING::from(name)) },
+        };
+        let (seconds, atom) = (WPARAM(seconds as usize), LPARAM(atom as isize));
+        unsafe { PostMessageW(Some(bar), COUNT_DOWN, seconds, atom) }.is_ok()
     })
+}
+
+/// The name of a timer that came with `COUNT_DOWN`.
+pub fn timer_name(atom: LPARAM) -> String {
+    let mut text = [0; 256];
+    // Smaller numbers are no names but numbers.
+    let atom = u16::try_from(atom.0).ok().filter(|&atom| atom >= 0xc000);
+    let Some(atom) = atom else {
+        return String::new();
+    };
+    unsafe {
+        let len = GlobalGetAtomNameW(atom, &mut text) as usize;
+        GlobalDeleteAtom(atom);
+        String::from_utf16_lossy(&text[..len])
+    }
 }
 
 /// Start calls a bar that has hidden itself, so that it is painted in time.

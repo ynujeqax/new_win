@@ -4,11 +4,12 @@ pub mod results;
 use super::{
     App,
     appearance::Appearance,
-    calculation::{self, Calculation},
+    calculation::{self, About, Calculation},
     commands::{self, Command, Hit},
     groups::{Group, Pin},
+    reminders::{self, Reminder},
     search::{Index, Match, Reason, alias_match},
-    settings::Settings,
+    settings::{Language, Settings},
     timer,
     web::Site,
 };
@@ -29,6 +30,23 @@ pub enum Escape {
     Close,
 }
 
+/// What the bar does for the query later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Later {
+    Timer(timer::Asked),
+    Reminder(Reminder),
+}
+
+impl Later {
+    fn parse(query: &str) -> Option<Self> {
+        let timer = timer::parse(query).map(Self::Timer);
+        timer.or_else(|| {
+            let now = reminders::Moment::now()?;
+            reminders::parse(query, now).map(Self::Reminder)
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Slot<'a> {
     App {
@@ -45,8 +63,8 @@ pub enum Slot<'a> {
     Command(Command, Reason),
     /// The query itself is an address.
     Site(&'a Site),
-    /// The query asks for a countdown of so many seconds.
-    Timer(u32),
+    /// The query asks for a countdown or to be reminded.
+    Timer(&'a Later),
 }
 impl<'a> Slot<'a> {
     pub fn app(self) -> Option<&'a App> {
@@ -152,7 +170,7 @@ pub struct Menu {
     #[cfg(windows)]
     windows: Vec<Task>,
     site: Option<Site>,
-    timer: Option<u32>,
+    timer: Option<Later>,
     catalog: bool,
     descending: bool,
     query: String,
@@ -262,7 +280,7 @@ impl Menu {
             self.path = super::paths::Query::parse(&query).transpose();
         }
         self.site = Site::parse(&query);
-        self.timer = timer::parse(&query);
+        self.timer = Later::parse(&query);
         self.query = query;
         self.selection = Default::default();
         self.search_page = 0;
@@ -327,6 +345,19 @@ impl Menu {
         }
     }
 
+    /// The answer is the time in another city, or so long from now.
+    pub fn runs(&self) -> bool {
+        matches!(&self.timer, Some(Later::Reminder(_)))
+            || matches!(&self.calculation, Some(Ok(a)) if matches!(a.about, About::Time(_)))
+    }
+
+    pub fn next_minute(&mut self) {
+        if self.runs() {
+            self.timer = Later::parse(&self.query);
+            self.search();
+        }
+    }
+
     fn search(&mut self) {
         #[cfg(windows)]
         if self.path.is_some() {
@@ -336,8 +367,18 @@ impl Menu {
             self.clamp_pages();
             return;
         }
-        self.calculation = calculation::evaluate(&self.query, self.settings.language)
-            .filter(|answer| answer.is_ok() || self.site.is_none());
+        let language = self.settings.language;
+        self.calculation = calculation::evaluate(&self.query, language)
+            .filter(|answer| answer.is_ok() || self.site.is_none())
+            .or_else(|| super::colors::answer(&self.query).map(Ok));
+        #[cfg(windows)]
+        if self.calculation.is_none() && !self.query.is_empty() {
+            let uk = language == Language::Ukrainian;
+            let now = crate::native::clock::local(uk);
+            let day = now.and_then(|now| super::dates::answer(&self.query, uk, now.today));
+            let other = day.or_else(|| super::cities::answer(&self.query, uk));
+            self.calculation = other.map(Ok);
+        }
         self.matches = if self.calculation.is_some() || self.view() == View::Home {
             Vec::new()
         } else if self.view() == View::Catalog {
@@ -583,7 +624,7 @@ impl Menu {
             #[cfg(windows)]
             Hit::Window(m) => Slot::Window(self.windows.get(m.index)?, m.reason),
             Hit::Site => Slot::Site(self.site.as_ref()?),
-            Hit::Timer => Slot::Timer(self.timer?),
+            Hit::Timer => Slot::Timer(self.timer.as_ref()?),
         })
     }
 

@@ -204,17 +204,7 @@ fn desktop(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
             right: r.right,
             bottom: r.top + p(148),
         };
-        let ink = match (over, t.contrast) {
-            (true, true) => t.selected_text,
-            (true, _) => t.text,
-            _ => t.muted,
-        };
-        if over && t.contrast {
-            block(dc, place, p(8), t.selected);
-        } else if over {
-            block(dc, place, p(8), rgba(0xffffff1f));
-        }
-        sign(dc, place, "\u{e711}", t, p(14), ink);
+        close(dc, place, over, t.muted, t, dpi);
         // A short name stays where it is, a long one makes room.
         let width = crate::ink::measure(font, &node.label).map_or(0, |(w, _)| w);
         if width > r.right - r.left - p(56) {
@@ -222,6 +212,24 @@ fn desktop(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         }
     }
     label(dc, name, &node.label, font, ink, DT_CENTER);
+}
+
+/// The cross on a card, whether the pointer is on it, and its colour if not.
+fn close(dc: HDC, place: RECT, over: bool, quiet: COLORREF, t: &Theme, dpi: u32) {
+    let p = |n| pixels(n, dpi);
+    let ink = match (over, t.contrast) {
+        (true, true) => t.selected_text,
+        (true, _) => t.text,
+        _ => quiet,
+    };
+    if over && t.contrast {
+        block(dc, place, p(8), t.selected);
+        // The card itself may have the same colour.
+        crate::ink::ring(dc, place, p(8), p(1), ink);
+    } else if over {
+        block(dc, place, p(8), rgba(0xffffff1f));
+    }
+    sign(dc, place, "\u{e711}", t, p(14), ink);
 }
 
 fn tile(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
@@ -354,7 +362,12 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             let edge = t.edge(shade::STATUS_LINE);
             crate::ink::framed(dc, r, p(corner::BUTTON), t.fill(shade::VIEW), edge);
         }
-        Style::Cell { on, dead, .. } => {
+        Style::Cell { .. } | Style::Paint { .. } | Style::Stroke(_) => {
+            let (on, dead) = match node.style {
+                Style::Cell { on, dead, .. } => (on, dead),
+                Style::Paint { on, .. } => (on, false),
+                _ => (false, false),
+            };
             let round = p(corner::CELL);
             // Under the pointer it must not look like the chosen one.
             let chosen = t.contrast && (on || state.down && !dead);
@@ -379,8 +392,39 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 let (gap, ring) = if chosen { (p(2), ink) } else { (0, t.accent) };
                 crate::ink::ring(dc, inset(r, gap), round - 2 * gap, p(2), ring);
             }
+            let middle = |w: i32, h: i32| {
+                let (left, top) = ((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2);
+                RECT {
+                    left,
+                    top,
+                    right: left + w,
+                    bottom: top + h,
+                }
+            };
+            if let Style::Paint { color, .. } = node.style {
+                // Black has an edge too.
+                let edge = if t.contrast { ink } else { rgba(0xffffff3d) };
+                return crate::ink::framed(dc, middle(p(18), p(18)), p(18), rgb(color), edge);
+            }
+            if let Style::Stroke(thick) = node.style {
+                return block(dc, middle(p(18), p(thick)), p(thick), ink);
+            }
+            if node
+                .label
+                .starts_with(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
+            {
+                return sign(dc, r, &node.label, t, p(16), ink);
+            }
             let font = if on { t.caption } else { t.note };
             label(dc, r, &node.label, font, ink, DT_CENTER);
+        }
+        Style::Sheet => {
+            if let Some(sheet) = &node.sheet {
+                sheet.draw(dc, r);
+            }
+            if state.focus {
+                crate::ink::ring(dc, inset(r, p(1)), 0, p(2), t.accent);
+            }
         }
         Style::Land => {
             crate::ink::framed(dc, r, p(14), t.fill(0xffffff09), t.accent);
@@ -420,7 +464,11 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             block(dc, r, p(12), t.field);
             crate::ink::ring(dc, r, p(12), p(2), t.accent);
         }
-        Style::Window(mark, current) => {
+        Style::Window {
+            mark,
+            current,
+            cross,
+        } => {
             let (round, chosen) = (p(18), current && t.contrast);
             if chosen {
                 block(dc, r, round, t.selected);
@@ -457,14 +505,32 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 bottom: r.top + p(34),
                 ..r
             };
-            let faint = if t.contrast { ink } else { t.faint };
-            label(dc, head, &node.value, t.small, faint, DT_RIGHT);
-            let end = if node.value.is_empty() { 0 } else { p(18) };
+            if state.hot {
+                let place = RECT {
+                    left: r.right - p(28),
+                    top: r.top + p(6),
+                    right: r.right - p(6),
+                    bottom: r.top + p(28),
+                };
+                let quiet = if chosen { ink } else { t.muted };
+                close(dc, place, cross, quiet, t, dpi);
+            } else {
+                let faint = if t.contrast { ink } else { t.faint };
+                label(dc, head, &node.value, t.small, faint, DT_RIGHT);
+            }
+            let free = node.value.is_empty() && !state.hot;
+            let end = if free { 0 } else { p(18) };
             let head = RECT {
                 right: head.right - end,
                 ..head
             };
             label(dc, head, &node.label, t.small, ink, DT_LEFT);
+        }
+        Style::Cover => {
+            if let Some(art) = &node.art {
+                crate::ink::picture(dc, r, p(12), &art.0, true);
+            }
+            crate::ink::ring(dc, r, p(12), p(1), t.edge(0xffffff29));
         }
         Style::Shot => {
             if let Some(art) = &node.art {
@@ -487,13 +553,37 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             };
             label(dc, words, &node.detail, t.note, t.text, DT_LEFT);
         }
+        Style::Digits(quiet) => {
+            let ink = if quiet { t.muted } else { t.text };
+            super::super::paint::digits(dc, r, &node.label, t.number, ink, DT_LEFT);
+        }
+        Style::Left(left) => {
+            use super::super::timers::Left;
+            let (share, color) = match left {
+                Left::Runs(share) => (share, t.accent),
+                Left::Paused(share) => (share, t.edge(0xffffff73)),
+                Left::Over => (10_000, t.edge(0xffca89ff)),
+            };
+            let round = r.bottom - r.top;
+            block(dc, r, round, t.fill(0xffffff1f));
+            if t.contrast {
+                crate::ink::ring(dc, r, round, 1, t.text);
+            }
+            let wide = ((r.right - r.left) * i32::from(share) + 5_000) / 10_000;
+            if wide > 0 {
+                let right = r.left + wide.max(round);
+                block(dc, RECT { right, ..r }, round, color);
+            }
+        }
+        Style::Keys => t.caps(dc, r, &node.label, dpi),
         Style::Progress(now) => {
             let line = (r.left, r.top, r.right - r.left, r.bottom - r.top);
             super::super::paint::progress(dc, line, now, t, t.text, 0xffffff1e);
         }
         Style::Meter(value) => {
-            let count = (26 * i32::from(value) + 50) / 100;
-            for i in 0..26 {
+            const BARS: i32 = 28;
+            let count = (BARS * i32::from(value) + 50) / 100;
+            for i in 0..BARS {
                 let left = r.left + p(i * 8);
                 let bar = RECT {
                     left,
@@ -520,6 +610,15 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 let right = right.max(r.left + round);
                 block(dc, RECT { right, ..r }, round, t.accent);
             }
+        }
+        Style::Curve(color) => {
+            let floor = RECT {
+                top: r.bottom - p(1),
+                ..r
+            };
+            block(dc, floor, 0, t.edge(0xffffff15));
+            let ink = if t.contrast { t.text } else { rgb(color) };
+            crate::ink::plot(dc, r, (0, r.right - r.left), &node.runs, ink, 1.5);
         }
         Style::Slider(value) => {
             let cy = (r.top + r.bottom) / 2;
@@ -574,7 +673,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         node.style,
         Style::Row { current: true, .. }
             | Style::Layout { current: true, .. }
-            | Style::Copied(_, true)
+            | Style::Copied(_, true, _)
     );
     let selected = t.contrast && (current || state.hot || state.down);
     let base = if selected { t.selected } else { t.bg };
@@ -593,6 +692,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Insert
         | Style::Thumb
         | Style::Icon
+        | Style::Cover
         | Style::Card
         | Style::Plate
         | Style::Track
@@ -601,16 +701,35 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Push
         | Style::Field
         | Style::Shot
-        | Style::Window(..)
+        | Style::Sheet
+        | Style::Paint { .. }
+        | Style::Stroke(_)
+        | Style::Window { .. }
         | Style::Search(_)
+        | Style::Digits(_)
+        | Style::Left(_)
+        | Style::Keys
         | Style::Progress(_)
         | Style::Meter(_)
         | Style::Bar(_)
+        | Style::Curve(_)
         | Style::Slider(_) => return figure(dc, r, node, t, dpi, &state),
         _ => {
             ground(dc, r, node, t, dpi, &state, current);
             match node.style {
                 Style::Heading => (t.heading, ink, DT_LEFT),
+                Style::Title(open) => {
+                    let wide = crate::ink::measure(t.heading, &node.label).map_or(0, |(w, _)| w);
+                    r.left += p(8);
+                    let arrow = RECT {
+                        left: r.left + wide + p(7),
+                        right: r.left + wide + p(21),
+                        ..r
+                    };
+                    let mark = if open { "\u{e70e}" } else { "\u{e70d}" };
+                    sign(dc, arrow, mark, t, p(13), muted);
+                    (t.heading, ink, DT_LEFT)
+                }
                 Style::Weekday => (t.tiny, faint, DT_CENTER),
                 Style::Glyph(side) | Style::Tool(side) => {
                     let color = match node.style {
@@ -746,7 +865,11 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     }
                     (t.strong, ink, DT_LEFT)
                 }
-                Style::Copied(mark, _) => {
+                Style::Prose(offset) => {
+                    let (font, line) = (t.body, p(20));
+                    return crate::ink::paragraph(dc, r, &node.label, font, ink, line, p(offset));
+                }
+                Style::Copied(mark, _, over) => {
                     let place = RECT {
                         left: r.left + p(8),
                         top: r.top + p(8),
@@ -760,7 +883,30 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                         }
                         None => sign(dc, place, mark, t, p(18), soft),
                     }
-                    let end = if node.value.is_empty() { 14 } else { 40 };
+                    // The words leave room for the eye, so they stay the same
+                    // under the pointer.
+                    let end = if node.value.is_empty() { 42 } else { 70 };
+                    if state.hot || state.focus {
+                        let right = r.right - p(end - 34);
+                        let top = (r.top + r.bottom - p(28)) / 2;
+                        let place = RECT {
+                            left: right - p(28),
+                            top,
+                            right,
+                            bottom: top + p(28),
+                        };
+                        let ink = match (over, t.contrast) {
+                            (true, true) => t.selected_text,
+                            (true, _) => t.text,
+                            _ => muted,
+                        };
+                        if over && t.contrast {
+                            crate::ink::ring(dc, place, p(corner::ROW), p(1), ink);
+                        } else if over {
+                            block(dc, place, p(corner::ROW), rgba(0xffffff1f));
+                        }
+                        sign(dc, place, "\u{e890}", t, p(16), ink);
+                    }
                     if !node.value.is_empty() {
                         let place = RECT {
                             left: r.right - p(34),
@@ -790,23 +936,30 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                 }
                 Style::Choice
                 | Style::Entry(_)
+                | Style::Below(_)
                 | Style::Fold(..)
                 | Style::Brief(_)
                 | Style::Listed(_) => {
                     let mark = match node.style {
                         Style::Entry(mark)
+                        | Style::Below(mark)
                         | Style::Fold(mark, _)
                         | Style::Brief(mark)
                         | Style::Listed(mark) => Some(mark),
                         _ => None,
                     };
+                    // The side of the sign, its room and where the name begins.
+                    let (side, room, name) = match node.style {
+                        Style::Below(_) => (18, 24, 42),
+                        _ => (16, 18, 36),
+                    };
                     if let Some(mark) = mark {
                         let icon = RECT {
                             left: r.left + p(10),
-                            right: r.left + p(28),
+                            right: r.left + p(10 + room),
                             ..r
                         };
-                        sign(dc, icon, mark, t, p(16), soft);
+                        sign(dc, icon, mark, t, p(side), soft);
                     }
                     let end = match node.style {
                         Style::Listed(_) => 12,
@@ -826,7 +979,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                         sign(dc, arrow, point, t, p(14), faint);
                     }
                     let full = RECT {
-                        left: r.left + p(if mark.is_some() { 36 } else { 8 }),
+                        left: r.left + p(if mark.is_some() { name } else { 8 }),
                         right: r.right - p(end),
                         ..r
                     };
@@ -902,26 +1055,42 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     current,
                     selected: chosen,
                     adjacent,
+                    noted,
                 } => {
-                    let cx = (r.left + r.right) / 2;
-                    let cy = (r.top + r.bottom) / 2;
-                    let circle = RECT {
-                        left: cx - p(DISC / 2),
-                        top: cy - p(DISC / 2),
-                        right: cx + p(DISC / 2),
-                        bottom: cy + p(DISC / 2),
-                    };
-                    if current {
-                        let fill = if t.contrast { t.selected } else { accent };
-                        block(dc, circle, p(DISC), fill);
-                    } else if chosen {
-                        crate::ink::ring(dc, circle, p(DISC), p(2), accent);
+                    let round = disc(r, node, t, dpi);
+                    chosen_disc(dc, round, (current, chosen), t, dpi, &state);
+                    if noted {
+                        // Between the number and the edge of the disc.
+                        let (side, middle) = (p(4), (round.left + round.right) / 2);
+                        let dot = RECT {
+                            left: middle - side / 2,
+                            top: round.bottom - p(8),
+                            right: middle - side / 2 + side,
+                            bottom: round.bottom - p(8) + side,
+                        };
+                        let color = match current {
+                            true if t.contrast => t.selected_text,
+                            true => rgb(0x1c1c1c),
+                            false => accent,
+                        };
+                        block(dc, dot, side, color);
                     }
                     match (current, adjacent) {
                         (true, _) if t.contrast => (t.value, t.selected_text, DT_CENTER),
                         (true, _) => (t.value, rgb(0x1c1c1c), DT_CENTER),
                         (_, true) => (t.body, tone(rgb(0x868686)), DT_CENTER),
                         _ => (t.body, ink, DT_CENTER),
+                    }
+                }
+                Style::Period {
+                    current,
+                    selected: chosen,
+                } => {
+                    chosen_disc(dc, disc(r, node, t, dpi), (current, chosen), t, dpi, &state);
+                    match current {
+                        true if t.contrast => (t.value, t.selected_text, DT_CENTER),
+                        true => (t.value, rgb(0x1c1c1c), DT_CENTER),
+                        false => (t.body, ink, DT_CENTER),
                     }
                 }
                 _ => return,
@@ -932,6 +1101,52 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
 }
 
 /// The fill of a chosen row, what the pointer adds to it, and the focus.
+/// The disc of a day in the middle of its place, and a longer one for the name
+/// of a month or a year.
+fn disc(r: RECT, node: &Item, t: &Theme, dpi: u32) -> RECT {
+    let p = |n| pixels(n, dpi);
+    let half = match node.style {
+        Style::Period { .. } => {
+            let wide = crate::ink::measure(t.value, &node.label).map_or(0, |(w, _)| w);
+            (wide / 2 + p(14)).min((r.right - r.left) / 2)
+        }
+        _ => p(DISC / 2),
+    };
+    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    RECT {
+        left: cx - half,
+        top: cy - p(DISC / 2),
+        right: cx + half,
+        bottom: cy + p(DISC / 2),
+    }
+}
+
+/// Full for today, a ring for what is chosen.
+fn chosen_disc(
+    dc: HDC,
+    shape: RECT,
+    (current, chosen): (bool, bool),
+    t: &Theme,
+    dpi: u32,
+    state: &State,
+) {
+    let p = |n| pixels(n, dpi);
+    if current {
+        let fill = if t.contrast { t.selected } else { t.accent };
+        block(dc, shape, p(DISC), fill);
+        // The ground with it lies below.
+        if let Some(veil) = state.veil().filter(|_| !t.contrast) {
+            block(dc, shape, p(DISC), veil);
+        }
+    } else if chosen {
+        let ink = match t.contrast && (state.hot || state.down) {
+            true => t.selected_text,
+            false => t.accent,
+        };
+        crate::ink::ring(dc, shape, p(DISC), p(2), ink);
+    }
+}
+
 fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, current: bool) {
     let p = |n| pixels(n, dpi);
     let active = state.hot || state.down;
@@ -955,9 +1170,11 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
             bottom: r.bottom - p(1),
             ..r
         },
+        Style::Day { .. } | Style::Period { .. } => disc(r, node, t, dpi),
         _ => r,
     };
     let round = p(match node.style {
+        Style::Day { .. } | Style::Period { .. } => DISC,
         Style::Row { .. } | Style::Device(_) | Style::Copied(..) => 20,
         Style::Layout { .. } => 18,
         Style::Plain(_) => 16,
@@ -987,9 +1204,9 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
             true => t.selected_text,
             false => t.accent,
         };
-        // The number of a day fills its place, so the ring goes around it.
+        // Today is a full disc, so the ring goes around it.
         let gap = match node.style {
-            Style::Day { .. } => 0,
+            Style::Day { .. } | Style::Period { .. } => -p(4),
             _ => p(2),
         };
         crate::ink::ring(dc, inset(shape, gap), round - 2 * gap, p(2), color);
@@ -1031,6 +1248,18 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
         focus: frame.keyboard && pressed.0 & ODS_FOCUS.0 != 0,
         down: pressed.0 & ODS_SELECTED.0 != 0,
     };
+    // It covers all of its place, and somebody draws on it right now.
+    if let Some((v, ctrl)) = node.filter(|(v, _)| v.style == Style::Sheet) {
+        item(
+            dst,
+            area,
+            v,
+            t,
+            dpi,
+            state(v, ctrl.hwndItem, ctrl.itemState),
+        );
+        return true;
+    }
     let complete = Cell::new(matches!(scope, Scope::Page(_)));
     let paint = |dc| {
         let quiet = |v: &Item, r| item(dc, r, v, t, dpi, State::default());
@@ -1122,7 +1351,14 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
 /// True when the picture has every button of the panel in it.
 pub(super) fn draw(dst: HDC, scope: Scope) -> bool {
     controls::themed(|t, dpi, hover| {
-        FRAME.with_borrow_mut(|f| render(dst, scope, f, t, dpi, hover))
+        let panel = match scope {
+            Scope::Page(panel) => panel,
+            Scope::Button(ctrl) => unsafe { GetParent(ctrl.hwndItem) }.unwrap_or_default(),
+        };
+        FRAMES.with_borrow_mut(|all| {
+            let frame = all.get_mut(&(panel.0 as isize));
+            frame.is_some_and(|f| render(dst, scope, f, t, dpi, hover))
+        })
     })
 }
 
@@ -1249,6 +1485,7 @@ mod tests {
                             current: true,
                             selected: true,
                             adjacent: false,
+                            noted: false,
                         },
                         "20",
                     )
@@ -1280,7 +1517,7 @@ mod tests {
             );
             assert_eq!(image.sample(w / 2, h / 2 - p(13)), accent);
             assert_ne!(image.sample(w / 2, h / 2 - p(18)), accent);
-            assert_ne!(image.sample(w / 2, 0), accent);
+            assert_ne!(image.sample(w / 2, h / 2 - p(19)), accent);
             frame.keyboard = true;
             render(
                 image.destination(),
@@ -1290,7 +1527,7 @@ mod tests {
                 dpi,
                 0,
             );
-            assert_eq!(image.sample(w / 2, 0), accent);
+            assert_eq!(image.sample(w / 2, h / 2 - p(19)), accent);
             assert_eq!(image.sample(w / 2, h / 2 - p(13)), accent);
         }
     }

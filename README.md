@@ -5,7 +5,7 @@
 <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/media/en/hero-small-still.webp">
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/hero-still.webp">
 <source media="(max-width: 600px)" srcset="docs/media/en/hero-small.webp">
-<img alt="A short film of new_win: Start opens and finds Blender after a typo, a timer counts down on the taskbar, Files shows a list, a gallery and a quick look, a screenshot waits on a card, Alt+Tab shows all windows, a copied text is found by a word, Task Manager names the app that keeps a file open" src="docs/media/en/hero.webp" width="100%">
+<img alt="A short film of new_win: Start opens and finds Blender after a typo, a timer counts down on the taskbar, Files shows a list, a gallery, a quick look and a map of a folder, a screenshot gets an arrow, a frame and words, Alt+Tab shows all windows, a copied text is found by a word, a card over the taskbar names the busiest programs, Task Manager names the app that keeps a file open" src="docs/media/en/hero.webp" width="100%">
 </picture>
 </p>
 
@@ -16,9 +16,9 @@
 <p align="center">Free and open source, for 64-bit Windows 11. No Windows file is changed: close the bar and everything is as it was.</p>
 
 <p align="center">
-<a href="https://github.com/ynujeqax/new_win/releases/latest/download/new_win-setup-x64.exe"><img alt="Download the installer, 15 MB" src="docs/media/en/get-setup.webp" height="52"></a>
+<a href="https://github.com/ynujeqax/new_win/releases/latest/download/new_win-setup-x64.exe"><img alt="Download the installer, 17 MB" src="docs/media/en/get-setup.webp" height="52"></a>
 &nbsp;
-<a href="https://github.com/ynujeqax/new_win/releases/latest/download/new_win.exe"><img alt="Download only the program, 13 MB" src="docs/media/en/get-exe.webp" height="52"></a>
+<a href="https://github.com/ynujeqax/new_win/releases/latest/download/new_win.exe"><img alt="Download only the program, 15 MB" src="docs/media/en/get-exe.webp" height="52"></a>
 </p>
 
 <p align="center">
@@ -31,25 +31,62 @@
 
 <p align="center"><sub>The films on this page are put together from pictures of the real windows of new_win with made-up files. Windows of other programs in them are drawn. They show what is there, not how fast it is. <a href="docs/media/en/hero.mp4?raw=true">Download the first one as MP4</a></sub></p>
 
-## New in 2.2
+## New in 2.4
 
-The taskbar took over four more things from Windows: the list of what you copied, <kbd>Alt</kbd> <kbd>Tab</kbd>, new screenshots and the volume sign. Start finds open windows, opens sites and sets a timer.
+Draw on a new screenshot: arrows, frames, numbers, words and a cover for what is private. Crop it, move a mark or give it another colour. Nothing has to be opened first, the pencil is on the card of the screenshot.
 
 <p align="center">
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-tab-still.webp">
-<img alt="Alt+Tab shows large pictures of all windows. The choice moves from one to the next, and a typed word leaves only the window with the coffee shop" src="docs/media/en/new-tab.webp" width="100%">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-draw-still.webp">
+<img alt="A screenshot is opened from its card. An arrow, a frame, two numbers and words are drawn on it, a part is covered and the edges are cropped" src="docs/media/en/new-draw.webp" width="100%">
 </picture>
 </p>
 
 <p align="center">
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-copies-still.webp">
-<img alt="What you copied, found by a word. The list of copies is searched and Enter pastes the text into a chat" src="docs/media/en/new-copies.webp" width="408">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-map-still.webp">
+<img alt="A map of a folder shows what takes the room. A click goes into a folder, Backspace goes back" src="docs/media/en/new-map.webp" width="408">
 </picture>
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-shot-still.webp">
-<img alt="A new screenshot waits on a card above the taskbar and is saved with a button" src="docs/media/en/new-shot.webp" width="408">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-compare-still.webp">
+<img alt="Two pictures lie one above the other, and the line between them is pulled" src="docs/media/en/new-compare.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-minute-still.webp">
+<img alt="A card over the taskbar shows the last minute of the processor, the graphics card and the memory with the busiest programs" src="docs/media/en/new-minute.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-remind-still.webp">
+<img alt="remind me tomorrow at 10 to call Ann, typed into Start, becomes a reminder and later a card" src="docs/media/en/new-remind.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-sound-still.webp">
+<img alt="The sound panel with the cover, the time and a line to go to any place of the song" src="docs/media/en/new-sound.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-above-still.webp">
+<img alt="A picture from a screenshot stays above the windows, gets smaller with the wheel and is moved" src="docs/media/en/new-above.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-towns-still.webp">
+<img alt="The time in Tokyo, New York and London below the calendar" src="docs/media/en/new-towns.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-link-still.webp">
+<img alt="A copied link with a code for the camera of a phone" src="docs/media/en/new-link.webp" width="408">
+</picture>
+</p>
+
+<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed since 2.1</b></a></p>
+
+## Start
+
+Press the Windows key and type. Apps, files, settings and sums share one field, and nothing you type leaves the computer.
+
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-ask-still.webp">
+<img alt="The time in Tokyo, the date in 45 days and a colour with its other ways to write it" src="docs/media/en/new-ask.webp" width="408">
 </picture>
 <picture>
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-timer-still.webp">
@@ -60,30 +97,9 @@ The taskbar took over four more things from Windows: the list of what you copied
 <img alt="An open window is found in Start by a word of its title" src="docs/media/en/new-window.webp" width="408">
 </picture>
 <picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-volume-still.webp">
-<img alt="The volume sign above the taskbar in the style of new_win" src="docs/media/en/new-volume.webp" width="408">
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/start-site-still.webp">
+<img alt="github.com typed into Start opens the site" src="docs/media/en/start-site.webp" width="408">
 </picture>
-<picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-media-still.webp">
-<img alt="Pause, previous and next above the button of a player" src="docs/media/en/new-media.webp" width="408">
-</picture>
-<picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-light-still.webp">
-<img alt="A light runs below a program until it opens" src="docs/media/en/new-light.webp" width="408">
-</picture>
-<picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-signs-still.webp">
-<img alt="Signs for the microphone and the camera with the name of the app that uses them" src="docs/media/en/new-signs.webp" width="408">
-</picture>
-</p>
-
-<p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed in 2.2.1</b></a></p>
-
-## Start
-
-Press the Windows key and type. Apps, files, settings and sums share one field, and nothing you type leaves the computer.
-
-<p align="center">
 <picture>
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/start-sum-still.webp">
 <img alt="Sums, worked out while you type. A sum typed into Start with its result" src="docs/media/en/start-sum.webp" width="408">
@@ -105,7 +121,10 @@ Press the Windows key and type. Apps, files, settings and sums share one field, 
 - Pinned apps, folders and groups on as many pages as you need.
 - Of several apps that match, the one you open more often stands first. The count stays on this computer, and there is none when app launch tracking is off in the privacy settings of Windows.
 - File search only in the folders you allow. The list of names is kept in memory only.
-- Open windows are found by a word of their title, `github.com` opens the site, and `timer 10` counts down on the taskbar.
+- Open windows are found by a word of their title, `github.com` opens the site, and `timer 10 tea` counts down on the taskbar.
+- `time in Tokyo`, `in 45 days`, `until 1 September` and `#8a7cff` have an answer at once.
+- `remind me tomorrow at 10 to call Ann` sets a reminder: once, every day, on weekdays or every week.
+- The menu of a program also has *Uninstall…*.
 - A web search starts only when you press its button, in Google, Bing or DuckDuckGo.
 
 ## Files
@@ -120,6 +139,14 @@ Tabs, up to four folders side by side, colour labels and a gallery. Space opens 
 </p>
 
 <p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-gallery-still.webp">
+<img alt="The gallery shows a picture of a video, the first page of a PDF, the cover of a song and the first picture of a folder" src="docs/media/en/new-gallery.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-page-still.webp">
+<img alt="A Markdown file opens as a page with headings, check boxes and a table" src="docs/media/en/new-page.webp" width="408">
+</picture>
 <img alt="Side by side, two to four folders. Two folders next to each other in one window" src="docs/media/en/files-split.webp" width="408">
 <img alt="Labels and types at a glance. Search results with colour labels" src="docs/media/en/files-find.webp" width="408">
 <picture>
@@ -138,6 +165,10 @@ Tabs, up to four folders side by side, colour labels and a gallery. Space opens 
 <summary><b>More about Files</b></summary>
 
 - **All commands** are in one window with <kbd>F1</kbd>: type a word or the keys, press <kbd>Enter</kbd>.
+- **A map of a folder** with <kbd>Space</kbd>: more room gives a larger rectangle, a click goes deeper.
+- **Compare** two chosen files with <kbd>Space</kbd>: a line to pull between two pictures, what was added and what is gone in two texts.
+- **The player** shows the cover, plays from half the speed to twice as fast and saves a picture of a video.
+- **Save a copy** of pictures as JPEG, PNG or in half the size. The copy does not tell the place or the camera.
 - **Copying** can be paused, shows the time left and goes on after a crash. A finished copy can be compared with its original. Moves, renames, labels and deletions can be taken back with <kbd>Ctrl</kbd> <kbd>Z</kbd>.
 - **Archives:** opens ZIP, 7Z, RAR and TAR (also GZ, BZ2, XZ and ZST), makes ZIP, 7Z and TAR, asks for the password of a protected ZIP and can test an archive for damage.
 - **Labels** (approved, review, draft, source) stay with a file when it is renamed or moved. The file itself is not changed.
@@ -146,8 +177,8 @@ Tabs, up to four folders side by side, colour labels and a gallery. Space opens 
 - **All but these:** <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> selects everything that is not selected now.
 - **Two folders side by side:** <kbd>Ctrl</kbd> <kbd>F5</kbd> copies to the other one, <kbd>Ctrl</kbd> <kbd>F6</kbd> moves there, and what differs can be selected.
 - **Origin and SHA-256** of a file in its properties, where a downloaded file can also be marked as trusted.
-- **Paste** of copied text or a picture makes a file of it. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> opens a closed tab again, and in a new window the tabs of the last one.
-- **The address** knows names too: `Downloads` opens that folder, `cmd` starts the program in the current one.
+- **Paste** of copied text or a picture makes a file of it. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> opens a closed tab again, and in a new window the tabs of the last one. The middle button of the mouse opens a folder in a tab behind and closes a tab, <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>9</kbd> go to a tab by its number. The menu of a tab duplicates it or closes the others.
+- **The address** knows names too: `Downloads` opens that folder, `cmd` starts the program in the current one. The arrow between its parts lists the folders beside, and files dropped on a part go there.
 - **Sizes of folders**, counted on request, with the largest items first.
 - **Order and view** (a list or a gallery) are kept for every folder together with all folders in it.
 - **Rename many** files by a pattern, with a look at the new names before anything happens.
@@ -201,6 +232,8 @@ Fourteen pages, and each answers one question: what is running, what starts with
 | Windows settings | How should Windows itself look and behave? |
 | Settings | How to measure and what to keep |
 
+- **Who was busy at that moment?** Point at a chart in Performance, and the programs that worked the most then are listed.
+- **What can this mean?** System info explains blue screens and failures and says what to do first.
 - **Search** for processes takes several words: a name, a publisher, a command, a PID or a port like `:8080`.
 - **The process of a window:** drag the aim to a window, or choose the window from a list.
 - **Hold <kbd>Ctrl</kbd>** and the list of processes stands still.
@@ -215,6 +248,48 @@ Fourteen pages, and each answers one question: what is running, what starts with
 
 Open windows, pinned apps, tray icons, language, network, sound and the calendar. It takes the place of the Windows taskbar while it runs. With it come the list of what you copied, large pictures of windows on <kbd>Alt</kbd> <kbd>Tab</kbd> and a card for a new screenshot. Each of the three can be left to Windows in the settings.
 
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-tab-still.webp">
+<img alt="Alt+Tab shows large pictures of all windows. The choice moves from one to the next, and a typed word leaves only the window with the coffee shop" src="docs/media/en/new-tab.webp" width="100%">
+</picture>
+</p>
+
+<p align="center">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-copies-still.webp">
+<img alt="What you copied, found by a word. The list of copies is searched and Enter pastes the text into a chat" src="docs/media/en/new-copies.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-shot-still.webp">
+<img alt="A new screenshot waits on a card above the taskbar and is saved with a button" src="docs/media/en/new-shot.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-program-still.webp">
+<img alt="The wheel over the button of a player changes only its volume" src="docs/media/en/new-program.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-volume-still.webp">
+<img alt="The volume sign above the taskbar in the style of new_win" src="docs/media/en/new-volume.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-media-still.webp">
+<img alt="Pause, previous and next above the button of a player" src="docs/media/en/new-media.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-timers-still.webp">
+<img alt="A list of two timers above the taskbar with their names and a pause" src="docs/media/en/new-timers.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-light-still.webp">
+<img alt="A light runs below a program until it opens" src="docs/media/en/new-light.webp" width="408">
+</picture>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-signs-still.webp">
+<img alt="Signs for the microphone and the camera with the name of the app that uses them" src="docs/media/en/new-signs.webp" width="408">
+</picture>
+</p>
+
 <p align="center"><img alt="The calendar, the sound panel and quick settings above the taskbar" src="docs/media/en/panels.webp" width="100%"></p>
 
 <p align="center">
@@ -223,6 +298,23 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 <img alt="A keyboard on which the keys of new_win go down one after another: Win opens Start, Win+E Files, Win+V the list of copies, Alt+Tab all windows, Print Screen a screenshot, Win+A quick settings, Ctrl+Shift+Esc Task Manager" src="docs/media/en/keyboard.webp" width="100%">
 </picture>
 </p>
+
+<details>
+<summary><b>More about the taskbar</b></summary>
+
+- **Load on the taskbar:** the CPU, the GPU, the memory in use and the speed of the network, each with its own switch. Rest the mouse on one to see its last minute and the three programs that take the most. A click opens its chart.
+- **What you copied** can be shown by kind, and <kbd>Space</kbd> opens a page with the whole text, picture or list of files. There you can paste it in one line, in the other keyboard layout, or a link without tracking. The page of a link has a code for your phone.
+- **On a screenshot** there are also a pencil and a marker, and a picture from the list of copies can be drawn on in the same way.
+- **Above the others:** any window with <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd> or the menu of its button, and any picture from a screenshot or the list of copies.
+- **Alt+Tab:** type a part of a title or press a digit. <kbd>Delete</kbd>, the cross and the middle button of the mouse close a window.
+- **Reminders** come once, every day, on weekdays or every week. A card appears at that minute and waits for you.
+- **Timers:** several at once, with names, a pause and more minutes.
+- **The calendar** goes to any month or year at once and shows the time in up to three other cities.
+- **Sound** has the cover, the time and a line to go to any place of a song, for players that tell Windows about them.
+- **Hiding:** always, or only when a window needs the place. While the bar is hidden, the name of a new keyboard layout is shown for a moment.
+- **All keys** are on one page of *Taskbar settings*.
+
+</details>
 
 <details>
 <summary><b>Keys that open new_win while its bar runs</b></summary>
@@ -237,6 +329,8 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 | <kbd>Win</kbd> <kbd>V</kbd> | What was copied: texts, links, colours, files and pictures |
 | <kbd>Alt</kbd> <kbd>Tab</kbd> | Large live pictures of all windows, with a search |
 | <kbd>Print Screen</kbd> | Choosing a part of the screen. The picture waits on a card above the taskbar |
+| <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> | A magnifier. A click copies the colour of that point |
+| <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd> | The window stays above the others, or no longer |
 | <kbd>Win</kbd> <kbd>1</kbd> to <kbd>9</kbd> | An app of the bar by its place |
 | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>1</kbd> to <kbd>9</kbd> | One more window of this app |
 | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Its last window, then the next one with each press |
@@ -301,7 +395,7 @@ To check a download, compare its SHA-256 with the one in the [release](https://g
 Get-FileHash .\new_win-setup-x64.exe
 ```
 
-**To update**, open the newest installer, your settings stay. From 2.2.1 on there is also *Check for updates* in the settings of Task Manager.
+**To update**, open the newest installer, your settings stay. From 2.4 on there is also *Check for updates* in the settings of Task Manager.
 
 **To go back**, right-click the bar, open *Taskbar settings* and choose the last row, *Switch back to the Windows taskbar*. new_win asks once more, then the Windows taskbar returns. To remove everything, use *Installed apps* in Windows settings.
 
@@ -317,7 +411,7 @@ Get-FileHash .\new_win-setup-x64.exe
 - *Show in folder* of some programs still opens Explorer.
 - HEIC, AVIF and JPEG XL pictures are listed without a preview. So is an SVG drawing with text, masks, patterns or filters in it: no picture is better than a wrong one.
 - A real phone, OneDrive folders and display scales between 125 and 175 % have not been tested by hand.
-- Some things that are new in 2.2.1 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
+- Some things that are new since 2.1 have not been checked under real conditions. [Here is the list](CHANGELOG.md#not-tested-yet).
 - The interface has two languages: English, which it starts with, and Ukrainian. The gear in Start changes it later.
 
 Found something else? [Tell me about it](https://github.com/ynujeqax/new_win/issues/new). If new_win is useful to you, a star helps others find it.

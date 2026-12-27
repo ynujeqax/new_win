@@ -175,7 +175,7 @@ fn order(old: &[&str], new: &[&str]) -> Result<Vec<usize>, Vec<usize>> {
 /// What happened to the items.
 #[derive(Debug, Default)]
 pub struct Report {
-    pub renamed: usize,
+    pub done: usize,
     /// The old names of the others.
     pub failed: Vec<(String, io::Error)>,
 }
@@ -230,7 +230,7 @@ pub fn rename(folder: &Path, sources: &[Source], names: &[String]) -> (Report, U
     for n in order {
         let from = sources[n].path();
         if old[n] == names[n] {
-            report.renamed += 1;
+            report.done += 1;
             continue;
         }
         let to = folder.join(&names[n]);
@@ -247,7 +247,7 @@ pub fn rename(folder: &Path, sources: &[Source], names: &[String]) -> (Report, U
             report.failed.push((old[n].to_owned(), plain(error)));
             continue;
         }
-        report.renamed += 1;
+        report.done += 1;
         let Ok(stamp) = after else {
             undo.incomplete = true;
             continue;

@@ -373,7 +373,7 @@ fn display(sheet: &mut Sheet, panel: &Panel) -> Option<String> {
         Plug::Usb => "USB",
     });
     sheet.add(("Connection", "Під’єднання"), plug.map(str::to_owned));
-    sheet.add(("Scale", "Масштаб"), panel.scale.map(|n| format!("{n}%")));
+    sheet.add(("Scale", "Масштаб"), panel.scale.map(|n| win.percent(n)));
     let color = panel.bits.map(|n| {
         let hdr = match panel.hdr {
             Some(true) => win.tr(", HDR on", ", HDR увімкнено"),

@@ -156,9 +156,13 @@ impl History {
     }
 
     pub fn expire(&mut self, now: u64, days: u64) {
-        // A clock that was wrong for a while must not leave rows for ever.
+        // A clock that was wrong for a while must not leave rows for ever. When
+        // most rows are ahead of it, it is wrong now and they are right.
+        let ahead = |hour: u64| hour > now + 24;
+        let count = self.hours.keys().filter(|(hour, _)| ahead(*hour)).count();
+        let late = count * 2 > self.hours.len();
         self.hours
-            .retain(|(hour, _), _| *hour + days * 24 > now && *hour <= now + 24);
+            .retain(|(hour, _), _| *hour + days * 24 > now && (late || !ahead(*hour)));
         while self.hours.len() > ROWS {
             self.hours.pop_first();
         }
@@ -353,8 +357,19 @@ mod tests {
         assert_eq!(data.first(), Some(900));
         data.expire(1000 + 720, DAYS);
         assert_eq!(data.first(), Some(1023));
-        // The clock went back by more than a day.
-        data.expire(900, DAYS);
+        // The clock went back by more than a day, and what it leaves goes when
+        // it is right again.
+        data.record(100, c, focus(1));
+        let all = data.hours.len();
+        data.expire(100, DAYS);
+        assert_eq!(data.hours.len(), all);
+        data.expire(1024, DAYS);
+        assert_eq!((data.hours.len(), data.first()), (all - 1, Some(1023)));
+        // It was far ahead for a while.
+        data.record(9000, c, focus(1));
+        data.expire(1024, DAYS);
+        assert_eq!(data.hours.len(), all - 1);
+        data.expire(1024 + 720, DAYS);
         assert!(data.is_empty());
         data.paused = true;
         data.record(900, a, focus(1));

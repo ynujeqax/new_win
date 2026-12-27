@@ -167,7 +167,7 @@ fn live_gallery_ranges_and_toggle_keep_the_same_native_control() -> Result<()> {
     assert_eq!(names(&win, &f), ["a.txt", "b.pdf"]);
     key(&win, &mut f, VK_CONTROL, VK_A)?;
     assert_eq!(names(&win, &f).len(), 4);
-    f.event(&win, Event::Button(GALLERY))?;
+    f.event(&win, Event::Button(crate::workspace::files::VIEW_LIST))?;
     drain(&win, &mut f)?;
     assert_eq!(win.child(LIST), list);
     assert_eq!(send(list, LVM_GETVIEW, 0, 0), LV_VIEW_DETAILS as isize);

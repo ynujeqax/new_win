@@ -496,15 +496,15 @@ impl Manager {
         }
     }
 
-    /// The keyboard has come to the volumes. They have no header that could
-    /// show it before one of them is chosen.
-    pub(in crate::workspace::manager) fn choose_first_volume(&mut self, win: &Window) {
-        let page = self.page(Storage);
+    /// The keyboard has come to a list without a header that could show it
+    /// before one of the lines is chosen.
+    pub(in crate::workspace::manager) fn choose_first(&mut self, win: &Window, section: Section) {
+        let page = self.page(section);
         if page.index().is_none()
             && let Some(first) = page.lines.first()
         {
             page.selected = Some(first.key.clone());
-            self.render_section(win, Storage);
+            self.render_section(win, section);
         }
     }
 
@@ -584,7 +584,7 @@ fn health_words(win: &Window, health: &Health) -> (String, u32) {
     } else {
         (win.tr("Good", "Добрий"), sign::GOOD)
     };
-    (format!("{word}, {}%", health.left), color)
+    (format!("{word}, {}", win.percent(health.left)), color)
 }
 
 #[cfg(test)]

@@ -180,7 +180,16 @@ impl Files {
             }
             .into()
         });
-        menu.head(&pane.shown_name(win, &self.places), note, Picture::Folder);
+        let picture = if pane.on_drive_root() {
+            Picture::Glyph(pane.location_icon(), 0xdfdfdf)
+        } else {
+            Picture::Folder(model::folder_mark(&pane.location.path).0)
+        };
+        menu.head(
+            &pane.shown_name(win, &self.places, &self.drives),
+            note,
+            picture,
+        );
         menu.sub(win.tr("New", "Створити"), 0, self.create_rows(win))
             .mark("\u{e8f4}");
         self.folder_changes(win, &mut menu);
@@ -267,7 +276,8 @@ impl Files {
                 false => kind,
             };
             let picture = if entry.folder {
-                Picture::Folder
+                let mark = pane.view.icon(row).map_or("", |(mark, _)| mark);
+                Picture::Folder(mark)
             } else if let Some(image) = pane
                 .view
                 .thumbnail(row)
@@ -335,6 +345,10 @@ impl Files {
             size,
             Picture::Glyph("\u{e8c8}", 0xc0c0c0),
         );
+        if self.chosen_pair().is_some() {
+            self.look_command(win, &mut menu);
+            menu.separator();
+        }
         self.change_commands(win, &mut menu, false, LABEL_ROWS);
         self.size_command_row(win, &mut menu);
         self.properties_command(win, &mut menu);
@@ -402,6 +416,7 @@ impl Files {
                     self.run_command(win, &shown.programs, id, place, path);
                 }
             }
+            copies::ROWS..copies::ROWS_END => self.copy_pictures(win, command - copies::ROWS),
             operations::NEW_FOLDER => self.create_chosen(win, command, &shown.kinds),
             id if commands::is_kind(id) => self.create_chosen(win, id, &shown.kinds),
             id => self.action(win, id),

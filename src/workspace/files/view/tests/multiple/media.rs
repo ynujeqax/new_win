@@ -1,4 +1,5 @@
 use super::{
+    gallery::drain,
     picture::{canvas, choose, finish},
     *,
 };
@@ -13,7 +14,7 @@ use windows::Win32::{
 };
 
 #[path = "../../../../../../tests/fixtures/media.rs"]
-mod samples;
+pub(super) mod samples;
 
 fn player(f: &Files) -> &Player {
     canvas(f).player.get().expect("no player")
@@ -125,6 +126,41 @@ fn a_video_of_unknown_length_and_picture_says_so_and_plays_its_sound() -> Result
 }
 
 #[test]
+fn a_sound_shows_the_picture_of_its_album_in_the_gallery_and_the_player() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("album")?;
+    let art = samples::square(200, [255, 0, 0]);
+    fs::write(sample.0.join("d.mp3"), samples::album(&[], &art))?;
+    fs::write(sample.0.join("e.mp3"), samples::mp3(&[]))?;
+    fs::write(sample.0.join("f.avi"), samples::avi(64, 48, 20))?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    let shown = |f: &Files, name: &str| {
+        let view = &f.pane().view;
+        let row = (0..view.len()).find(|&n| view.entry(n).unwrap().name == *name);
+        view.cover(row.unwrap()).is_some()
+    };
+    drain(&mut f, &win);
+    assert!(!shown(&f, "d.mp3"));
+    f.switch_view(&win, true);
+    f.event(&win, Event::GalleryViewport)?;
+    drain(&mut f, &win);
+    assert!(shown(&f, "d.mp3") && !shown(&f, "e.mp3"));
+    // A video has a picture of its own.
+    assert!(shown(&f, "f.avi"));
+    // The list names the sounds with their sign.
+    f.switch_view(&win, false);
+    assert!(!shown(&f, "d.mp3"));
+    show(&mut f, &win, "d.mp3");
+    assert!(player(&f).art.is_some());
+    let place = win.placed(PIC_PLAY);
+    f.key_with_modifiers(&win, VK_ESCAPE, PICTURE, Modifiers::default());
+    show(&mut f, &win, "e.mp3");
+    assert!(player(&f).art.is_none());
+    assert_eq!(win.placed(PIC_PLAY), place);
+    Ok(())
+}
+
+#[test]
 fn a_video_fills_the_screen_and_escape_first_leaves_it() -> Result<()> {
     let (sample, win, mut f) = Sample::open("video")?;
     // Long enough not to end by itself while other tests hold the processor.
@@ -179,17 +215,89 @@ fn a_video_fills_the_screen_and_escape_first_leaves_it() -> Result<()> {
     until(&mut f, &win, "playing again", |f| player(f).playing.get());
     // They hide by themselves after a while without the mouse.
     f.show_controls(&win, true);
-    assert!(win.filled() && !controls::cursor(PICTURE));
+    assert!(win.filled() && !controls::cursor(win.child(PICTURE)));
     f.show_controls(&win, false);
-    assert!(controls::cursor(PICTURE) && !win.tab_stop(PIC_PLAY));
+    assert!(controls::cursor(win.child(PICTURE)) && !win.tab_stop(PIC_PLAY));
     press(&mut f, VK_ESCAPE, PICTURE);
-    assert!(!win.filled() && !controls::cursor(PICTURE));
+    assert!(!win.filled() && !controls::cursor(win.child(PICTURE)));
     press(&mut f, VK_ESCAPE, PICTURE);
     assert!(f.preview.is_none());
     assert_eq!(
         unsafe { SetThreadExecutionState(ES_CONTINUOUS) },
         ES_CONTINUOUS
     );
+    Ok(())
+}
+
+#[test]
+fn a_file_plays_faster_and_the_next_one_as_fast() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("speed")?;
+    fs::write(sample.0.join("d.wav"), samples::wav(20))?;
+    fs::write(sample.0.join("e.avi"), samples::avi(64, 48, 20))?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    show(&mut f, &win, "d.wav");
+    assert_eq!(win.value(PIC_SPEED), "Speed 1×    [  ]");
+    assert!(!win.tab_stop(PIC_SHOT));
+    let press = |f: &mut Files, key| {
+        f.key_with_modifiers(&win, key, PICTURE, Modifiers::default());
+    };
+    let speeds = |f: &Files| (f.speed, player(f).media.speed());
+    f.event(&win, Event::Button(PIC_SPEED))?;
+    assert_eq!(speeds(&f), (1.25, 1.25));
+    for _ in 0..4 {
+        press(&mut f, VK_OEM_6);
+    }
+    assert_eq!(speeds(&f), (2., 2.));
+    // After the fastest one the button starts from the slowest.
+    f.event(&win, Event::Button(PIC_SPEED))?;
+    assert_eq!(speeds(&f), (0.5, 0.5));
+    press(&mut f, VK_OEM_4);
+    press(&mut f, VK_OEM_6);
+    assert_eq!(win.value(PIC_SPEED), "Speed 0.75×    [  ]");
+    press(&mut f, VK_ESCAPE);
+    show(&mut f, &win, "e.avi");
+    assert_eq!(speeds(&f), (0.75, 0.75));
+    Ok(())
+}
+
+#[test]
+fn a_picture_of_a_video_is_chosen_one_by_one_and_saved_beside_it() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("shot")?;
+    fs::write(sample.0.join("d.avi"), samples::avi(64, 48, 20))?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    show(&mut f, &win, "d.avi");
+    let drawn = |f: &Files| player(f).media.with_frame(|b| (b.width, b.height));
+    until(&mut f, &win, "a picture", |f| drawn(f).is_some());
+    let press = |f: &mut Files, key| {
+        f.key_with_modifiers(&win, key, PICTURE, Modifiers::default());
+    };
+    // Ten pictures make a second here.
+    let at = |f: &Files, ms| player(f).media.position() == Duration::from_millis(ms);
+    for (key, ms) in [
+        (VK_OEM_COMMA, 0),
+        (VK_OEM_PERIOD, 100),
+        (VK_OEM_PERIOD, 200),
+        (VK_OEM_COMMA, 100),
+    ] {
+        press(&mut f, key);
+        until(&mut f, &win, "one picture on", |f| at(f, ms));
+    }
+    let size = drawn(&f);
+    for name in ["d 0-00.png", "d 0-00 (2).png"] {
+        press(&mut f, VK_S);
+        until(&mut f, &win, "saved", |_| {
+            win.value(PIC_SHOT).starts_with("The picture is saved")
+        });
+        let file = fs::read(sample.0.join(name))?;
+        assert_eq!(file[16..24], [0, 0, 0, 64, 0, 0, 0, 48]);
+        f.event(&win, Event::Timer(COPIED_TIMER))?;
+        assert!(win.value(PIC_SHOT).starts_with("Save this picture"));
+    }
+    assert_eq!(drawn(&f), size);
+    press(&mut f, VK_ESCAPE);
+    assert_eq!(fs::read_dir(&sample.0)?.count(), 7);
     Ok(())
 }
 
@@ -201,7 +309,8 @@ fn details_describe_sounds_videos_and_documents_without_a_preview() -> Result<()
     fs::write(sample.0.join("f.pdf"), document::PAGES)?;
     fs::write(sample.0.join("g.mp3"), "no sound here")?;
     let tags = [(b"TIT2", "Night"), (b"TPE1", "Orbit"), (b"TALB", "Tone")];
-    fs::write(sample.0.join("l.mp3"), samples::mp3(&tags))?;
+    let art = samples::square(200, [255, 0, 0]);
+    fs::write(sample.0.join("l.mp3"), samples::album(&tags, &art))?;
     fs::write(sample.0.join("h.md"), "one\r\ntwo\r\n")?;
     fs::write(sample.0.join("i.nw-unknown-type"), "data")?;
     fs::write(sample.0.join("k.zip"), "not an archive")?;
@@ -228,7 +337,12 @@ fn details_describe_sounds_videos_and_documents_without_a_preview() -> Result<()
     };
     let sound = about(&mut f, "d.wav")?;
     assert_eq!(sound, ["20\u{a0}sec", "8\u{a0}kHz", "16\u{a0}bits", "Mono"]);
+    assert!(f.about.as_ref().unwrap().cover.is_none());
+    let place = win.placed(DETAIL_THUMB);
     about(&mut f, "l.mp3")?;
+    // The picture of the album takes the place of the sign, nothing moves.
+    assert!(f.about.as_ref().unwrap().cover.is_some());
+    assert_eq!(win.placed(DETAIL_THUMB), place);
     let fields: Vec<_> = (DETAIL_PIXELS..DETAIL_APP)
         .map(|id| win.value(id))
         .collect();

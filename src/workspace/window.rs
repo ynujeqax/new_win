@@ -116,7 +116,7 @@ pub enum Event {
     Displays,
     Reveal,
     /// Start asks for a timer of so many seconds.
-    CountDown(u32),
+    CountDown(u32, String),
     /// There is something else in the clipboard.
     Copied,
     Navigation,
@@ -125,6 +125,9 @@ pub enum Event {
     Glass,
     LocationsChanged,
     PinsChanged,
+    RemindersChanged,
+    /// A letter for a panel of the bar without a field.
+    Typed(u16),
     Dismiss(HWND),
     Scroll(HWND, i16),
     Button(u16),
@@ -140,6 +143,11 @@ pub enum Event {
     GalleryViewport,
     /// A folder in the address was clicked.
     Crumb(PathBuf),
+    /// The arrow before this folder in the address was clicked, or the mark of
+    /// the folders that did not fit. It is at this place of the screen.
+    Beside(Option<PathBuf>, RECT),
+    /// A link in a text was clicked.
+    Link(u16, String),
     Column(u16, usize),
     /// The header of the first column was dragged to the place of the second.
     ColumnMoved(u16, usize, usize),
@@ -764,9 +772,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_SYSCOMMAND if !bar && w.0 & 0xfff0 == SC_KEYMENU as usize && l.0 == 32 => {
                 emit(Event::Context(chrome::APP, None));
             }
+            // The frame of a field has the pointer of its text.
+            WM_SETCURSOR if !bar && w.0 == hwnd.0 as usize && l.0 as u16 == HTCLIENT as u16 => {
+                let mut at = POINT::default();
+                let _ = GetCursorPos(&mut at);
+                let _ = ScreenToClient(hwnd, &mut at);
+                if let Some(field) = chrome::field_at(hwnd, at) {
+                    let own = Some(WPARAM(field.0 as usize));
+                    return SendMessageW(field, msg, own, Some(l));
+                }
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
             WM_SETCURSOR if !bar && !manager && l.0 as u16 == HTCLIENT as u16 => {
                 let child = HWND(w.0 as *mut _);
-                if child != hwnd && controls::cursor(GetDlgCtrlID(child) as u16) {
+                if child != hwnd && controls::cursor(child) {
                     return LRESULT(1);
                 }
                 return DefWindowProcW(hwnd, msg, w, l);
@@ -979,8 +998,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             tasks::SETTINGS_CHANGED => emit(Event::Preferences),
             tasks::LOCATIONS_CHANGED if !bar && !manager => emit(Event::LocationsChanged),
             tasks::PINS_CHANGED if bar => emit(Event::PinsChanged),
+            tasks::REMINDERS_CHANGED if bar => emit(Event::RemindersChanged),
             tasks::REVEAL_BAR if bar => emit(Event::Reveal),
-            tasks::COUNT_DOWN if bar => emit(Event::CountDown(w.0 as u32)),
+            tasks::COUNT_DOWN if bar => emit(Event::CountDown(w.0 as u32, tasks::timer_name(l))),
             tasks::WITH_START if bar && w.0 == 0 => emit(Event::WithStart),
             // Here and not in the loop, or it would miss the frame of Start.
             tasks::WITH_START if bar => {
@@ -2827,6 +2847,29 @@ impl Window {
     pub fn why(&self, error: &io::Error) -> String {
         message::reason(error, self.uk())
     }
+    /// A title, some lines and what follows from them. The action is one step
+    /// that can help.
+    pub fn explain(&self, (title, body, note): (&str, &str, &str), action: Option<&str>) -> bool {
+        self.finish_page();
+        if cfg!(test) {
+            return false;
+        }
+        message::show(
+            Some(self.handle),
+            &Message {
+                title,
+                body,
+                note,
+                mark: Mark::Information,
+                action: action.map(|label| message::Action {
+                    label,
+                    danger: false,
+                }),
+                dismiss: self.tr("Close", "Закрити"),
+            },
+        )
+    }
+
     pub fn error(&self, text: &str) {
         if cfg!(test) {
             return;
@@ -2959,6 +3002,61 @@ impl Window {
             emit(Event::Travel(back, Some(msg.pt)));
         }
         ours
+    }
+
+    /// The whole frame of a field takes the presses for its text, which is
+    /// lower than the frame.
+    fn enter_field(&self, msg: &mut MSG) {
+        let press = matches!(
+            msg.message,
+            WM_LBUTTONDOWN
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONDBLCLK
+                | WM_MBUTTONUP
+        );
+        if msg.message == WM_MOUSELEAVE {
+            let mut at = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut at);
+                let _ = ScreenToClient(self.handle, &mut at);
+            }
+            // From the text the mouse can come to the frame around it.
+            if chrome::field_at(self.handle, at).is_none() {
+                controls::address::follow(None);
+            }
+        }
+        if !press && msg.message != WM_MOUSEMOVE {
+            return;
+        }
+        let mut at = POINT {
+            x: i32::from(msg.lParam.0 as i16),
+            y: i32::from((msg.lParam.0 >> 16) as i16),
+        };
+        let field = (msg.hwnd == self.handle)
+            .then(|| chrome::field_at(self.handle, at))
+            .flatten();
+        if let Some(field) = field {
+            let mut area = RECT::default();
+            unsafe {
+                MapWindowPoints(
+                    Some(self.handle),
+                    Some(field),
+                    std::slice::from_mut(&mut at),
+                );
+                let _ = GetClientRect(field, &mut area);
+            }
+            at.x = at.x.clamp(0, (area.right - 1).max(0));
+            at.y = at.y.clamp(0, (area.bottom - 1).max(0));
+        }
+        if !press {
+            controls::address::follow(Some((field.unwrap_or(msg.hwnd), at.x)));
+        } else if let Some(field) = field {
+            msg.hwnd = field;
+            msg.lParam = LPARAM((at.y << 16 | at.x & 0xffff) as isize);
+        }
     }
 
     /// Two quick presses on a button of the bar, or on one that is made for
@@ -3196,6 +3294,7 @@ impl Window {
                 if self.side_button(&msg) {
                     continue;
                 }
+                self.enter_field(&mut msg);
                 self.focus_marks(&msg);
                 if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && self.keyboard(screen, &msg)
                 {
@@ -3226,7 +3325,10 @@ impl Window {
                         | WM_MBUTTONDOWN
                         | WM_MBUTTONUP
                 ) || (self.surface == Surface::Files
-                    && matches!(msg.message, WM_LBUTTONDBLCLK | WM_MOUSEWHEEL))
+                    && matches!(
+                        msg.message,
+                        WM_LBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL
+                    ))
                 {
                     let id = if msg.hwnd == self.handle {
                         0

@@ -95,9 +95,9 @@ impl Files {
         win.draw_button(
             TILE_SIZE,
             &format!(
-                "{}: {}%",
+                "{}: {}",
                 win.tr("Size of the pictures", "Розмір мініатюр"),
-                value / 10
+                win.percent(value / 10)
             ),
             Button {
                 count: value as usize,

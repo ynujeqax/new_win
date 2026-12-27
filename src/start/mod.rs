@@ -1,7 +1,12 @@
 //! Behavior shared by keyboard, pointer and accessibility actions.
 pub mod appearance;
 pub mod calculation;
+#[cfg(windows)]
+pub mod cities;
+pub mod colors;
 pub mod commands;
+#[cfg(windows)]
+pub mod dates;
 pub mod groups;
 pub mod history;
 pub mod menu;
@@ -11,6 +16,8 @@ pub mod names;
 pub mod often;
 #[cfg(windows)]
 pub mod paths;
+#[cfg(windows)]
+pub mod reminders;
 pub mod reorder;
 #[cfg(windows)]
 pub mod scope;

@@ -125,6 +125,64 @@ fn round_controls_have_the_same_edge_however_they_are_painted() {
         .unwrap();
 }
 
+/// The folder under a card is copied from the display, where a control can
+/// still wait for its turn.
+#[test]
+fn no_blank_control_gets_into_the_picture_under_a_card() {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::InvalidateRect,
+        Graphics::Gdi::{FillRect, GetDC, GetStockObject, HBRUSH, ReleaseDC, WHITE_BRUSH},
+    };
+    let work = || {
+        let root = std::env::temp_dir().join(format!("nw-blank-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut win = Window::isolated(Surface::Files).unwrap();
+        let mut f = Files::new(&mut win, root.clone(), Vec::new()).unwrap();
+        win.resize_hidden(1000, 640).unwrap();
+        win.unhide();
+        f.layout(&win);
+        f.initial_read(&win, None, None);
+        for _ in 0..20 {
+            f.ready(&win);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        win.finish_page();
+        assert!(win.stale().is_empty());
+        let picture = || {
+            crate::workspace::chrome::still(&win, true)
+                .unwrap()
+                .pixels()
+                .0
+                .to_vec()
+        };
+        let before = picture();
+        let button = win.child(REFRESH);
+        let [.., right, bottom] = win.placed(REFRESH).unwrap();
+        let all = RECT {
+            right,
+            bottom,
+            ..Default::default()
+        };
+        unsafe {
+            let dc = GetDC(Some(button));
+            FillRect(dc, &all, HBRUSH(GetStockObject(WHITE_BRUSH).0));
+            ReleaseDC(Some(button), dc);
+            let _ = InvalidateRect(Some(button), None, false);
+        }
+        let differ = picture()
+            .iter()
+            .zip(&before)
+            .filter(|(a, b)| a != b)
+            .count();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(differ, 0);
+    };
+    std::thread::spawn(move || crate::message::tests::unseen(work))
+        .join()
+        .unwrap();
+}
+
 /// Only what has changed is drawn for a new page.
 #[test]
 fn nothing_of_the_page_before_stays_on_the_display() {
@@ -334,8 +392,10 @@ fn larger_text_enlarges_the_rows_and_buttons_with_the_letters() -> Result<()> {
             for ((id, a), (_, b)) in usual.iter().zip(&places) {
                 match (a, b) {
                     (Some(a), Some(b)) => {
+                        // One from rounding, and one that a button with words
+                        // gets at a scale that is not whole.
                         assert!(
-                            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1),
+                            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2),
                             "{id} {a:?} {b:?}"
                         )
                     }
@@ -534,11 +594,14 @@ fn a_standard_folder_has_one_name_and_its_real_address() -> Result<()> {
     f.pane_mut().location = new_win::files::Location::new(path);
     win.test_language(new_win::start::settings::Language::Ukrainian);
     f.relabel(&win);
-    assert_eq!(f.pane().shown_name(&win, &f.places), "Робочий стіл");
+    assert_eq!(
+        f.pane().shown_name(&win, &f.places, &f.drives),
+        "Робочий стіл"
+    );
     assert_eq!(win.value(INFO), "Робочий стіл");
     assert_eq!(win.value(ADDRESS), r"c:\users\me\desktop");
     let other = Pane::new(r"C:\Users\Me\Desktop\Old".into(), "Папка");
-    assert_eq!(other.shown_name(&win, &f.places), "Old");
+    assert_eq!(other.shown_name(&win, &f.places, &f.drives), "Old");
     Ok(())
 }
 
@@ -1318,8 +1381,16 @@ fn folder_results_follow_the_row_and_do_not_survive_a_new_listing() -> Result<()
     assert_eq!(f.pane().path(), Some(root.join("beta")));
     assert_eq!(win.selection(LIST + 1), Some(1));
     assert_eq!(f.pane().view.value(1, 2), "0 B");
-    assert_eq!(f.tab().panes[0].view.value(1, 2), "—");
-    assert_eq!(f.tab().panes[0].view.value(1, 0), "alpha");
+    // The other pane has the same folder, so it knows the size too and keeps its order.
+    let other = &f.tab().panes[0].view;
+    assert_eq!(
+        [0, 1, 2].map(|row| other.value(row, 0)),
+        ["gamma", "beta", "alpha"]
+    );
+    assert_eq!(
+        [0, 1, 2].map(|row| other.value(row, 2)),
+        ["5 B", "0 B", "—"]
+    );
     f.event(&win, Event::Column(LIST + 1, 2))?;
     assert_eq!(f.pane().view.value(0, 2), "0 B");
     win.text(FIND, "beta");
@@ -2087,6 +2158,37 @@ fn a_closed_tab_comes_back_to_its_place_with_its_panes_and_history() -> Result<(
     f.action(&win, BACK);
     settle(&mut f);
     assert_eq!(f.pane().location.path, first);
+
+    // A copy of a tab is there at once and has the same rows.
+    f.duplicate_tab(&win, 1);
+    assert_eq!((f.tabs.len(), f.active), (3, 2));
+    let of = |tab: &Tab| -> Vec<_> {
+        let rows = |p: &Pane| (p.location.path.clone(), p.view.len());
+        tab.panes.iter().map(rows).collect()
+    };
+    assert_eq!(of(&f.tabs[2]), of(&f.tabs[1]));
+    assert_eq!(of(&f.tabs[2]), [(first.clone(), 1), (first.clone(), 1)]);
+    // The one on screen is among those that close.
+    f.close_others(&win, 1, true);
+    assert_eq!((f.tabs.len(), f.active, f.closed.len()), (2, 1, 1));
+    f.reopen_tab(&win);
+    settle(&mut f);
+    f.close_others(&win, 1, false);
+    assert_eq!((f.tabs.len(), f.active, f.closed.len()), (1, 0, 2));
+    assert_eq!(f.tab().panes.len(), 2);
+    f.reopen_tab(&win);
+    f.reopen_tab(&win);
+    settle(&mut f);
+    let panes: Vec<_> = f.tabs.iter().map(|tab| tab.panes.len()).collect();
+    assert_eq!((panes, f.active), (vec![1, 2, 2], 2));
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    for (key, shown) in [(VK_1, 0), (VK_2, 1), (VK_4, 1), (VK_9, 2)] {
+        assert!(f.key_with_modifiers(&win, key, f.list(), ctrl));
+        assert_eq!(f.active, shown);
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

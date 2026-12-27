@@ -76,6 +76,27 @@ fn gdi_keeps_the_correct_quadrant_when_panning_and_scales_without_overdraw() {
 }
 
 #[test]
+fn the_picture_of_an_album_leaves_room_for_the_names_and_the_buttons() {
+    for height in 400..1400 {
+        let layout = Layout {
+            height,
+            ..Layout::new((1300, 860), 96, false)
+        };
+        let stage = layout.stage(false);
+        let Some([x, y, w, h]) = stage.art else {
+            assert!(height < 600);
+            continue;
+        };
+        assert!(height >= 580 && w == h && (96..=240).contains(&w));
+        assert!((2 * x + w - layout.stage_width()).abs() <= 1);
+        // As much is free above the picture as below the buttons.
+        let (above, below) = (y - TOP, height - stage.row - 23);
+        assert!(above >= 30 && (above - below).abs() <= 1, "{height}");
+        assert!(y + h < stage.track[1] && stage.track[1] + stage.track[3] < stage.row - 23);
+    }
+}
+
+#[test]
 fn fit_preserves_dimensions_and_one_to_one_is_dpi_independent() {
     for dpi in [96, 120, 144, 168, 192] {
         let layout = Layout::new((1584, 960), dpi, false);

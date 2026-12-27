@@ -4,6 +4,7 @@ use super::{
     flyout::{self, Item, Panel, Style},
     *,
 };
+use crate::workspace::window;
 use new_win::{
     native::input::{Focus, Layout},
     start::commands::Command,
@@ -31,6 +32,17 @@ pub(super) struct View {
 
 /// A request that the program has not confirmed yet.
 pub(super) type Switching = (Focus, Layout, Instant);
+
+/// The language without its region, or the keyboard where a language has two.
+fn short(layout: Layout, all: &[Layout]) -> String {
+    let same = |one: &&Layout| one.label() == layout.label();
+    if all.iter().filter(same).count() > 1 {
+        return layout.method();
+    }
+    let mut name = layout.language();
+    name.truncate(name.find(" (").unwrap_or(name.len()));
+    name
+}
 
 impl View {
     fn new(
@@ -198,6 +210,22 @@ impl Bar {
         ));
     }
 
+    /// While the bar is hidden, another layout names itself for a moment. With
+    /// the Windows key held, Windows shows its own list.
+    pub(super) fn note_layout(&mut self, win: &Window, now: Option<Focus>) {
+        let Some(now) = now else {
+            return;
+        };
+        let before = self.status.typing.replace(now);
+        let named = before.is_some_and(|before| now.switched(before))
+            && !self.visibility.covered()
+            && ![VK_LWIN, VK_RWIN].into_iter().any(window::held);
+        if named {
+            let name = short(now.layout, &Layout::available());
+            self.say(win, "\u{e765}", &name);
+        }
+    }
+
     /// The label on the bar always shows the layout that is really in use.
     pub(super) fn watch_language(&mut self, win: &Window) {
         if let Some((typing, next, since)) = self.status.switching {
@@ -244,6 +272,31 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_layout_names_itself_while_the_bar_is_hidden() -> Result<()> {
+        let mut win = Window::isolated(Surface::Bar)?;
+        let mut bar = Bar::build(&mut win, None, Writers::new())?;
+        let [us, uk] = [0x0409_0409, 0x0422_0422].map(Layout::sample);
+        assert_eq!(short(us, &[us, uk]), "English");
+        assert_eq!(short(uk, &[us, uk]), "Українська");
+        let with = |layout| {
+            let mut typing = Focus::sample(win.handle).unwrap();
+            typing.layout = layout;
+            Some(typing)
+        };
+        // Not for the first look, the same layout or a moment without a field.
+        for now in [with(us), with(us), None] {
+            bar.note_layout(&win, now);
+            assert!(bar.loud.is_none());
+        }
+        bar.note_layout(&win, with(uk));
+        assert!(bar.loud_over(flyout::LOW));
+        bar.volume_leaves(&win);
+        bar.note_layout(&win, with(uk));
+        assert!(bar.loud.is_none());
+        Ok(())
+    }
 
     fn opened(layouts: Vec<Layout>, typing: bool) -> Result<(Window, Bar)> {
         let mut win = Window::isolated(Surface::Bar)?;

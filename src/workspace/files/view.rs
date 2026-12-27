@@ -88,7 +88,7 @@ pub fn create(win: &mut Window) -> Result<()> {
         ("Folder path   ·   Ctrl L", "Адреса папки   ·   Ctrl L"),
         false,
     )?;
-    crate::workspace::controls::path_edit(win.child(ADDRESS));
+    crate::workspace::controls::address::path_edit(win.child(ADDRESS));
     win.edit(
         FIND,
         ("Filter here   ·   Ctrl F", "Фільтр   ·   Ctrl F"),
@@ -196,10 +196,16 @@ impl Pane {
 
     /// The name of the folder as the sidebar tells it. The address keeps the
     /// real path.
-    pub(super) fn shown_name(&self, win: &Window, places: &[Place]) -> std::borrow::Cow<'_, str> {
+    pub(super) fn shown_name(
+        &self,
+        win: &Window,
+        places: &[Place],
+        drives: &drives::Drives,
+    ) -> std::borrow::Cow<'_, str> {
         let path = self.location.path.as_os_str();
-        let here = |p: &&Place| !p.0.is_empty() && p.3.as_os_str().eq_ignore_ascii_case(path);
+        let here = |p: &&Place| p.3.as_os_str().eq_ignore_ascii_case(path);
         match places.iter().find(here) {
+            Some(place) if place.0.is_empty() => drives.title(win, &place.3).into(),
             Some(place) => win.tr(place.0, place.1).into(),
             None => self.tab_name(win),
         }
@@ -259,7 +265,7 @@ impl Files {
         self.panel.reset();
         self.title(win);
         let p = self.pane();
-        controls::address_of_phone(self.phone_shown());
+        controls::address_of(self.phone_shown(), self.archive_shown());
         let address = if self.archive_shown() {
             self.archive_address().into()
         } else if self.phone_shown() {
@@ -278,7 +284,7 @@ impl Files {
         }
         // The panes have little room, so their field names only the action.
         let filter = win.tr("Search", "Пошук");
-        let name = p.shown_name(win, &self.places);
+        let name = p.shown_name(win, &self.places, &self.drives);
         let cue = if p.is_page() {
             // Only what is on the page, never the files behind it.
             win.tr("Filter this page", "Фільтр сторінки").to_owned()
@@ -398,7 +404,7 @@ impl Files {
                 );
             }
         } else {
-            lines[0] = p.shown_name(win, &self.places).into_owned();
+            lines[0] = p.shown_name(win, &self.places, &self.drives).into_owned();
             // The status already counts the rows of the list.
             lines[1] = if p.unavailable {
                 win.tr("Folder unavailable", "Папка недоступна").into()
@@ -444,7 +450,7 @@ impl Files {
             && !p.depth.active()
             && p.inside.is_none()
             && p.same.is_none()
-            && (count > 0 || p.grouped())
+            && (count > 0 || p.grouped() || p.ready() && !p.has_items())
         {
             String::new()
         } else if p.grouped() {
@@ -555,7 +561,7 @@ impl Files {
             let mark = own.as_ref().map(|(_, mark)| *mark);
             let label = match &own {
                 Some((title, _)) => title.as_str().into(),
-                None => pane.shown_name(win, &self.places),
+                None => pane.shown_name(win, &self.places, &self.drives),
             };
             win.draw_button(
                 id,
@@ -768,7 +774,7 @@ impl Files {
         }
         win.hide(FIND);
         let (number, total) = (tab.active_number(), tab.panes.len());
-        let place = pane.shown_name(win, &self.places);
+        let place = pane.shown_name(win, &self.places, &self.drives);
         let name = if win.uk() {
             format!("Область {number} з {total}, {place}, активна")
         } else {
@@ -1344,11 +1350,12 @@ impl Files {
             };
             if active && self.empty_state(win).is_some() {
                 // Keep the native list header and keyboard focus available.
-                let names = if self.bare() { 0 } else { 40 };
+                let names = if self.bare() { 0 } else { empty::NAMES };
                 let free = self.side_panel(win).map_or(width, |s| s.x - x);
                 empty = Some([x, y + head + names, free, rows_height - names]);
                 rows_height = names.max(1);
             }
+            self.tell_empty(win, n, [width, rows_height]);
             let mut head = head;
             if active && empty.is_none() && width >= 352 && rows_height >= 240 && self.batch_shown()
             {
@@ -1364,20 +1371,11 @@ impl Files {
                 tiles = (width, rows_height);
             }
             let size = grid.then_some(self.tiles.value);
-            let changed = gallery::configure(handle, id, size, width, rows_height, win.dpi());
+            let shape = [width, rows_height, gallery::ABOVE];
+            let changed = gallery::configure(handle, id, size, shape, win.dpi());
             let active_grid = gallery::grid(handle);
-            let (left, top) = if active_grid.is_some() {
-                gallery::Grid::insets(rows_height)
-            } else {
-                (0, 0)
-            };
-            win.place(
-                id,
-                x + left,
-                y + head + top,
-                width - left,
-                rows_height - top,
-            );
+            let left = active_grid.map_or(0, |_| gallery::BESIDE);
+            win.place(id, x + left, y + head, width - left, rows_height);
             let reflow = before != active_grid.map(|g| g.columns(handle));
             if (changed || reflow) && p.view.len() > 0 {
                 win.restore_first_row(id, prior.min(p.view.len() - 1));

@@ -242,12 +242,14 @@ impl Files {
             };
             let drive = || win.tr("Drive", "Диск").to_owned();
             let note = context::trail(path).unwrap_or_else(drive);
-            menu.head(&name, note, crate::popup::Picture::Folder);
+            let mark = model::folder_mark(path).0;
+            menu.head(&name, note, crate::popup::Picture::Folder(mark));
             menu.action(
                 PIN_OPEN,
                 win.tr("Open folder\tEnter", "Відкрити папку\tEnter"),
             )
             .mark("\u{e8b7}");
+            Self::aside_command(win, &mut menu);
             menu.action(PIN_COPY, win.tr("Copy path", "Копіювати шлях"))
                 .mark("\u{e71b}");
             menu.separator();
@@ -319,6 +321,11 @@ impl Files {
         };
         let pin = pin.cloned();
         match (chosen, pin) {
+            (OPEN_TAB, _) => {
+                if let Some(aim) = kind.as_ref().and_then(|kind| self.aim_of(kind)) {
+                    self.open_aside(win, aim, true);
+                }
+            }
             (PIN_ADD, _) => self.pin_from_home(win),
             (PIN_STANDARD, _) => self.restore_pins(win),
             (PIN_EDIT, _) => self.show_saved(win, PINNED),
@@ -364,6 +371,7 @@ impl Files {
             win.tr("Open drive\tEnter", "Відкрити диск\tEnter"),
         )
         .mark("\u{e8b7}");
+        Self::aside_command(win, &mut menu);
         menu.action(PIN_COPY, win.tr("Copy path", "Копіювати шлях"))
             .mark("\u{e71b}");
         let chosen = match point {
@@ -375,6 +383,7 @@ impl Files {
                 self.read(win, path, Move::Open);
                 win.focus(self.content_focus());
             }
+            OPEN_TAB => self.open_aside(win, Aim::Folder(path, None), true),
             PIN_COPY => {
                 context::copy_path(win, &path);
             }

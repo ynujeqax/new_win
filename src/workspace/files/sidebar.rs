@@ -1,6 +1,6 @@
 //! The left column: fixed entries, places and the folder tree under a drive.
 //! A branch is read by a worker when the user opens it, never in advance.
-use super::*;
+use super::{middle::Aim, *};
 use crate::workspace::{
     chrome::{Area, Face},
     controls::{self, Button},
@@ -420,6 +420,22 @@ impl Files {
         } else {
             self.open_place(win, id);
         }
+    }
+
+    /// Where a row leads, for a tab of its own.
+    pub(super) fn side_aim(&self, id: u16) -> Option<Aim> {
+        self.aim_of(&self.sidebar.rows[self.sidebar.at(id)?].kind)
+    }
+
+    fn aim_of(&self, kind: &Kind) -> Option<Aim> {
+        Some(match kind {
+            Kind::Fixed(HOME) => Aim::Page(CollectionPage::Home),
+            Kind::Fixed(FAVORITES) => Aim::Page(CollectionPage::Favorites),
+            Kind::Pin(link) => return Aim::link(link),
+            Kind::Place(n) => Aim::Folder(self.places[*n].3.clone(), None),
+            Kind::Folder { path, .. } => Aim::Folder(path.clone(), None),
+            _ => return None,
+        })
     }
 
     fn side_space(&self, win: &Window) -> i32 {
