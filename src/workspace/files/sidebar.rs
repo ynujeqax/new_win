@@ -372,7 +372,13 @@ impl Files {
         if branch.open {
             self.start_branch(path);
         }
+        win.turn_page();
         self.layout(win);
+        // The rows below move once, and not first for a line about reading.
+        self.settle(win, READING, |f, _| {
+            let mut branches = f.sidebar.branches.values();
+            branches.any(|b| b.open && b.busy && b.children.is_none())
+        });
     }
 
     fn toggle_group(&mut self, win: &Window, group: Group) {
