@@ -150,10 +150,16 @@ impl Timer {
             Some(_) => lines(&self.name, WIDTH - 52),
             None => Vec::new(),
         };
-        let high = match lines.len() {
-            2 => HIGH + 18,
-            _ => HIGH,
-        };
+        // The day of an older one has a line of its own. Both in one would not
+        // fit beside the buttons.
+        let now = Moment::now();
+        let older = (self.due.as_ref().zip(now)).filter(|(one, now)| one.at.day != now.day);
+        let lower = if older.is_some() { 4 } else { 0 };
+        let high = lower
+            + match lines.len() {
+                2 => HIGH + 18,
+                _ => HIGH,
+            };
         v.push(Item::label([12, y, WIDTH - 24, high], Style::Plate, ""));
         // From the end of the row to its beginning.
         let mut x = WIDTH - 12 - 6;
@@ -206,18 +212,16 @@ impl Timer {
         }
         let place = [26, y + 10, x - 26, 28];
         if let Some(one) = &self.due {
-            let now = Moment::now().unwrap_or(one.at);
-            if one.at.day == now.day {
-                v.push(Item::label(place, Style::Heading, one.at.clock()));
-            } else {
-                // Both in one line would not fit beside the buttons.
-                let [left, _, wide, _] = place;
+            let [left, _, wide, _] = place;
+            if let Some((_, now)) = older {
                 let day = one.at.day_name(now, win.uk());
-                v.push(Item::label([left, y + 7, wide, 20], Style::Heading, day));
-                let time = [left, y + 25, wide, 16];
+                v.push(Item::label([left, y + 6, wide, 20], Style::Heading, day));
+                let time = [left, y + 26, wide, 16];
                 v.push(Item::label(time, Style::Hint(false), one.at.clock()));
+            } else {
+                v.push(Item::label(place, Style::Heading, one.at.clock()));
             }
-            let mut below = [26, y + 43, WIDTH - 52, 18];
+            let mut below = [26, y + 43 + lower, WIDTH - 52, 18];
             for line in lines {
                 v.push(Item::label(below, Style::Text, line));
                 below[1] += 18;
@@ -300,7 +304,7 @@ impl View {
                 let none = win.tr("Nothing counts down now", "Зараз нічого не відлічується");
                 let hint = win.tr(
                     "Start knows them too: timer 10 tea",
-                    "Пуск теж їх знає: таймер 10 чай",
+                    "«Пуск» теж їх знає: таймер 10 чай",
                 );
                 v.push(Item::label([20, y, WIDTH - 40, 20], Style::Text, none));
                 v.push(Item::label(
