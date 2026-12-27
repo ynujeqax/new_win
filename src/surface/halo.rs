@@ -869,11 +869,14 @@ fn follow(owner: HWND, state: &State) {
             flags |= SWP_NOMOVE;
         }
         let [.., right, bottom] = MARGINS.map(|v| pixels(v, dpi));
+        // The window can still have the size before this one.
+        let shapes = state.shapes.borrow();
+        let end = |side: fn(&RECT) -> i32| shapes.iter().map(|s| side(&s.area)).max();
         let shadow = RECT {
             left: at.x,
             top: at.y,
-            right: r.right + right,
-            bottom: r.bottom + bottom,
+            right: r.left + end(|a| a.right).unwrap_or_default() + right,
+            bottom: r.top + end(|a| a.bottom).unwrap_or_default() + bottom,
         };
         let above = bar(owner, shadow).unwrap_or(owner);
         let _ = SetWindowPos(hwnd, Some(above), at.x, at.y, 0, 0, flags);

@@ -458,6 +458,8 @@ pub struct Panel {
     /// The panel gets no lower than this, the largest height so far. It stands
     /// on the bar, so a lower page would take its way back from the pointer.
     pub least: Option<i32>,
+    /// The field that has the keyboard as soon as the panel opens.
+    pub types: HWND,
     /// Windows draws live pictures over it, which are in no picture of it.
     pub live: bool,
     /// How far below its place it starts to appear. None is there at once.
@@ -528,6 +530,7 @@ impl Panel {
                 max_scroll: 0,
                 passive: false,
                 least: None,
+                types: HWND::default(),
                 live: false,
                 rises: match from {
                     _ if !LAST.get().is_invalid() => None,
@@ -730,6 +733,10 @@ impl Panel {
                         let _ = SetForegroundWindow(self.hwnd);
                     }
                     self.focus(focus);
+                    // Later it would be drawn again in front of everybody.
+                    if !self.types.is_invalid() {
+                        let _ = SetFocus(Some(self.types));
+                    }
                 };
                 match LAST.take() {
                     last if last.is_invalid() => surface::halo::reveal(hwnd, show),
