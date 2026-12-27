@@ -223,8 +223,8 @@ impl Canvas {
 }
 
 /// The sign of a comparison, and the one on the line.
-pub(in crate::workspace) const MARK: &str = "\u{f014}";
-const BOTH_WAYS: &str = "\u{f015}";
+pub(in crate::workspace) const MARK: &str = "\u{f016}";
+const BOTH_WAYS: &str = "\u{f017}";
 const KNOB: i32 = size::BUTTON;
 const ROW: i32 = super::panel::ROW;
 
