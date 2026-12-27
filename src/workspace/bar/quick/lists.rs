@@ -397,7 +397,7 @@ impl View {
                 let name = format!("{} · {kind} · {}/4", network.name, network.bars);
                 let mut row = Item::label([12, y, wide, 36], style, &network.name).button(id, name);
                 row.detail = match self.pages.work == Some(Work::Join(key)) {
-                    true => win.tr("Connecting…", "З’єднання…").into(),
+                    true => win.tr("Connecting…", "Під’єднання…").into(),
                     false => kind.into(),
                 };
                 v.push(row);
@@ -430,7 +430,7 @@ impl View {
         if let Some(network) = self.pages.about.as_ref().and_then(|key| known.other(key)) {
             let joining = self.pages.work == Some(Work::Join(network.key()));
             let state = match joining {
-                true => win.tr("Connecting…", "З’єднання…"),
+                true => win.tr("Connecting…", "Під’єднання…"),
                 false => win.tr("Not connected", "Не під’єднано"),
             };
             rows.push((status, state.into()));
@@ -452,8 +452,8 @@ impl View {
             });
             if !network.blocked {
                 let text = match network.saved() || !network.secured {
-                    true => win.tr("Connect", "З’єднатися"),
-                    false => win.tr("Connect…", "З’єднатися…"),
+                    true => win.tr("Connect", "Під’єднатися"),
+                    false => win.tr("Connect…", "Під’єднатися…"),
                 };
                 buttons.push((JOIN, text, format!("{text} · {}", network.name)));
             }
@@ -769,7 +769,7 @@ impl Bar {
             match &work {
                 Some(Work::Join(_)) => win.tr(
                     "Could not connect. Check the saved password.",
-                    "Не вдалося з’єднатися. Перевірте пароль.",
+                    "Не вдалося під’єднатися. Перевірте пароль.",
                 ),
                 Some(Work::Remove(_)) => win.tr(
                     "Windows did not remove the device",
@@ -823,7 +823,7 @@ impl Bar {
         if !network.secured {
             let text = match win.uk() {
                 true => format!(
-                    "З’єднатися з відкритою мережею «{}»?\nПароля немає, тож люди поруч можуть бачити незахищений трафік, а назву міг узяти хто завгодно.",
+                    "Під’єднатися до відкритої мережі «{}»?\nПароля немає, тож люди поруч можуть бачити незахищений трафік, а назву міг узяти хто завгодно.",
                     network.name
                 ),
                 false => format!(
@@ -831,7 +831,7 @@ impl Bar {
                     network.name
                 ),
             };
-            let agreed = win.confirm_action(&text, win.tr("Connect", "З’єднатися"), true);
+            let agreed = win.confirm_action(&text, win.tr("Connect", "Під’єднатися"), true);
             view.panel.activate();
             if !agreed {
                 return Ok(());
