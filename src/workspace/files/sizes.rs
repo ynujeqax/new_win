@@ -3,7 +3,7 @@ use crate::workspace::{chrome::Face, window::Menu};
 use new_win::files::sizes::{Mode, Store};
 use std::{
     collections::VecDeque,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     sync::atomic::Ordering,
     time::{Duration, SystemTime},
 };
@@ -402,11 +402,7 @@ impl Files {
     /// The row of the next folder. One that has left the list is not counted.
     fn batch_row(&mut self) -> Option<usize> {
         loop {
-            let name = self.batch()?.left.front()?;
-            let pane = self.pane();
-            let row = (0..pane.view.len()).find(|&row| {
-                pane.is_folder(row) && pane.view.entry(row).and_then(|e| e.known_as()) == Some(name)
-            });
+            let row = self.pane().folder_row(self.batch()?.left.front()?);
             if row.is_some() {
                 return row;
             }
@@ -623,6 +619,7 @@ impl Files {
             self.select(win, id);
             return;
         }
+        let folder = self.pane().scanned();
         self.pane_mut().finish_size(result);
         self.hint.measurement_changed(win, id);
         if self.marquee.is_none() && self.pane().order_pending() && !win.over_rows(id) {
@@ -630,7 +627,34 @@ impl Files {
         } else {
             win.repaint(id);
         }
+        if let (Some(folder), Measurement::Ready(..)) = (folder, result) {
+            self.share_size(win, &folder, result);
+        }
         self.detail(win);
+    }
+
+    /// Another pane with the same list does not say that the size is unknown.
+    fn share_size(&mut self, win: &Window, folder: &OsStr, result: Measurement) {
+        let (path, active) = (self.pane().location.path.clone(), self.list());
+        let mut told = Vec::new();
+        for (id, pane) in (LIST..).zip(&mut self.tab_mut().panes) {
+            if id != active
+                && pane.location.path == path
+                && pane.ready()
+                && !pane.is_page()
+                && let Some(row) = pane.folder_row(folder)
+            {
+                pane.begin_size_of(Some(row));
+                pane.finish_size(result);
+                win.repaint(id);
+                told.push(id);
+            }
+        }
+        for id in told {
+            if self.marquee.is_none() && !win.over_rows(id) {
+                self.apply_size_order(win, id);
+            }
+        }
     }
 
     pub(super) fn apply_size_order(&mut self, win: &Window, id: u16) {

@@ -254,6 +254,7 @@ impl Manager {
             let sorted = self.sorted_details().0;
             let at = fields.0.iter().position(|&n| n == sorted).unwrap_or(0);
             let name = win.tr(captions[sorted].0, captions[sorted].1);
+            menu.separator();
             menu.title(win.tr("Sorted column", "Колонка сортування"));
             let title = format!("{name}: {}", win.tr("move left", "ліворуч"));
             menu.option(LEFT, &title, false, at > 1);
