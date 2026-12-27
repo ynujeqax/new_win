@@ -408,33 +408,36 @@ impl Media {
     /// Only the program that was shown gets it. False if it refused.
     #[cfg(not(any(test, feature = "test-profile")))]
     pub fn press(&self, app: &str, command: Command) -> bool {
-        let Some(session) = self.session(|id| id == app) else {
-            return false;
-        };
-        let answer = ask(|tx| {
-            match command {
-                Command::Previous => session.TrySkipPreviousAsync(),
-                Command::Play => session.TryPlayAsync(),
-                Command::Pause => session.TryPauseAsync(),
-                Command::Next => session.TrySkipNextAsync(),
-                Command::To(second) => {
-                    let from = session.GetTimelineProperties()?.StartTime()?.Duration;
-                    let place = from + i64::from(second) * SECOND;
-                    session.TryChangePlaybackPositionAsync(place)
-                }
-            }?
-            .when(move |done| {
-                let _ = tx.send(done);
-            })
-        });
-        // A slow program may still do it.
-        let (done, late) = wait(answer, PATIENCE);
-        late.is_some() || done == Some(true)
+        self.session(|id| id == app)
+            .is_some_and(|session| send(&session, command))
     }
     #[cfg(any(test, feature = "test-profile"))]
     pub fn press(&self, _: &str, _: Command) -> bool {
         false
     }
+}
+
+#[cfg(any(test, not(feature = "test-profile")))]
+fn send(session: &Session, command: Command) -> bool {
+    let answer = ask(|tx| {
+        match command {
+            Command::Previous => session.TrySkipPreviousAsync(),
+            Command::Play => session.TryPlayAsync(),
+            Command::Pause => session.TryPauseAsync(),
+            Command::Next => session.TrySkipNextAsync(),
+            Command::To(second) => {
+                let from = session.GetTimelineProperties()?.StartTime()?.Duration;
+                let place = from + i64::from(second) * SECOND;
+                session.TryChangePlaybackPositionAsync(place)
+            }
+        }?
+        .when(move |done| {
+            let _ = tx.send(done);
+        })
+    });
+    // A slow program may still do it.
+    let (done, late) = wait(answer, PATIENCE);
+    late.is_some() || done == Some(true)
 }
 
 /// What this program plays, also while another one is the current one for
@@ -697,6 +700,44 @@ mod tests {
         assert_eq!(file_name("Spotify.exe"), "Spotify");
         assert_eq!(file_name("308046B0AF4A39CB"), "");
         assert_eq!(file_name("Vendor.App_1abc!App"), "");
+    }
+
+    /// Only a player that PowerShell runs for this test gets any command.
+    #[test]
+    #[ignore = "needs a player of its own, run by PowerShell"]
+    fn a_real_player_shows_its_picture_and_goes_to_a_second() {
+        let _runtime = Runtime::enter().unwrap();
+        let mut media = Media::connect();
+        media.side = 38;
+        let own = |id: &str| id.to_ascii_lowercase().contains("powershell");
+        let session = media.session(own).expect("no player of PowerShell");
+        let mut read = |wait| {
+            std::thread::sleep(Duration::from_millis(wait));
+            let start = Instant::now();
+            let now = media.playing(&session).unwrap();
+            let (cover, time) = (now.cover.is_some(), now.time);
+            println!("{:?} {time:?} {cover} {:?}", now.commands, start.elapsed());
+            now
+        };
+        for _ in 0..4 {
+            read(300);
+        }
+        let first = read(0);
+        assert_eq!((&*first.title, &*first.artist), ("Test song", "Test"));
+        let picture = first.cover.clone().expect("no picture").0;
+        assert_eq!((picture.width, picture.height), (76, 76));
+        let time = first.time.expect("no time");
+        assert!(time.moves && time.whole == 60 && time.at < 40, "{time:?}");
+        let later = read(2100);
+        assert_eq!(later.cover, first.cover, "the same picture");
+        assert!(later.time.unwrap().at >= time.at + 2);
+        assert!(send(&session, Command::To(45)));
+        let there = read(1000).time.unwrap().at;
+        assert!((45..=47).contains(&there), "{there}");
+        assert!(send(&session, Command::Pause));
+        let stands = read(1000);
+        assert!(stands.commands.contains(&Command::Play));
+        assert_eq!(read(1500).time, stands.time);
     }
 
     /// Only reads, and says nothing about what it has read.
