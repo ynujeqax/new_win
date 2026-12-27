@@ -446,3 +446,48 @@ fn a_long_text_stays_where_it_was_read() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn a_page_in_the_field_has_its_links_where_they_are_told() -> Result<()> {
+    use controls::reader::{self, Look};
+    use windows::Win32::UI::Controls::EM_SETSEL;
+    let (sample, win, mut f) = Sample::open("page")?;
+    let field = win.child(PREVIEW);
+    let text = include_str!("../../../../controls/reader/page.md");
+    fs::write(sample.0.join("d.md"), text)?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    choose(&mut f, &win, "d.md");
+    f.preview(&win);
+    finish(&mut f, &win);
+    assert!(win.value(PREVIEW).contains("Дорожній щоденник"));
+    win.place(PREVIEW, 0, 0, 800, 600);
+    // The words of a link are exactly where the page says, after tables and
+    // code too, whatever the width.
+    let text = format!("{text}\n\n[after all](#end)\n");
+    reader::show(field, &text, Look::Page);
+    for (width, zoom) in [(320, 100), (800, 100), (800, 200)] {
+        win.place(PREVIEW, 0, 0, width, 600);
+        reader::enlarge(field, zoom);
+        let links = reader::links(field);
+        assert!(links.len() == 6, "{links:?}");
+        for (range, address) in links {
+            controls::send(field, EM_SETSEL, range.start as usize, range.end as isize);
+            let words = match address.as_str() {
+                "https://example.com/build" => "збірка успішна",
+                "LICENSE" => "ліцензія MIT",
+                "docs/guide.md" => "посібнику",
+                "https://example.com" => "https://example.com",
+                "#команди" => "Команди",
+                "#end" => "after all",
+                other => panic!("{other}"),
+            };
+            assert_eq!(reader::selected(field), words, "{address}");
+            assert_eq!(
+                reader::link_chosen(field).as_deref(),
+                Some(address.as_str())
+            );
+        }
+    }
+    Ok(())
+}

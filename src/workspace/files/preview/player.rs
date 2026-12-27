@@ -1,12 +1,16 @@
 //! Sounds and videos in the preview. A file opens paused and is closed
 //! together with the preview.
 use super::*;
+use crate::surface::Surface;
 use crate::theme::size;
 use crate::workspace::{
     chrome::Face,
-    controls::picture::{Fact, Facts, Layout, Player, Version, fit},
+    controls::picture::{Fact, Facts, Layout, Player, Version, art, fit},
 };
-use local::media::{self, Details, Media};
+use local::{
+    image::Bitmap,
+    media::{self, Details, Media},
+};
 use picture::State;
 use std::time::Duration;
 use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetClientRect};
@@ -19,6 +23,8 @@ pub(in crate::workspace::files) struct Opened {
     item: Item,
     version: Version,
     media: io::Result<Media>,
+    /// The picture of the album of a sound.
+    art: Option<Bitmap>,
 }
 
 impl Opened {
@@ -30,14 +36,16 @@ impl Opened {
     ) -> io::Result<Self> {
         let changed = |_| io::Error::from(io::ErrorKind::InvalidData);
         let meta = item.metadata().map_err(changed)?;
-        let media = media::open(&item, cancelled, notify);
-        if let Ok(media) = &media {
+        let mut media = media::open(&item, cancelled, notify);
+        let art = media.as_mut().ok().and_then(|media| {
             fit(media, layout);
-        }
+            art(media, layout)
+        });
         Ok(Self {
             item,
             version: (meta.len(), meta.modified().ok()),
             media,
+            art,
         })
     }
 }
@@ -164,6 +172,7 @@ impl Files {
             item,
             version,
             media,
+            art,
         }) = data
             .ok()
             .filter(|d| self.preview_item().as_ref() == Some(&d.item))
@@ -197,6 +206,7 @@ impl Files {
                 media.listen();
                 let _ = s.canvas.player.set(Player {
                     media,
+                    art: art.and_then(|art| Surface::from_image(&art)),
                     bars: Default::default(),
                     held: Default::default(),
                     playing: Default::default(),

@@ -90,7 +90,7 @@ impl Facts {
 }
 
 /// "21 705 523" in Ukrainian and "21,705,523" in English.
-fn grouped(n: u64, uk: bool) -> String {
+pub(in crate::workspace::files) fn grouped(n: u64, uk: bool) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
@@ -299,7 +299,10 @@ impl Files {
                 (win.tr("Type", "Тип"), lines[1].clone()),
             ],
             picture: self.sign(self.cover(win, &self.detail_image(win)), entry.folder),
-            mark: model::entry_icon(entry),
+            mark: match entry.folder {
+                true => model::folder_mark(&path),
+                false => model::entry_icon(entry),
+            },
             groups,
         })
     }
@@ -410,7 +413,10 @@ impl Files {
                 (win.tr("Type", "Тип"), view::entry_type(win, &named)),
             ],
             picture,
-            mark: model::entry_icon(&named),
+            mark: match folder {
+                true => model::folder_mark(path),
+                false => model::entry_icon(&named),
+            },
             groups,
         }
     }

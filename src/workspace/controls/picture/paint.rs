@@ -109,8 +109,10 @@ pub(super) fn round(dc: HDC, r: RECT, diameter: i32, ground: COLORREF) {
     crate::ink::ring(dc, around, diameter + 2 * width, width, ground);
 }
 
+/// What a card says until the content of the file is there.
+pub(in crate::workspace) const OPENING: (&str, &str) = ("Loading preview…", "Відкриваю перегляд…");
 pub(in crate::workspace::controls) const CARD: u32 = 0x1b1b1b;
-const STAGE: u32 = 0x0f0f0f;
+pub(super) const STAGE: u32 = 0x0f0f0f;
 
 /// The rest of the window under a card, from the title bar down.
 pub(in crate::workspace::controls) fn around(
@@ -161,6 +163,9 @@ impl Canvas {
         }
         if !focus {
             self.left.set(true);
+        }
+        if let Some(map) = self.map.get() {
+            map.advance(info.hwndItem);
         }
         let bounds = info.rcItem;
         let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
@@ -244,13 +249,18 @@ impl Canvas {
         let picture = self.picture.borrow();
         let icon = r(17, 16, 22, 22);
         let image = picture.as_ref().filter(|_| self.page.get().is_none());
-        if !image.is_some_and(|image| cover(dc, image, icon, p(8), color(CARD))) {
+        let map = self.map.get();
+        if self.known.folder && !t.contrast {
+            crate::ink::folder(dc, icon, true);
+        } else if !image.is_some_and(|image| cover(dc, image, icon, p(8), color(CARD))) {
             let (glyph, tint) = self.known.icon;
             let tint = if t.contrast { t.text } else { rgb(tint) };
             crate::ink::mark(dc, icon, glyph, (t.symbol, p(20)), tint, DT_CENTER);
         }
         let name = r(51, 16, layout.arrows(self.place_width())[0] - 63, 22);
-        label(dc, name, &self.name, t.bold, t.text, DT_LEFT);
+        let title = map.map(map::Map::title);
+        let title = title.as_ref().unwrap_or(&self.name);
+        label(dc, name, title, t.bold, t.text, DT_LEFT);
         if let Some(area) = layout.counter(self.place_width()) {
             let [x, y, w, h] = area;
             label(dc, r(x, y, w, h), &self.place(), t.note, t.faint, DT_CENTER);
@@ -288,13 +298,21 @@ impl Canvas {
             self.paint_stage(dc, t, player);
             return;
         }
+        if let Some(map) = self.map.get().filter(|map| !map.empty()) {
+            self.paint_map(dc, t, map);
+            return;
+        }
         if let Some(picture) = picture {
             if !self.image(dc, t, picture) {
                 let text = self.tr("Image unavailable", "Зображення недоступне");
                 label(dc, layout.viewport(), text, t.body, t.text, DT_CENTER);
             }
         } else if !self.text() {
-            self.absent(dc, layout.viewport(), t);
+            let opening = self.notice.get() == Some(OPENING)
+                && self.paint_opening(dc, t, self.tr(OPENING.0, OPENING.1));
+            if !opening {
+                self.absent(dc, layout.viewport(), t);
+            }
             return;
         }
         let top = layout.height - TOOLS;
@@ -375,6 +393,18 @@ impl Canvas {
             ..area
         };
         label(dc, text, self.tr(en, uk), t.body, t.soft, DT_CENTER);
+        let seen = self.seen.borrow();
+        let seen = seen.as_ref().map(|seen| seen.load(Relaxed));
+        if let Some(seen) = seen.filter(|&seen| seen > 0) {
+            let line = RECT {
+                top: text.bottom,
+                bottom: text.bottom + p(22),
+                ..area
+            };
+            let files = self.tr("Files:", "Файлів:");
+            let count = format!("{files} {}", counted(seen));
+            label(dc, line, &count, t.note, t.faint, DT_CENTER);
+        }
     }
 
     fn details(&self, dc: HDC, t: &Theme) {
@@ -389,10 +419,21 @@ impl Canvas {
             label(dc, r(0, y, part, ROW), name, t.note, t.faint, DT_LEFT);
             let value_at = r(part + 4, y, width - part - 4, ROW);
             label(dc, value_at, value, t.small, t.text, DT_RIGHT);
+            if value.is_empty() && self.known.folder && !self.alive() {
+                let bar = r(width - 56, y + 5, 56, 8);
+                block(dc, bar, p(8), t.edge(shade::LINE));
+            }
         };
         let panel = self.panel();
         for (y, name, value) in &panel.rows {
-            field(*y, name, value);
+            let Some((_, of)) = panel.dots.iter().find(|(at, _)| at == y) else {
+                field(*y, name, value);
+                continue;
+            };
+            block(dc, r(0, *y + 5, 8, 8), p(8), map::Map::tint(*of, t));
+            label(dc, r(17, *y, part, ROW), name, t.note, t.soft, DT_LEFT);
+            let value_at = r(part + 21, *y, width - part - 21, ROW);
+            label(dc, value_at, value, t.small, t.text, DT_RIGHT);
         }
         panel.lines.iter().copied().for_each(line);
         if let Some(y) = panel.colors {

@@ -28,10 +28,13 @@ pub(in crate::workspace::files) const FIRST: usize = 6;
 const LINES: usize = 12;
 const LETTERS: usize = 200;
 
+/// The picture of an album has the small place of the sign, in pixels.
+const ART: u32 = 100;
+
 #[derive(Default)]
 pub(in crate::workspace::files) struct Read {
     rows: Vec<Fact>,
-    /// The first page of a document or a picture of a video.
+    /// The first page of a document, a picture of a video or of an album.
     cover: Option<Bitmap>,
     /// The first lines of a text.
     lines: Vec<String>,
@@ -254,7 +257,7 @@ fn read(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Read> {
     match Kind::of(item.path()) {
         None => return Ok(Read::default()),
         Some(Kind::Document) => {
-            let page = pdf::cover(item, stop)?;
+            let page = pdf::cover(item, THUMBNAIL_EDGE, stop)?;
             let rows = pages::facts(Some(&page)).rows;
             return Ok(Read {
                 cover: Some(page.picture.bitmap),
@@ -271,13 +274,27 @@ fn read(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Read> {
         }
         Some(Kind::Media) => {}
     }
-    let media = media::open(item, stop, || {})?;
+    let mut media = media::open(item, stop, || {})?;
     let mut rows = player::facts(&media.details).rows;
-    let Some(video) = &media.details.video else {
+    let Some(video) = media.details.video.clone() else {
         // The panel has a field for every other row.
         rows.retain(|row| row.0.0 != "Codec");
-        return Ok(only(rows));
+        return Ok(Read {
+            cover: media.art(ART),
+            ..only(rows)
+        });
     };
+    // The same picture as in the gallery. The player only knows the first one.
+    match media::cover(item, THUMBNAIL_EDGE, stop) {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+        Err(_) => {}
+        Ok(still) => {
+            return Ok(Read {
+                cover: Some(still.bitmap),
+                ..only(rows)
+            });
+        }
+    }
     let longest = video.width.max(video.height);
     let edge = longest.min(THUMBNAIL_EDGE);
     let side = |n: u32| (n * edge / longest).max(1);

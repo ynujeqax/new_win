@@ -40,7 +40,31 @@ pub fn wav(seconds: u32) -> Vec<u8> {
 
 /// Silence of about a second as MP3, with the given ID3 texts in UTF-16.
 pub fn mp3(texts: &[(&[u8; 4], &str)]) -> Vec<u8> {
+    album(texts, &[])
+}
+
+/// A square picture of one colour as BMP: blue, green, red.
+pub fn square(side: u32, colour: [u8; 3]) -> Vec<u8> {
+    assert!(side.is_multiple_of(4));
+    let size = side * side * 3;
+    let mut out = b"BM".to_vec();
+    out.extend(words(&[54 + size, 0, 54, 40, side, side, 0x0018_0001]));
+    out.extend(words(&[0, size, 0, 0, 0, 0]));
+    out.extend(colour.repeat((side * side) as usize));
+    out
+}
+
+/// The same with a picture of the album, if there is one.
+pub fn album(texts: &[(&[u8; 4], &str)], picture: &[u8]) -> Vec<u8> {
     let mut frames = Vec::new();
+    if !picture.is_empty() {
+        let head = b"\0image/bmp\0\x03\0";
+        frames.extend(b"APIC");
+        frames.extend(((head.len() + picture.len()) as u32).to_be_bytes());
+        frames.extend([0, 0]);
+        frames.extend(head);
+        frames.extend(picture);
+    }
     for (name, text) in texts {
         let mut body = vec![1, 0xff, 0xfe];
         body.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
@@ -64,6 +88,13 @@ pub fn mp3(texts: &[(&[u8; 4], &str)]) -> Vec<u8> {
 
 /// Ten pictures a second. The first half is red, the second one is blue.
 pub fn avi(width: u32, height: u32, count: u32) -> Vec<u8> {
+    let (red, blue) = ([0, 0, 255], [255, 0, 0]);
+    film((width, height), count, [[red; 2], [blue; 2]])
+}
+
+/// Both halves of the film with the colours of the upper and the lower part of
+/// their pictures: blue, green, red.
+pub fn film((width, height): (u32, u32), count: u32, halves: [[[u8; 3]; 2]; 2]) -> Vec<u8> {
     let row = (width * 3).next_multiple_of(4);
     let size = row * height;
     let main = words(&[
@@ -92,14 +123,13 @@ pub fn avi(width: u32, height: u32, count: u32) -> Vec<u8> {
     let format = words(&[40, width, height, 0x0018_0001, 0, size, 0, 0, 0, 0]);
     let (mut pictures, mut index, mut at) = (Vec::new(), Vec::new(), 4);
     for n in 0..count {
-        let color = if n < count / 2 {
-            [0, 0, 255]
-        } else {
-            [255, 0, 0]
-        };
-        let mut line = color.repeat(width as usize);
-        line.resize(row as usize, 0);
-        pictures.push(chunk(b"00db", &line.repeat(height as usize)));
+        let [above, below] = halves[usize::from(n >= count / 2)].map(|color| {
+            let mut line = color.repeat(width as usize);
+            line.resize(row as usize, 0);
+            line.repeat(height as usize / 2)
+        });
+        // The lowest row comes first.
+        pictures.push(chunk(b"00db", &[below, above].concat()));
         index.extend(b"00db");
         index.extend(words(&[0x10, at, size]));
         at += size + 8;

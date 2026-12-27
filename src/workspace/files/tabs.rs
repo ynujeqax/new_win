@@ -11,14 +11,52 @@ const CLOSED: usize = 20;
 impl Files {
     /// Unlike a tab that has gone to another window, a closed one can come back.
     pub(super) fn close_tab(&mut self, win: &Window, index: usize) {
-        let Some(tab) = self.remove_tab(win, index) else {
-            return;
-        };
+        if let Some(tab) = self.remove_tab(win, index) {
+            self.keep_closed(win, index, tab);
+        }
+    }
+
+    fn keep_closed(&mut self, win: &Window, index: usize, tab: Tab) {
         self.closed
             .push((index, tab.bare(win.tr("Folder", "Папка"))));
         if self.closed.len() > CLOSED {
             self.closed.remove(0);
         }
+    }
+
+    /// All tabs but one, or only those to the right of it. They come back one
+    /// by one, from the left.
+    pub(super) fn close_others(&mut self, win: &Window, stays: usize, right: bool) {
+        self.leave_tab(win);
+        let first = if right { stays + 1 } else { 0 };
+        for index in (first..self.tabs.len()).rev().filter(|&n| n != stays) {
+            let tab = self.tabs.remove(index);
+            self.keep_closed(win, index, tab);
+        }
+        self.active = if right { self.active.min(stays) } else { 0 };
+        self.show_tab(win);
+    }
+
+    /// Not while a folder is being read, or the copy would stay empty.
+    pub(super) fn can_duplicate(&self, index: usize) -> bool {
+        let mut panes = self.tabs[index].panes.iter();
+        panes.all(|p| p.pending.is_none() && !p.depth.waiting())
+    }
+
+    /// The same folders once more, next to them.
+    pub(super) fn duplicate_tab(&mut self, win: &Window, index: usize) {
+        self.leave_tab(win);
+        let tab = self.tabs[index].duplicate();
+        self.active = index + 1;
+        self.tabs.insert(self.active, tab);
+        self.show_tab(win);
+    }
+
+    /// Before another tab comes on screen.
+    fn leave_tab(&mut self, win: &Window) {
+        self.cancel_handoff(win);
+        self.finish_filter(win);
+        self.remember_tab(win);
     }
 
     /// For another window. One without a folder has nothing to come back to.
@@ -128,6 +166,7 @@ impl Files {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = moved_index(self.active, from, to);
+        self.newer = 0;
         self.layout_tabs(win, self.area(win).w);
 
         let base = match focus {
@@ -155,23 +194,45 @@ impl Files {
         const CLOSE: u16 = 3;
         const DETACH: u16 = 4;
         const REOPEN: u16 = 5;
+        const DUPLICATE: u16 = 6;
+        const OTHERS: u16 = 7;
+        const BEHIND: u16 = 8;
         let slot = id - TAB;
         let Some(index) = self.tab_context(win, id, point) else {
             return Ok(());
         };
+        let more = index + 1 < self.tabs.len();
+        // The keys are for the tab on screen, not for the one of the menu.
+        let keys = |name: &'static str| {
+            let own = name.split('\t').next().unwrap_or_default();
+            if index == self.active { name } else { own }
+        };
         let mut menu = Menu::default();
         menu.option(
+            DUPLICATE,
+            win.tr("Duplicate tab", "Дублювати вкладку"),
+            false,
+            self.can_duplicate(index),
+        )
+        .mark("\u{e8c8}");
+        menu.option(
             LEFT,
-            win.tr("Move tab left", "Перемістити вкладку ліворуч"),
+            keys(win.tr(
+                "Move tab left\tCtrl+Shift+PgUp",
+                "Перемістити вкладку ліворуч\tCtrl+Shift+PgUp",
+            )),
             false,
             index > 0,
         )
         .mark("\u{e72b}");
         menu.option(
             RIGHT,
-            win.tr("Move tab right", "Перемістити вкладку праворуч"),
+            keys(win.tr(
+                "Move tab right\tCtrl+Shift+PgDn",
+                "Перемістити вкладку праворуч\tCtrl+Shift+PgDn",
+            )),
             false,
-            index + 1 < self.tabs.len(),
+            more,
         )
         .mark("\u{e72a}");
         menu.option(
@@ -184,13 +245,23 @@ impl Files {
         )
         .mark("\u{e8a7}");
         menu.separator();
-        // The key closes the tab on screen, not the one of the menu.
-        let close = if index == self.active {
-            win.tr("Close tab\tCtrl+W", "Закрити вкладку\tCtrl+W")
-        } else {
-            win.tr("Close tab", "Закрити вкладку")
-        };
+        let close = keys(win.tr("Close tab\tCtrl+W", "Закрити вкладку\tCtrl+W"));
         menu.action(CLOSE, close).mark("\u{e711}");
+        menu.option(
+            OTHERS,
+            win.tr("Close other tabs", "Закрити інші вкладки"),
+            false,
+            self.tabs.len() > 1,
+        )
+        .mark("\u{f2d3}");
+        menu.option(
+            BEHIND,
+            win.tr("Close tabs to the right", "Закрити вкладки праворуч"),
+            false,
+            more,
+        )
+        .mark("\u{f2d4}");
+        menu.separator();
         self.reopen_command(win, &mut menu, REOPEN);
         let command = match point {
             Some(p) => menu.at(win, p)?,
@@ -201,6 +272,8 @@ impl Files {
             DETACH => self.detach(win, index),
             CLOSE => self.change(win, TAB_X + slot),
             REOPEN => self.reopen_tab(win),
+            DUPLICATE => self.duplicate_tab(win, index),
+            OTHERS | BEHIND => self.close_others(win, index, command == BEHIND),
             _ => {}
         }
         Ok(())

@@ -2,6 +2,44 @@
 
 # What is new
 
+## 2.3.0
+
+Everything is compared with 2.2.1. The installer updates an installed new_win and keeps your settings.
+
+### New in Files
+
+| New | How to use it |
+|---|---|
+| **A map of a folder:** what takes the room. More room gives a larger rectangle, and the next folder grows out of the one you press | <kbd>Space</kbd> on a folder, or *What takes the room* in the details. A click goes deeper, <kbd>Backspace</kbd> goes back |
+| **Markdown files as pages:** headings, lists, tables, code with colours, links | <kbd>Space</kbd> on a `.md` file. A button below shows the source |
+| **The gallery shows what is inside:** a picture of a video, the first page of a PDF, the cover of a song. The first picture of a folder looks out of it | The *Gallery* view |
+| **The album cover, the title and the artist** in the player and in the details | <kbd>Space</kbd> on a song |
+| **The folders beside one in the address** | The arrow between the parts of the address |
+| **Files go to a folder of the address** | Drag them onto its name |
+| **The middle button of the mouse, as in a browser:** opens a folder in a tab behind, closes a tab | Press the wheel |
+| **Duplicate a tab, close the others or those to the right** | The menu of the tab, or <kbd>F1</kbd> |
+| **Open in new tab** from cards, pinned folders and drives | Their menu |
+| **Signs of their own** on *Downloads*, *Pictures*, *Music* and the other known folders | Nothing to do |
+
+### New in Task Manager
+
+| New | How to use it |
+|---|---|
+| **Who was busy at that moment:** the programs that worked the most then | Point at a chart in *Performance*. The list on the right is there in a wide window |
+
+### Better
+
+| Where | How it was in 2.2.1 | How it is now |
+|---|---|---|
+| Opening windows and cards | Empty white or dark places were seen for a moment | The window appears complete |
+| Quick look | The arrows and the rows of the details moved from file to file | They stay in place |
+| Going to the next song in the player | The player disappeared for a moment and came back | All its parts stay in their places |
+| The artist in FLAC files | Was written twice | Once |
+| The address, the search and other fields | Answered only to the text itself | Answer over their whole height, and the part of the address under the mouse is lit |
+| *Gallery* | Pictures ended a little below the upper line, the last row touched the bottom | They go right under the line, the last row has room below |
+| An empty folder in several panes | Only one pane said so | Each one says so |
+| The window of all commands, <kbd>F1</kbd> | The first row was marked before you typed anything | Nothing is marked, and the field says what to type |
+
 ## 2.2.1
 
 Everything is compared with 2.1.0, there was no release 2.2.0. The installer updates an installed new_win and keeps your settings. Several of these ideas come from [smooth](https://github.com/fursonek/smooth), a taskbar for Windows. The code is written anew.

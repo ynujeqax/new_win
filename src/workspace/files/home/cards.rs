@@ -183,8 +183,11 @@ impl Files {
             win.place(id, edge, y + 1, width, high);
             if id == PAGE_NEXT {
                 // The arrows have enough room of their own around it.
-                let text = format!("{} / {}", current + 1, self.cards.pages.len());
-                let width = button_width(&text).unwrap_or(40) + 2;
+                let all = self.cards.pages.len();
+                let text = format!("{} / {all}", current + 1);
+                // As wide as on the last page, so the arrows do not move.
+                let width = [&text, &format!("{all} / {all}")].map(|text| button_width(text));
+                let width = width.into_iter().flatten().max().unwrap_or(40) + 2;
                 edge -= width;
                 win.lettering(PAGE_NUMBER, Text::StatusEnd);
                 win.text(PAGE_NUMBER, &text);
@@ -364,7 +367,7 @@ impl Files {
                     }
                     (None, _) => path.parent().unwrap_or(path).to_string_lossy().into_owned(),
                 };
-                (row.name.clone(), caption, Face::FolderCard)
+                (row.name.clone(), caption, Face::FolderCard(row.glyph()))
             }
         };
         win.draw_button(
@@ -527,7 +530,7 @@ impl Files {
                 .vertical(n - page.start, true)
                 .or_else(|| (page.end() < len).then_some(page.end())),
             VK_PRIOR | VK_NEXT => self.cards.neighbor(key == VK_NEXT),
-            VK_SPACE if self.pane().view.links.get(n).and_then(Row::file).is_some() => {
+            VK_SPACE => {
                 self.cards.press = None;
                 if !self.filter_pending && self.pane().pending.is_none() && !self.saved.busy() {
                     self.choose_card(win, n);
@@ -535,7 +538,7 @@ impl Files {
                 }
                 return true;
             }
-            VK_RETURN | VK_SPACE => {
+            VK_RETURN => {
                 self.cards.press = None;
                 self.card_click(win, id);
                 return true;

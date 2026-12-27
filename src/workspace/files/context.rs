@@ -180,7 +180,16 @@ impl Files {
             }
             .into()
         });
-        menu.head(&pane.shown_name(win, &self.places), note, Picture::Folder);
+        let picture = if pane.on_drive_root() {
+            Picture::Glyph(pane.location_icon(), 0xdfdfdf)
+        } else {
+            Picture::Folder(model::folder_mark(&pane.location.path).0)
+        };
+        menu.head(
+            &pane.shown_name(win, &self.places, &self.drives),
+            note,
+            picture,
+        );
         menu.sub(win.tr("New", "Створити"), 0, self.create_rows(win))
             .mark("\u{e8f4}");
         self.folder_changes(win, &mut menu);
@@ -267,7 +276,8 @@ impl Files {
                 false => kind,
             };
             let picture = if entry.folder {
-                Picture::Folder
+                let mark = pane.view.icon(row).map_or("", |(mark, _)| mark);
+                Picture::Folder(mark)
             } else if let Some(image) = pane
                 .view
                 .thumbnail(row)

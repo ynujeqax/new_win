@@ -21,6 +21,7 @@ use windows::Win32::{
 mod about;
 mod film;
 mod links;
+mod map;
 mod pages;
 mod picture;
 mod player;
@@ -32,7 +33,7 @@ pub(super) use links::Attributes;
 use links::LinkProperties;
 pub(super) use pages::Document;
 pub(super) use player::Opened;
-pub(super) use properties::View;
+pub(super) use properties::{View, grouped};
 pub(super) use sum::News;
 pub(super) use text::Sheet;
 
@@ -179,8 +180,17 @@ impl Files {
 
     fn previewable(&self, row: usize) -> bool {
         let view = &self.pane().view;
-        view.entry(row).is_some_and(|e| !e.folder && !e.link)
-            || view.links.get(row).and_then(home::Row::file).is_some()
+        view.entry(row).is_some_and(|e| !e.link)
+            || view
+                .links
+                .get(row)
+                .is_some_and(|row| row.file().is_some() || row.place().is_some())
+    }
+
+    /// Whether the look at the chosen row is one at a folder.
+    pub(super) fn maps_selection(&self) -> bool {
+        let row = self.pane().selected();
+        self.can_preview_selection() && row.is_some_and(|row| self.is_place(row))
     }
 
     pub(super) fn can_show_properties(&self) -> bool {
@@ -253,7 +263,9 @@ impl Files {
     fn adjacent_file(&self, forward: bool) -> Option<usize> {
         let pane = self.pane();
         let row = pane.selected()?;
-        let available = |n: &usize| self.previewable(*n);
+        // Folders have each other for neighbours, and files too.
+        let folder = self.is_place(row);
+        let available = |n: &usize| self.previewable(*n) && self.is_place(*n) == folder;
         if forward {
             (row + 1..pane.view.len()).find(available)
         } else {
@@ -406,6 +418,9 @@ impl Files {
         let Some(token) = token else {
             return;
         };
+        if let Some(folder) = self.chosen_folder() {
+            return self.request_map(win, token, folder);
+        }
         let link = self
             .page_link()
             .or_else(|| self.pane().search_item())
@@ -491,7 +506,7 @@ impl Files {
         }
         let path = canvas.path().to_owned();
         // An archive opens here, whatever program Windows has for it.
-        if archived(&path) {
+        if archived(&path) || self.chosen_folder().is_some() {
             canvas.program.replace(Some(None));
             return;
         }

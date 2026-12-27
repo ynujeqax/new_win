@@ -6,7 +6,7 @@ use crate::workspace::{
     chrome::Face,
     controls::{
         self, Button,
-        picture::{Canvas, Fact, Facts, Known, Layout, TOP, Version, Zoom, contains},
+        picture::{Canvas, Fact, Facts, Known, Layout, Map, OPENING, TOP, Version, Zoom, contains},
     },
 };
 use local::image::{Depth, Picture};
@@ -87,7 +87,9 @@ pub(in crate::workspace::files) struct State {
     /// content goes first.
     pub(super) remark: Option<Caption>,
     pending: Option<Token>,
-    details: bool,
+    pub(super) details: bool,
+    /// Of a text that can be shown as a page: whether its source is on show.
+    pub(super) source: Option<bool>,
     drag: Option<Drag>,
     wheel: i32,
     /// The page that is being drawn and the one that was asked for last.
@@ -109,7 +111,7 @@ impl Drop for State {
 }
 
 impl State {
-    fn new(canvas: Canvas, item: Option<Item>) -> Self {
+    pub(super) fn new(canvas: Canvas, item: Option<Item>) -> Self {
         Self {
             wanted: canvas.page.get().map_or(0, |page| page.0),
             canvas: Rc::new(canvas),
@@ -123,6 +125,7 @@ impl State {
             remark: None,
             pending: None,
             details: false,
+            source: None,
             drag: None,
             wheel: 0,
             turning: None,
@@ -195,6 +198,7 @@ impl Files {
         let both = [false, true];
         let named = |label: Label| (both.map(|uk| labels::name(label, uk)), label.color());
         Known {
+            folder: false,
             icon: entry_icon(entry),
             kind: both.map(|uk| file_kind(entry, uk)),
             size: both.map(|uk| bytes.map_or(String::new(), |n| super::bytes(n, uk))),
@@ -220,11 +224,12 @@ impl Files {
         let size = entry.and_then(|entry| entry.size);
         let version = (size.unwrap_or(0), entry.and_then(|entry| entry.modified));
         let layout = Layout::new(win.size(), win.dpi(), false);
-        let known = self.known(path, size);
+        let known = match self.chosen_folder() {
+            Some(folder) => self.known_folder(win, folder).0,
+            None => self.known(path, size),
+        };
         let canvas = Canvas::new(None, None, version, known, layout, win.uk());
-        canvas
-            .notice
-            .set(Some(("Loading preview…", "Відкриваю перегляд…")));
+        canvas.notice.set(Some(OPENING));
         let mut state = State::new(canvas, item);
         state.loading = Some(token);
         Preview::Picture(Box::new(state))
@@ -385,6 +390,8 @@ impl Files {
             win.tool(id, Face::SideTool, glyph, label, false);
             win.place(id, l.x + x, l.y + 12, 30, 30);
         }
+        // The list below it can have a folder chosen, which switches it off.
+        win.enable(PREVIEW_BUTTON, true);
         if compact {
             win.tool(
                 PIC_DETAILS,
@@ -432,17 +439,26 @@ impl State {
         let encoding = win.tr("Encoding…", "Кодування…");
         let wide = controls::button_width(encoding).unwrap_or(70) + 32;
         // 36 pixels from its words to the mark of copying.
-        let code = right - size::MARKS - 13 - wide;
+        let source = self.source.filter(|_| text);
+        let marks = if source.is_some() { 2 } else { 1 };
+        let code = right - marks * size::MARKS - 13 - wide;
         // Without room beside the buttons that go from match to match it
         // comes back after the search.
         let guess = self.text.as_ref().filter(|_| text);
         let guess = guess.is_some_and(|text| text.guessed.is_some())
             && (!looking || code >= at + room + 2 * size::MARKS);
         let some = !self.found.is_empty();
+        let map = self
+            .canvas
+            .map
+            .get()
+            .filter(|_| l.image_visible() && self.canvas.mapped());
         for (ids, here) in [
             (PIC_MINUS..PIC_DETAILS, shown || text),
-            (PIC_LEFT..PIC_GRAB, image),
-            (PIC_GRAB..PIC_BEFORE, shown || text),
+            (PIC_LEFT..PIC_RIGHT, image || map.is_some()),
+            (PIC_RIGHT..PIC_GRAB, image),
+            (PIC_GRAB..PIC_SOURCE, shown || text),
+            (PIC_SOURCE..PIC_BEFORE, source.is_some()),
             (PIC_BEFORE..PIC_CODE, looking),
             (PIC_CODE..PIC_FIND, guess),
             (PIC_FIND..PIC_PAGE, text),
@@ -456,15 +472,22 @@ impl State {
                 win.hide(id);
             }
         }
-        if !shown && !text {
-            return;
-        }
         let y = l.y + l.tools();
         let face = Face::Stage { large: false };
         let tool = |id, x, glyph, name: &str| {
             win.tool(id, face, glyph, name, false);
             win.place(id, l.x + x, y, 30, 30);
         };
+        if let Some(map) = map {
+            let name = win.tr("Up    Backspace", "Вище    Backspace");
+            tool(PIC_LEFT, 14, "\u{e74a}", name);
+            win.enable(PIC_LEFT, map.inner());
+            return;
+        }
+        win.enable(PIC_LEFT, true);
+        if !shown && !text {
+            return;
+        }
         let name = win.tr("Zoom out    −", "Зменшити    −");
         tool(PIC_MINUS, end - 60 - middle, "\u{e738}", name);
         let name = win.tr("Zoom in    +", "Збільшити    +");
@@ -486,6 +509,17 @@ impl State {
         if text {
             right -= size::MARKS;
             tool(PIC_GRAB, right, mark, copy);
+            if let Some(source) = source {
+                let (glyph, name) = if source {
+                    ("\u{e8a5}", win.tr("Show as a page", "Показати як сторінку"))
+                } else {
+                    (
+                        "\u{e943}",
+                        win.tr("Show the source text", "Показати вихідний текст"),
+                    )
+                };
+                tool(PIC_SOURCE, right - size::MARKS, glyph, name);
+            }
             let [x, _, w, _] = field;
             controls::small(win.child(PIC_FIND));
             let cue = win.tr("Find in the text", "Знайти в тексті");
@@ -543,9 +577,18 @@ impl State {
     }
 
     /// What a screen reader says about the content.
-    fn name(&self, win: &Window) {
+    pub(super) fn name(&self, win: &Window) {
         let mut parts = vec![self.canvas.name.clone()];
-        if let Some((page, count)) = self.canvas.page.get() {
+        if let Some(map) = self.canvas.map.get().filter(|_| self.canvas.mapped()) {
+            parts = vec![
+                map.words(win.uk()),
+                win.tr(
+                    "Next piece ↓ or ↑, go in Enter, go up Backspace, close Esc",
+                    "Наступна частина ↓ або ↑, зайти Enter, вийти Backspace, закрити Esc",
+                )
+                .into(),
+            ];
+        } else if let Some((page, count)) = self.canvas.page.get() {
             parts.push(format!(
                 "{} {} {} {count}",
                 win.tr("Page", "Сторінка"),
@@ -555,7 +598,8 @@ impl State {
         } else {
             parts.push(self.canvas.brief());
         }
-        if self.canvas.player.get().is_some() {
+        if self.canvas.mapped() {
+        } else if self.canvas.player.get().is_some() {
             let (en, uk) = self.canvas.notice.get().unwrap_or_default();
             parts.push(win.tr(en, uk).into());
             parts.push(

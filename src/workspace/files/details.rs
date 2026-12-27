@@ -625,6 +625,9 @@ impl Files {
 
     /// The line under the name of the open folder.
     pub(super) fn folder_line(&self, win: &Window) -> String {
+        if !self.pane().has_items() {
+            return win.tr("Empty", "Порожньо").into();
+        }
         // A wide strip along the bottom has a place for every number.
         if self.side_panel(win).is_none() && self.area(win).width >= FOLDER_WIDTH {
             return win.tr("Folder", "Папка").into();
@@ -697,21 +700,30 @@ impl Files {
             win.turn_page();
         }
         let cover = self.cover(win, &image);
-        // Its place is there before the picture, so nothing moves later.
-        let pictured = cover.strong_count() > 0
-            || matches!(image, DetailImage::Reading)
-            || self.awaits_cover(win)
-            || self.panel.kept.get() && self.panel.pictured.get();
+        // Its place is there before the picture, so nothing moves later. Only
+        // some sounds have one, and it takes the place of the sign.
+        let pictured = !p.entry().is_some_and(model::is_sound)
+            && (cover.strong_count() > 0
+                || matches!(image, DetailImage::Reading)
+                || self.awaits_cover(win)
+                || self.panel.kept.get() && self.panel.pictured.get());
         self.panel.pictured.set(pictured);
         let (shown, thumbnail) = self.sign(cover, folder || !chosen);
-        let (glyph, tint) = p.entry().map_or(("\u{f413}", 0xdfdfdf), model::entry_icon);
+        let mark = p.entry().and_then(|_| p.view.icon(p.selected()?));
+        let (glyph, tint) = mark.unwrap_or_else(|| match p.location.folder() {
+            _ if chosen => ("\u{f413}", 0xdfdfdf),
+            Some(here) => model::folder_mark(here),
+            None => ("\u{e8b7}", 0xffae38),
+        });
         let preview = self.can_preview_selection();
+        let map = self.maps_selection();
         let name = if preview {
-            format!(
-                "{} · {}",
-                win.tr("Quick preview", "Швидкий перегляд"),
-                lines[0]
-            )
+            let look = if map {
+                win.tr("What takes the room", "Що займає місце")
+            } else {
+                win.tr("Quick preview", "Швидкий перегляд")
+            };
+            format!("{look} · {}", lines[0])
         } else {
             lines[0].clone()
         };
@@ -763,7 +775,9 @@ impl Files {
             win.text(id, text);
         }
         let picture = p.entry().map(KindFilter::of) == Some(KindFilter::Images);
-        let (glyph, view) = if picture {
+        let (glyph, view) = if map {
+            (MAP_MARK, win.tr("What takes the room", "Що займає місце"))
+        } else if picture {
             ("\u{eb9f}", win.tr("View image", "Переглянути зображення"))
         } else {
             ("\u{e890}", win.tr("Quick preview", "Швидкий перегляд"))

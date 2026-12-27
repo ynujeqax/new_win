@@ -9,7 +9,7 @@ use crate::{
     native::shell::Apartment,
 };
 pub use encoding::{Depth, Encoding};
-pub use preview::{Film, Frame, Picture, can_preview, picture_item, thumbnail_item};
+pub use preview::{Film, Frame, Picture, can_preview, cover, picture_item, thumbnail_item};
 use std::io::Read;
 use windows::{
     Win32::{
@@ -446,6 +446,16 @@ fn encoded(picture: &IWICBitmapSource) -> io::Result<Vec<u8>> {
         }
         Ok(png)
     }
+}
+
+/// A picture that another file carries. Its name is unknown, only its beginning
+/// tells what it is.
+pub(super) fn carried(file: &[u8], edge: u32) -> io::Result<Bitmap> {
+    let is = |ext: &&str| {
+        decoder(ext).is_some_and(|(_, signatures)| signatures.iter().any(|s| file.starts_with(s)))
+    };
+    let known = ["jpg", "png", "gif", "bmp", "webp"].into_iter().find(is);
+    decode(file, known.ok_or(io::ErrorKind::Unsupported)?, edge)
 }
 
 /// A PNG file from memory, not larger than this.

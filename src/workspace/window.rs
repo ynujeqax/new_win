@@ -143,6 +143,11 @@ pub enum Event {
     GalleryViewport,
     /// A folder in the address was clicked.
     Crumb(PathBuf),
+    /// The arrow before this folder in the address was clicked, or the mark of
+    /// the folders that did not fit. It is at this place of the screen.
+    Beside(Option<PathBuf>, RECT),
+    /// A link in a text was clicked.
+    Link(u16, String),
     Column(u16, usize),
     /// The header of the first column was dragged to the place of the second.
     ColumnMoved(u16, usize, usize),
@@ -766,6 +771,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             // Alt+Space
             WM_SYSCOMMAND if !bar && w.0 & 0xfff0 == SC_KEYMENU as usize && l.0 == 32 => {
                 emit(Event::Context(chrome::APP, None));
+            }
+            // The frame of a field has the pointer of its text.
+            WM_SETCURSOR if !bar && w.0 == hwnd.0 as usize && l.0 as u16 == HTCLIENT as u16 => {
+                let mut at = POINT::default();
+                let _ = GetCursorPos(&mut at);
+                let _ = ScreenToClient(hwnd, &mut at);
+                if let Some(field) = chrome::field_at(hwnd, at) {
+                    let own = Some(WPARAM(field.0 as usize));
+                    return SendMessageW(field, msg, own, Some(l));
+                }
+                return DefWindowProcW(hwnd, msg, w, l);
             }
             WM_SETCURSOR if !bar && !manager && l.0 as u16 == HTCLIENT as u16 => {
                 let child = HWND(w.0 as *mut _);
@@ -2965,6 +2981,61 @@ impl Window {
         ours
     }
 
+    /// The whole frame of a field takes the presses for its text, which is
+    /// lower than the frame.
+    fn enter_field(&self, msg: &mut MSG) {
+        let press = matches!(
+            msg.message,
+            WM_LBUTTONDOWN
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONDBLCLK
+                | WM_MBUTTONUP
+        );
+        if msg.message == WM_MOUSELEAVE {
+            let mut at = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut at);
+                let _ = ScreenToClient(self.handle, &mut at);
+            }
+            // From the text the mouse can come to the frame around it.
+            if chrome::field_at(self.handle, at).is_none() {
+                controls::address::follow(None);
+            }
+        }
+        if !press && msg.message != WM_MOUSEMOVE {
+            return;
+        }
+        let mut at = POINT {
+            x: i32::from(msg.lParam.0 as i16),
+            y: i32::from((msg.lParam.0 >> 16) as i16),
+        };
+        let field = (msg.hwnd == self.handle)
+            .then(|| chrome::field_at(self.handle, at))
+            .flatten();
+        if let Some(field) = field {
+            let mut area = RECT::default();
+            unsafe {
+                MapWindowPoints(
+                    Some(self.handle),
+                    Some(field),
+                    std::slice::from_mut(&mut at),
+                );
+                let _ = GetClientRect(field, &mut area);
+            }
+            at.x = at.x.clamp(0, (area.right - 1).max(0));
+            at.y = at.y.clamp(0, (area.bottom - 1).max(0));
+        }
+        if !press {
+            controls::address::follow(Some((field.unwrap_or(msg.hwnd), at.x)));
+        } else if let Some(field) = field {
+            msg.hwnd = field;
+            msg.lParam = LPARAM((at.y << 16 | at.x & 0xffff) as isize);
+        }
+    }
+
     /// Two quick presses on a button of the bar, or on one that is made for
     /// it, are two presses and no double click.
     pub(super) fn pressed_again(&self, screen: &impl Screen, msg: &MSG) -> bool {
@@ -3200,6 +3271,7 @@ impl Window {
                 if self.side_button(&msg) {
                     continue;
                 }
+                self.enter_field(&mut msg);
                 self.focus_marks(&msg);
                 if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && self.keyboard(screen, &msg)
                 {
@@ -3230,7 +3302,10 @@ impl Window {
                         | WM_MBUTTONDOWN
                         | WM_MBUTTONUP
                 ) || (self.surface == Surface::Files
-                    && matches!(msg.message, WM_LBUTTONDBLCLK | WM_MOUSEWHEEL))
+                    && matches!(
+                        msg.message,
+                        WM_LBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL
+                    ))
                 {
                     let id = if msg.hwnd == self.handle {
                         0

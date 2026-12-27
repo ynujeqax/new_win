@@ -1,4 +1,5 @@
 use super::{
+    gallery::drain,
     picture::{canvas, choose, finish},
     *,
 };
@@ -125,6 +126,41 @@ fn a_video_of_unknown_length_and_picture_says_so_and_plays_its_sound() -> Result
 }
 
 #[test]
+fn a_sound_shows_the_picture_of_its_album_in_the_gallery_and_the_player() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("album")?;
+    let art = samples::square(200, [255, 0, 0]);
+    fs::write(sample.0.join("d.mp3"), samples::album(&[], &art))?;
+    fs::write(sample.0.join("e.mp3"), samples::mp3(&[]))?;
+    fs::write(sample.0.join("f.avi"), samples::avi(64, 48, 20))?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    let shown = |f: &Files, name: &str| {
+        let view = &f.pane().view;
+        let row = (0..view.len()).find(|&n| view.entry(n).unwrap().name == *name);
+        view.cover(row.unwrap()).is_some()
+    };
+    drain(&mut f, &win);
+    assert!(!shown(&f, "d.mp3"));
+    f.switch_view(&win, true);
+    f.event(&win, Event::GalleryViewport)?;
+    drain(&mut f, &win);
+    assert!(shown(&f, "d.mp3") && !shown(&f, "e.mp3"));
+    // A video has a picture of its own.
+    assert!(shown(&f, "f.avi"));
+    // The list names the sounds with their sign.
+    f.switch_view(&win, false);
+    assert!(!shown(&f, "d.mp3"));
+    show(&mut f, &win, "d.mp3");
+    assert!(player(&f).art.is_some());
+    let place = win.placed(PIC_PLAY);
+    f.key_with_modifiers(&win, VK_ESCAPE, PICTURE, Modifiers::default());
+    show(&mut f, &win, "e.mp3");
+    assert!(player(&f).art.is_none());
+    assert_eq!(win.placed(PIC_PLAY), place);
+    Ok(())
+}
+
+#[test]
 fn a_video_fills_the_screen_and_escape_first_leaves_it() -> Result<()> {
     let (sample, win, mut f) = Sample::open("video")?;
     // Long enough not to end by itself while other tests hold the processor.
@@ -201,7 +237,8 @@ fn details_describe_sounds_videos_and_documents_without_a_preview() -> Result<()
     fs::write(sample.0.join("f.pdf"), document::PAGES)?;
     fs::write(sample.0.join("g.mp3"), "no sound here")?;
     let tags = [(b"TIT2", "Night"), (b"TPE1", "Orbit"), (b"TALB", "Tone")];
-    fs::write(sample.0.join("l.mp3"), samples::mp3(&tags))?;
+    let art = samples::square(200, [255, 0, 0]);
+    fs::write(sample.0.join("l.mp3"), samples::album(&tags, &art))?;
     fs::write(sample.0.join("h.md"), "one\r\ntwo\r\n")?;
     fs::write(sample.0.join("i.nw-unknown-type"), "data")?;
     fs::write(sample.0.join("k.zip"), "not an archive")?;
@@ -228,7 +265,12 @@ fn details_describe_sounds_videos_and_documents_without_a_preview() -> Result<()
     };
     let sound = about(&mut f, "d.wav")?;
     assert_eq!(sound, ["20\u{a0}sec", "8\u{a0}kHz", "16\u{a0}bits", "Mono"]);
+    assert!(f.about.as_ref().unwrap().cover.is_none());
+    let place = win.placed(DETAIL_THUMB);
     about(&mut f, "l.mp3")?;
+    // The picture of the album takes the place of the sign, nothing moves.
+    assert!(f.about.as_ref().unwrap().cover.is_some());
+    assert_eq!(win.placed(DETAIL_THUMB), place);
     let fields: Vec<_> = (DETAIL_PIXELS..DETAIL_APP)
         .map(|id| win.value(id))
         .collect();

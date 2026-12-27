@@ -101,6 +101,19 @@ impl Files {
         }
     }
 
+    /// The folder of a tab that is not on screen.
+    pub(super) fn read_behind(&mut self, win: &Window, tab: usize, expected: Option<Expected>) {
+        let pane = self.tabs[tab].pane_mut();
+        pane.initial_checked = expected.clone().map(|item| (item, None));
+        let token = pane.begin_read();
+        if let Some(read) = &mut pane.pending {
+            read.checked = expected.is_some();
+        }
+        pane.message = win.tr("Reading folder…", "Читаю папку…").into();
+        let path = pane.location.path.clone();
+        self.queue_read(win, token, Move::Refresh, path, expected);
+    }
+
     pub(super) fn read(&mut self, win: &Window, path: PathBuf, movement: Move) {
         if self.pane().location.path == path
             && let Some((item, select)) = self.pane().initial_checked.clone()

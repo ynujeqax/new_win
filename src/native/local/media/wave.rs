@@ -13,10 +13,10 @@ pub const BARS: usize = 178;
 const LONGEST: i64 = 30 * 60 * 10_000_000;
 const SOUND: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
-struct Platform;
+pub(super) struct Platform;
 
 impl Platform {
-    fn start() -> io::Result<Self> {
+    pub fn start() -> io::Result<Self> {
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }?;
         Ok(Self)
     }
@@ -38,27 +38,46 @@ pub fn wave(item: &Item, cancelled: impl Fn() -> bool) -> io::Result<Vec<f32>> {
     })
 }
 
-/// Media Foundation has to be started.
-unsafe fn read(file: &File, mime: &str, cancelled: &impl Fn() -> bool) -> io::Result<Vec<f32>> {
+/// Reads only this stream of the file. Media Foundation has to be started.
+pub(super) unsafe fn reader(
+    file: &File,
+    mime: &str,
+    attributes: Option<&IMFAttributes>,
+    stream: u32,
+) -> io::Result<IMFSourceReader> {
     unsafe {
-        let bytes = MFCreateMFByteStreamOnStreamEx(&stream::open(file)?)?;
+        let bytes = MFCreateMFByteStreamOnStreamEx(&super::stream::open(file)?)?;
         if let Ok(about) = bytes.cast::<IMFAttributes>() {
             about.SetString(&MF_BYTESTREAM_CONTENT_TYPE, &HSTRING::from(mime))?;
         }
-        let reader = MFCreateSourceReaderFromByteStream(&bytes, None)?;
-        let everything = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
-        reader.SetStreamSelection(everything, false)?;
-        reader.SetStreamSelection(SOUND, true)?;
+        let reader = MFCreateSourceReaderFromByteStream(&bytes, attributes)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(stream, true)?;
+        Ok(reader)
+    }
+}
+
+/// How long the file is, in units of 100 ns.
+pub(super) unsafe fn length(reader: &IMFSourceReader) -> io::Result<i64> {
+    unsafe {
+        let whole = MF_SOURCE_READER_MEDIASOURCE.0 as u32;
+        let mut length = reader.GetPresentationAttribute(whole, &MF_PD_DURATION)?;
+        let duration = PropVariantToInt64(&length);
+        let _ = PropVariantClear(&mut length);
+        Ok(duration?)
+    }
+}
+
+/// Media Foundation has to be started.
+unsafe fn read(file: &File, mime: &str, cancelled: &impl Fn() -> bool) -> io::Result<Vec<f32>> {
+    unsafe {
+        let reader = reader(file, mime, None, SOUND)?;
         let wanted = MFCreateMediaType()?;
         wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
         wanted.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
         wanted.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
         reader.SetCurrentMediaType(SOUND, None, &wanted)?;
-        let whole = MF_SOURCE_READER_MEDIASOURCE.0 as u32;
-        let mut length = reader.GetPresentationAttribute(whole, &MF_PD_DURATION)?;
-        let duration = PropVariantToInt64(&length);
-        let _ = PropVariantClear(&mut length);
-        let duration = duration?;
+        let duration = length(&reader)?;
         if !(1..=LONGEST).contains(&duration) {
             return Err(refused());
         }

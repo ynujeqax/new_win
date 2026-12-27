@@ -20,6 +20,7 @@ mod home;
 mod images;
 mod inside;
 mod labels;
+mod middle;
 mod model;
 mod navigation;
 mod offer;
@@ -86,6 +87,8 @@ const REFRESH: u16 = 12;
 const PREVIEW: u16 = 13;
 const STATUS: u16 = 14;
 const PREVIEW_BUTTON: u16 = 15;
+/// The mark of the map of a folder.
+const MAP_MARK: &str = "\u{f246}";
 const PREV_TAB: u16 = 16;
 const NEXT_TAB: u16 = 17;
 const MEASURE: u16 = 18;
@@ -226,7 +229,8 @@ const PIC_LEFT: u16 = PIC_COLOR_END;
 const PIC_RIGHT: u16 = PIC_LEFT + 1;
 const PIC_GRAB: u16 = PIC_RIGHT + 1;
 /// The tools under a text: the choice of its encoding is one of them.
-const PIC_BEFORE: u16 = PIC_GRAB + 1;
+const PIC_SOURCE: u16 = PIC_GRAB + 1;
+const PIC_BEFORE: u16 = PIC_SOURCE + 1;
 const PIC_AFTER: u16 = PIC_BEFORE + 1;
 const PIC_CODE: u16 = PIC_AFTER + 1;
 /// The field that looks for words, and the one with the number of the page.
@@ -343,6 +347,7 @@ const CHOICE_TIMER: usize = 15;
 const COPIED_TIMER: usize = 16;
 const FILM_TIMER: usize = 17;
 const WAIT_TIMER: usize = 18;
+const MAP_TIMER: usize = 19;
 const COLUMNS: [Column; 6] = [
     Column::Name,
     Column::Kind,
@@ -426,6 +431,7 @@ impl Files {
 
     fn with_tab(win: &mut Window, tab: Tab, places: Vec<Place>) -> Result<Self> {
         view::create(win)?;
+        model::know(&places);
         win.timer(WATCH_TIMER, watch::PERIOD.as_millis() as u32);
         let mut state = Self {
             places,
@@ -442,6 +448,7 @@ impl Files {
             watch: watch::Watch::default(),
             operations: operations::Operations::default(),
             landing: transfer::Landing::new(win),
+            beside: None,
             search_job: None,
             thumbnails: gallery::Queue::default(),
             signs: gallery::Signs::default(),
@@ -451,6 +458,7 @@ impl Files {
             tabs: vec![tab],
             closed: Vec::new(),
             active: 0,
+            newer: 0,
             tab_offset: 0,
             tab_drag: None,
             hot_tab: None,
@@ -465,6 +473,7 @@ impl Files {
             queue: queue::Queue::default(),
             cards: home::Cards::default(),
             context_press: None,
+            middle: None,
             empty_area: None,
             capacities: home::Capacities::default(),
             folders: home::Folders::default(),
@@ -474,6 +483,7 @@ impl Files {
             arrival: None,
             details: true,
             preview: None,
+            source: false,
             behind: None,
             facts: preview::View::default(),
             loudness: (1., false),
@@ -515,6 +525,8 @@ enum Reply {
     CardPicture(Token, io::Result<local::image::Bitmap>),
     Free(u8, Option<u64>),
     Branch(PathBuf, io::Result<Vec<sidebar::Child>>),
+    /// The folders beside this one, for the menu of the address.
+    Beside(PathBuf, io::Result<Vec<String>>),
     DriveNames(std::collections::HashMap<u8, String>),
     Saved(saved::Outcome),
     /// Another window has changed the saved lists.
@@ -551,6 +563,7 @@ enum Reply {
     Preview(Token, io::Result<preview::Sheet>),
     Picture(Token, io::Result<(Item, local::image::Picture)>),
     Document(Token, io::Result<preview::Document>),
+    Map(Token, io::Result<local::space::Space>),
     Media(Token, io::Result<preview::Opened>),
     About(Token, preview::Beside, io::Result<preview::Read>),
     Sum(Token, preview::News),
@@ -589,6 +602,7 @@ struct Files {
     watch: watch::Watch,
     operations: operations::Operations,
     landing: transfer::Landing,
+    beside: Option<navigation::Beside>,
     search_job: Option<Token>,
     thumbnails: gallery::Queue,
     signs: gallery::Signs,
@@ -599,6 +613,8 @@ struct Files {
     /// Closed ones with their places in the row, the last one at the end.
     closed: Vec<(usize, Tab)>,
     active: usize,
+    /// How many tabs were opened behind the one on screen.
+    newer: usize,
     tab_offset: usize,
     tab_drag: Option<drag::TabDrag>,
     /// The place of the tab under the mouse.
@@ -614,6 +630,8 @@ struct Files {
     queue: queue::Queue,
     cards: home::Cards,
     context_press: Option<context::Press>,
+    /// What the middle button was pressed on.
+    middle: Option<middle::Aim>,
     empty_area: Option<windows::Win32::Foundation::RECT>,
     capacities: home::Capacities,
     folders: home::Folders,
@@ -623,6 +641,8 @@ struct Files {
     arrival: Option<handoff::Arrival>,
     details: bool,
     preview: Option<Preview>,
+    /// A Markdown file is shown as it is written and not as a page.
+    source: bool,
     /// The folder as it looks under the card of a preview.
     behind: Option<preview::Behind>,
     facts: preview::View,
@@ -821,6 +841,7 @@ impl Files {
             Reply::Free(drive, free) => self.free_ready(win, drive, free),
             Reply::DriveNames(names) => self.names_ready(win, names),
             Reply::Branch(path, children) => self.branch_ready(win, path, children),
+            Reply::Beside(folder, names) => self.beside_ready(win, folder, names),
             Reply::Phone(token, done) => self.phone_ready(win, &token, done),
             Reply::Phones(found) => self.phones_ready(win, found),
             Reply::PhoneMoved => self.phone_moved(),
@@ -856,6 +877,7 @@ impl Files {
             Reply::Preview(token, data) => self.show_text(win, token, data),
             Reply::Picture(token, data) => self.show_picture(win, token, data),
             Reply::Document(token, data) => self.show_document(win, token, data),
+            Reply::Map(token, data) => self.show_map(win, token, data),
             Reply::Media(token, data) => self.show_media(win, token, data),
             Reply::Playing => self.refresh_player(win),
             Reply::About(token, beside, data) => self.show_about(win, &token, beside, data),
@@ -954,6 +976,7 @@ impl Files {
     }
 
     fn show_tab(&mut self, win: &Window) {
+        self.newer = 0;
         win.turn_page();
         self.prepare_pages(win);
         self.sync(win);
@@ -1219,6 +1242,7 @@ impl Screen for Files {
             || self.tab_pointer(win, id, msg)
             || self.track_context(win, id, msg)
             || self.gallery_pointer(win, id, msg)
+            || self.middle_pointer(win, id, msg)
     }
 
     fn pointer(&mut self, win: &Window, id: u16, msg: u32) {
@@ -1290,6 +1314,7 @@ impl Screen for Files {
                         | READ_TIMER
                         | CHOICE_TIMER
                         | WAIT_TIMER
+                        | MAP_TIMER
                 )
         ) {
             self.hint.dismiss(win);
@@ -1351,6 +1376,7 @@ impl Screen for Files {
             Event::Timer(ABOUT_TIMER) => self.read_about(win),
             Event::Timer(OFFER_TIMER) => self.offer_timer(win),
             Event::Timer(WAIT_TIMER) => self.wait_timer(win),
+            Event::Timer(MAP_TIMER) => self.count_map(win),
             Event::BeginDrag(SAVED, row) => self.start_saved_drag(win, row),
             Event::Timer(SAVED_SCROLL_TIMER) if self.dragging_pin() => self.scroll_pin_drag(win),
             Event::Timer(SAVED_SCROLL_TIMER) => self.scroll_saved_drag(win),
@@ -1411,8 +1437,10 @@ impl Screen for Files {
             Event::Button(id @ (EMPTY_SEARCH..=EMPTY_RETRY | EMPTY_CREATE | EMPTY_INSIDE)) => {
                 self.empty_action(win, id);
             }
-            Event::Button(PATH_MENU) => self.path_menu(win)?,
-            Event::Button(VIEW_LIST) => self.switch_view(win, false),
+            Event::Button(PATH_MENU) => self.path_menu(win, None)?,
+            Event::Beside(None, at) => self.path_menu(win, Some(at))?,
+            Event::Beside(Some(folder), at) => self.ask_beside(win, folder, at),
+            Event::Button(id @ (VIEW_LIST | GALLERY)) => self.switch_view(win, id == GALLERY),
             Event::Crumb(path) if self.archive_shown() => self.browse_address(win, path),
             Event::Crumb(path) if self.phone_shown() => self.phone_crumb(win, path),
             Event::Crumb(path) => {
@@ -1471,6 +1499,7 @@ impl Screen for Files {
                 self.phone_menu(win, id, point)?
             }
             Event::Context(PREVIEW, point) => self.text_menu(win, point)?,
+            Event::Link(PREVIEW, link) => self.follow_link(win, &link),
             Event::Timer(PLAY_TIMER) => self.refresh_player(win),
             Event::Timer(FILM_TIMER) => self.advance_film(win),
             Event::Timer(ARCHIVE_TIMER) => self.browse_timer(win),
@@ -1763,7 +1792,7 @@ impl Screen for Files {
             VK_ESCAPE if self.tab().zoomed => self.action(win, ZOOM),
             VK_UP if alt => self.action(win, UP),
             VK_DOWN if alt && matches!(id, ADDRESS | PATH_MENU) => {
-                if let Err(error) = self.path_menu(win) {
+                if let Err(error) = self.path_menu(win, None) {
                     win.error(&win.why(&error.into()));
                 }
             }

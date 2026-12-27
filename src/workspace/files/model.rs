@@ -16,7 +16,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -98,6 +98,36 @@ pub(super) struct GroupSummary {
     pub mixed: bool,
 }
 
+thread_local! {
+    /// The folders that Windows keeps for this user, with their marks.
+    static KNOWN: RefCell<Vec<(PathBuf, &'static str)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn know(places: &[super::Place]) {
+    let known = places.iter().filter_map(|(name, .., path)| {
+        let folder = new_win::files::bookmarks::Standard::named(name)?;
+        Some((path.clone(), folder.glyph()))
+    });
+    KNOWN.set(known.collect());
+}
+
+/// The mark of a folder, its own when it is a known one.
+pub(super) fn folder_mark(folder: &Path) -> (&'static str, u32) {
+    let own = KNOWN.with_borrow(|known| known.iter().find(|(path, _)| path == folder).map(|k| k.1));
+    (own.unwrap_or("\u{e8b7}"), 0xffae38)
+}
+
+/// The names of those that lie in this folder.
+fn known_in(folder: &Path) -> Vec<(OsString, &'static str)> {
+    KNOWN.with_borrow(|known| {
+        let here = known
+            .iter()
+            .filter(|(path, _)| path.parent() == Some(folder));
+        here.filter_map(|(path, glyph)| Some((path.file_name()?.to_owned(), *glyph)))
+            .collect()
+    })
+}
+
 // The original listing is immutable. Each pane has its own measurements
 // keyed by source index, independent of sorting, filtering and display names.
 #[derive(Clone, Default)]
@@ -114,6 +144,7 @@ pub struct Directory {
     pub(super) labelled: Cell<bool>,
     /// The folder that was read, also for results from its subfolders.
     origin: FolderOrigin,
+    known: Vec<(OsString, &'static str)>,
 }
 
 impl Directory {
@@ -140,6 +171,22 @@ impl Directory {
     }
     pub(super) fn index(&self, row: usize) -> Option<usize> {
         self.indices.borrow().get(row).copied()
+    }
+
+    /// A usual folder shows its first picture in the gallery. One with a sign
+    /// of its own keeps the sign. A sound shows the picture of its album, a
+    /// video one of its own, a document its first page.
+    pub(super) fn takes_cover(&self, row: usize) -> bool {
+        self.entry(row).is_some_and(|e| {
+            let same = |known: &(OsString, _)| known.0.eq_ignore_ascii_case(&e.name);
+            let path = Path::new(&e.name);
+            let inside = || local::media::kind(path).is_some() || local::pdf::supported(path);
+            !e.link
+                && match e.folder {
+                    true => !self.known.iter().any(same),
+                    false => inside(),
+                }
+        })
     }
 
     // Reordering uses Rc::make_mut, so a weak observer also detects the
@@ -177,6 +224,10 @@ impl Directory {
 
 /// The name in a list. Like Windows, it never shows the ending of a shortcut.
 /// Everything else needs the real name.
+pub(super) fn is_sound(entry: &Entry) -> bool {
+    !entry.folder && !entry.link && local::media::is_sound(Path::new(&entry.name))
+}
+
 pub(super) fn listed_name(entry: &Entry) -> String {
     let name = entry.name.to_string_lossy();
     match name.rsplit_once('.') {
@@ -245,6 +296,19 @@ pub(super) fn entry_icon(entry: &Entry) -> (&'static str, u32) {
 
 impl Rows for Directory {
     fn thumbnail(&self, row: usize) -> Option<Rc<crate::surface::Surface>> {
+        if self.is_folder(row) {
+            return None;
+        }
+        self.thumbnails.borrow().get(self.index(row)?)
+    }
+    fn paper(&self, row: usize) -> bool {
+        self.entry(row)
+            .is_some_and(|e| local::pdf::supported(Path::new(&e.name)))
+    }
+    fn cover(&self, row: usize) -> Option<Rc<crate::surface::Surface>> {
+        if !self.takes_cover(row) {
+            return None;
+        }
         self.thumbnails.borrow().get(self.index(row)?)
     }
     fn sign(&self, row: usize, tile: bool) -> Option<Rc<crate::surface::Surface>> {
@@ -264,7 +328,12 @@ impl Rows for Directory {
         if let Some(link) = self.links.get(row) {
             return Some((link.glyph(), 0xdfdfdf));
         }
-        Some(entry_icon(self.entry(row)?))
+        let entry = self.entry(row)?;
+        let (glyph, tint) = entry_icon(entry);
+        let same =
+            |known: &&(OsString, _)| entry.folder && known.0.eq_ignore_ascii_case(&entry.name);
+        let known = self.known.iter().find(same);
+        Some((known.map_or(glyph, |known| known.1), tint))
     }
 
     fn multiple(&self) -> bool {
@@ -692,7 +761,12 @@ impl Pane {
                 ))
             })
             .collect();
-        *self.view.thumbnails.borrow_mut() = old.thumbnails.borrow().carried(kept);
+        // The cover of a changed folder stays until it is read again.
+        let covered = |i: usize| {
+            let before = old.entries.entries.get(i).filter(|e| e.folder)?;
+            around(i, entries.len()).find(|&n| entries[n].same_object(before))
+        };
+        *self.view.thumbnails.borrow_mut() = old.thumbnails.borrow().carried(kept, covered);
         let resort = self.sort.column == Column::Size && !sizes.is_empty();
         *self.view.sizes.borrow_mut() = sizes;
         if resort {
@@ -970,6 +1044,11 @@ impl Pane {
             folder: self.view.folder.clone(),
             labelled: Cell::default(),
             origin,
+            known: if self.depth.active() {
+                Vec::new()
+            } else {
+                known_in(&self.location.path)
+            },
         });
         self.find_labels();
     }
@@ -1146,6 +1225,13 @@ impl Tab {
             self.panes.len() - self.left == 1
         }
     }
+    /// The same folders side by side, without the wait to read them.
+    pub fn duplicate(&self) -> Self {
+        Self {
+            panes: self.panes.iter().map(Pane::duplicate).collect(),
+            ..*self
+        }
+    }
     pub fn split(&mut self) {
         if self.can_split() {
             self.insert_after_active(self.pane().duplicate());
@@ -1223,6 +1309,37 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_folder_that_windows_keeps_has_a_mark_of_its_own() -> std::io::Result<()> {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("new_win-known-{}", std::process::id()));
+        fs::create_dir_all(root.join("music"))?;
+        fs::create_dir_all(root.join("Other").join("Music"))?;
+        fs::write(root.join("Downloads"), "a file with the name of a folder")?;
+        let place = |name, path| (name, "", "", path);
+        know(&[
+            place("Music", root.join("Music")),
+            place("Downloads", root.join("Downloads")),
+        ]);
+        let marks = |folder: PathBuf| -> std::io::Result<Vec<_>> {
+            let mut p = Pane::new(folder.clone(), "Folder");
+            let listing = Listing::read(&folder, || false)?;
+            assert!(p.location.commit(Move::Refresh, folder, listing));
+            p.rebuild();
+            let row = |n| Some((p.view.value(n, 0), p.view.icon(n)?.0));
+            Ok((0..p.view.len()).filter_map(row).collect())
+        };
+        let (here, inside) = (marks(root.clone())?, marks(root.join("Other"))?);
+        let of = |name: &str| here.iter().find(|row| row.0 == name).map(|row| row.1);
+        assert_eq!(of("music"), Some("\u{e8d6}"));
+        assert_eq!(of("Other"), Some("\u{e8b7}"));
+        assert_ne!(of("Downloads"), Some("\u{e896}"));
+        assert_eq!(inside, [("Music".into(), "\u{e8b7}")]);
+        assert_eq!(folder_mark(&root.join("Music")).0, "\u{e8d6}");
+        assert_eq!(folder_mark(&root).0, "\u{e8b7}");
+        fs::remove_dir_all(root)
+    }
 
     #[test]
     fn deferred_size_updates_follow_selection_and_partial_results_are_not_sorted_as_exact()

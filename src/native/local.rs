@@ -5,6 +5,7 @@ mod listed;
 pub mod media;
 pub mod origin;
 pub mod pdf;
+pub mod space;
 mod stream;
 mod volume;
 use super::{clock, session_mutex::SessionMutex};
