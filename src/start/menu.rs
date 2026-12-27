@@ -578,6 +578,22 @@ impl Menu {
             .min(capacity)
     }
 
+    /// The programs that the next step shows: the first page of the whole list,
+    /// or the page after this one.
+    pub fn ahead(&self) -> impl Iterator<Item = &App> {
+        let count = self.layout.capacity(View::Catalog);
+        let first = match self.view() {
+            View::Home => Some(0),
+            View::Catalog => Some((self.catalog_page + 1) * count),
+            View::Results => None,
+        };
+        first.into_iter().flat_map(move |first| {
+            let all = self.index.ordered(self.settings.language, self.descending);
+            let next = all.into_iter().skip(first).take(count);
+            next.filter_map(|m| self.index.get(m.index))
+        })
+    }
+
     /// A group mark uses the first two installed apps in the owner's order.
     pub fn group_preview<'a>(&'a self, group: &'a Group) -> impl Iterator<Item = &'a App> {
         group

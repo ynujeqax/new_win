@@ -67,8 +67,10 @@ impl Ui {
     /// Whether this reply can change the picture. What it says about programs
     /// that are not selected is only kept.
     pub(super) fn shows(&self, reply: &Reply) -> bool {
-        let Reply::Sources(found) = reply else {
-            return true;
+        let found = match reply {
+            Reply::Sources(found) => found,
+            Reply::Ahead(..) => return self.menu.view() == View::Catalog,
+            _ => return true,
         };
         let Some(Slot::App { app, .. }) = self.menu.selected() else {
             return false;
