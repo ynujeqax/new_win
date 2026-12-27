@@ -303,6 +303,28 @@ mod tests {
     }
 
     #[test]
+    fn every_widget_that_is_on_stands_on_the_bar() -> Result<()> {
+        let mut win = Window::isolated(Surface::Bar)?;
+        win.resize_hidden(1920, 48)?;
+        let mut bar = Bar::build(&mut win, None, Writers::new())?;
+        let on = new_win::taskbar::Options {
+            cpu: true,
+            gpu: true,
+            memory: true,
+            network: true,
+            ..Default::default()
+        };
+        win.test_bar_options(on);
+        bar.layout(&win);
+        for role in Role::WIDGETS {
+            let slot = bar.layout.find(role).unwrap();
+            assert!(win.value(status::id(role)).starts_with(name(&win, role)));
+            assert!(slot.width > 50);
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "reads the counters of this computer"]
     fn all_values_come_from_this_computer() {
         let all = Wanted {

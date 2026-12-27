@@ -352,9 +352,9 @@ impl Bar {
     fn build(win: &mut Window, stop: Option<Receiver<()>>, writers: Writers) -> Result<Self> {
         win.button(DESKTOPS, "")?;
         if win.primary() {
-            win.button(CPU, "")?;
-            win.button(GPU, "")?;
-            win.button(START, "")?;
+            for id in [CPU, GPU, MEMORY, TRAFFIC, START] {
+                win.button(id, "")?;
+            }
         }
         for id in FIRST..LAST {
             win.button(id, "")?;
