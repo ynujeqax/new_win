@@ -1187,6 +1187,13 @@ impl Tab {
             self.panes.len() - self.left == 1
         }
     }
+    /// The same folders side by side, without the wait to read them.
+    pub fn duplicate(&self) -> Self {
+        Self {
+            panes: self.panes.iter().map(Pane::duplicate).collect(),
+            ..*self
+        }
+    }
     pub fn split(&mut self) {
         if self.can_split() {
             self.insert_after_active(self.pane().duplicate());

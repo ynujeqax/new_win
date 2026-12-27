@@ -2148,6 +2148,29 @@ fn a_closed_tab_comes_back_to_its_place_with_its_panes_and_history() -> Result<(
     f.action(&win, BACK);
     settle(&mut f);
     assert_eq!(f.pane().location.path, first);
+
+    // A copy of a tab is there at once and has the same rows.
+    f.duplicate_tab(&win, 1);
+    assert_eq!((f.tabs.len(), f.active), (3, 2));
+    let of = |tab: &Tab| -> Vec<_> {
+        let rows = |p: &Pane| (p.location.path.clone(), p.view.len());
+        tab.panes.iter().map(rows).collect()
+    };
+    assert_eq!(of(&f.tabs[2]), of(&f.tabs[1]));
+    assert_eq!(of(&f.tabs[2]), [(first.clone(), 1), (first.clone(), 1)]);
+    // The one on screen is among those that close.
+    f.close_others(&win, 1, true);
+    assert_eq!((f.tabs.len(), f.active, f.closed.len()), (2, 1, 1));
+    f.reopen_tab(&win);
+    settle(&mut f);
+    f.close_others(&win, 1, false);
+    assert_eq!((f.tabs.len(), f.active, f.closed.len()), (1, 0, 2));
+    assert_eq!(f.tab().panes.len(), 2);
+    f.reopen_tab(&win);
+    f.reopen_tab(&win);
+    settle(&mut f);
+    let panes: Vec<_> = f.tabs.iter().map(|tab| tab.panes.len()).collect();
+    assert_eq!((panes, f.active), (vec![1, 2, 2], 2));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
