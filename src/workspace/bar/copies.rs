@@ -121,7 +121,11 @@ fn about(win: &Window, copied: &Copied) -> (&'static str, String, String) {
                 }
                 more => (
                     "\u{e8b7}",
-                    format!("{first} {} {more}", win.tr("and", "і ще")),
+                    if win.uk() {
+                        format!("{first} і ще {more}")
+                    } else {
+                        format!("{first} and {more} more")
+                    },
                     format!("{} {}", win.tr("Files:", "Файлів:"), files.len()),
                 ),
             }
@@ -828,7 +832,7 @@ mod tests {
         start(ROW, "example.com, Text · ");
         start(ROW + 1, "https://example.com/a, Link · ");
         start(ROW + 2, "#8a7cff, Color · ");
-        start(ROW + 3, "plan.txt and 1, Files: 2 · ");
+        start(ROW + 3, "plan.txt and 1 more, Files: 2 · ");
         start(ROW + 4, "line 8, Text · ");
         assert!(!view(&bar).panel.contains(ROW + VISIBLE as u16));
         assert_eq!(color("#fa0"), Some([255, 170, 0]));
