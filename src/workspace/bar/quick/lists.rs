@@ -876,10 +876,7 @@ impl Bar {
         let picked = menu.at(win, point)?;
         view.panel.activate();
         match picked {
-            1 => {
-                self.hide_panel(win);
-                self.sound_panel(win, true);
-            }
+            1 => self.turn_panel(win, |bar| bar.sound_panel(win, true)),
             2 => self.quick_settings(win, Command::Bluetooth),
             3 => return self.remove_device(win, found),
             _ => {}

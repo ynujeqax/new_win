@@ -83,8 +83,8 @@ fn set(hwnd: HWND, to: RECT, shapes: &[Shape]) {
 }
 
 /// Gives the window another place, size and outline. The screen takes the size a frame earlier
-/// than what is painted after it, so for that time a finished picture of the
-/// window lies above it.
+/// than what is painted after it, so for that time a finished picture stands in
+/// its place. Without a shadow that could carry it the picture lies above it.
 pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
     halo::settle(hwnd);
     let size = (to.right - to.left, to.bottom - to.top);
@@ -92,23 +92,27 @@ pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
         return set(hwnd, to, shapes);
     }
     halo::prepare(hwnd, shapes);
-    let mut lid = None;
+    let (mut lid, mut carried) = (None, false);
     let ready = |picture| unsafe {
-        lid = Lid::new(hwnd, picture, to, shapes);
-        // A whole frame of the screen is left for all steps.
-        let _ = DwmFlush();
+        let mut old = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut old);
+        let by = (to.left - old.left, to.top - old.top);
+        carried = halo::carry(hwnd, shapes, by, picture);
+        if !carried {
+            lid = Lid::new(hwnd, picture, to, shapes);
+            // A whole frame of the screen is left for all steps.
+            let _ = DwmFlush();
+        }
         if let Some(lid) = &lid {
             lid.show();
-            let mut old = RECT::default();
-            let _ = GetWindowRect(hwnd, &mut old);
-            halo::tuck(hwnd, shapes, (to.left - old.left, to.top - old.top));
+            halo::tuck(hwnd, shapes, by);
         }
         set(hwnd, to, shapes);
     };
     NEXT.set(Some((hwnd, size)));
     all(hwnd, size, ready);
     NEXT.set(None);
-    if lid.is_some() {
+    if carried || lid.is_some() {
         unsafe {
             // A switch fades from what it has drawn itself. That is over
             // before anyone sees it.
@@ -122,6 +126,9 @@ pub fn resize(hwnd: HWND, to: RECT, shapes: &[Shape]) {
             let _ = DwmFlush();
             let _ = DwmFlush();
         }
+    }
+    if carried {
+        halo::put(hwnd);
     }
 }
 

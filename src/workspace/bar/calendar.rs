@@ -587,12 +587,12 @@ impl Bar {
         };
         if id == TIMERS {
             let from = view.panel.from;
-            self.timers_panel(win, from);
+            self.turn_panel(win, |bar| bar.timers_panel(win, from));
             return Ok(());
         }
         if (CITIES..=FINAL_CITY).contains(&id) {
             let from = view.panel.from;
-            return self.cities_panel(win, from);
+            return self.turn_panel(win, |bar| bar.cities_panel(win, from));
         }
         if view.notes.is_none() {
             return view.click(win, id, keyboard);

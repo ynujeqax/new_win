@@ -62,8 +62,11 @@ struct State {
     early: Cell<bool>,
     /// What the window shows, only during `backed`.
     page: Cell<HDC>,
-    /// How far the shadow goes before its window, only during `lead`.
+    /// How far the shadow goes before its window, only during `lead` and
+    /// `carry`.
     ahead: Cell<(i32, i32)>,
+    /// The shadow has the next picture of the window, see `carry`.
+    carries: Cell<bool>,
     /// Where the window comes from when it opens next, see `rise`.
     from: Cell<Option<i32>>,
     /// It is a panel, which also goes softly.
@@ -228,6 +231,56 @@ pub fn lead(hwnd: HWND, shapes: &[Shape], by: (i32, i32)) {
     tuck(hwnd, shapes, by);
     if let Some(state) = state {
         state.ahead.set((0, 0));
+    }
+}
+
+/// Shows the window as it is going to be, `by` this far from its place and with
+/// these shapes: a new shadow has its `picture`, and the window with the old one
+/// leaves the screen in the same frame. It changes there until `put`. False if
+/// the window has no shadow.
+pub fn carry(hwnd: HWND, shapes: &[Shape], by: (i32, i32), picture: HDC) -> bool {
+    let Some(state) = state(hwnd, false) else {
+        return false;
+    };
+    let before = state.hwnd.get();
+    let there = !before.is_invalid() && unsafe { IsWindowVisible(before) }.as_bool();
+    // Live pictures are only in the window itself.
+    if !there || state.live.get() || hidden(hwnd, false) {
+        return false;
+    }
+    expect(hwnd, shapes);
+    state.hwnd.set(HWND::default());
+    state.stale.set(true);
+    state.ahead.set(by);
+    state.early.set(true);
+    backed(hwnd, picture, || follow(hwnd, state));
+    state.early.set(false);
+    state.ahead.set((0, 0));
+    let next = state.hwnd.get();
+    let ready = !next.is_invalid() && unsafe { IsWindowVisible(next) }.as_bool();
+    if ready {
+        state.carries.set(true);
+        unsafe {
+            // A whole frame of the screen is left for the three of them.
+            let _ = GdiFlush();
+            let _ = DwmFlush();
+        }
+        cloak(before, true);
+        cloak(hwnd, true);
+        cloak(next, false);
+    } else {
+        state.hwnd.set(before);
+        state.stale.set(true);
+    }
+    let _ = unsafe { DestroyWindow(if ready { before } else { next }) };
+    ready
+}
+
+/// The window itself is in its new place and painted.
+pub fn put(hwnd: HWND) {
+    cloak(hwnd, false);
+    if let Some(state) = state(hwnd, false) {
+        state.carries.set(false);
     }
 }
 
@@ -495,6 +548,21 @@ pub fn reveal(hwnd: HWND, show: impl FnOnce()) {
     uncover(hwnd);
 }
 
+/// The same for a window that takes the place of the `last` one, which leaves
+/// the screen in the same frame.
+pub fn reveal_instead(hwnd: HWND, last: HWND, show: impl FnOnce()) {
+    cover(hwnd, true);
+    show();
+    uncover_with(hwnd, || cover(last, true));
+}
+
+/// A picture of the window fades when it closes, as it does after `rise`.
+pub fn goes_softly(hwnd: HWND) {
+    if let Some(state) = state(hwnd, true) {
+        state.panel.set(true);
+    }
+}
+
 /// Keeps a window off the screen without hiding it: it can take the focus and
 /// paint. Its shadow leaves the screen in the same frame.
 pub fn cover(hwnd: HWND, on: bool) {
@@ -576,12 +644,6 @@ pub fn turned(hwnd: HWND) {
     }
 }
 
-/// A panel has taken the place of the one that has just closed, like another
-/// page of it. The picture of the old one goes in the same frame.
-pub fn instead() {
-    rise::drop_last();
-}
-
 /// A window that is still coming is there at once.
 pub fn settle(hwnd: HWND) {
     if let Some(state) = state(hwnd, false) {
@@ -644,7 +706,8 @@ pub fn uncover_with(hwnd: HWND, other: impl FnOnce()) {
 pub fn covered(hwnd: HWND) -> bool {
     let mut cloak = 0u32;
     let _ = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloak).cast(), 4) };
-    cloak & DWM_CLOAKED_APP != 0 && !rising(hwnd)
+    let carried = || state(hwnd, false).is_some_and(|s| s.carries.get());
+    cloak & DWM_CLOAKED_APP != 0 && !rising(hwnd) && !carried()
 }
 
 /// Whether the window is still on its way to its place.
@@ -715,6 +778,9 @@ fn with_dc(hwnd: HWND, work: impl FnOnce(HDC)) {
 }
 
 fn follow(owner: HWND, state: &State) {
+    if state.carries.get() {
+        return;
+    }
     let coming = rise::coming(owner, state)
         && !state.stale.get()
         && !hidden(owner, true)

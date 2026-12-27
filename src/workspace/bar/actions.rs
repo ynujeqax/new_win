@@ -258,9 +258,6 @@ impl Bar {
         match sound::View::open(win, from, nested) {
             Ok(view) => {
                 self.overlay = Some(Overlay::Sound(Box::new(view)));
-                if nested {
-                    crate::surface::halo::instead();
-                }
                 self.mark_panel(win, from);
             }
             Err(_) => self.command_error(win),

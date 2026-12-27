@@ -576,15 +576,9 @@ impl Bar {
             .into_iter()
             .find(|&id| self.layout.slots.iter().any(|s| status::id(s.role) == id))
             .unwrap_or(NETWORK);
-        // The way back from the sound, whose page this one covers.
-        let back = matches!(self.overlay, Some(Overlay::Sound(_)));
         self.hide_panel(win);
-        let mut panel = Panel::new(win, from, win.tr("Quick settings", "Швидкі налаштування"))?;
-        if back {
-            panel.rises = None;
-        }
         let mut view = View {
-            panel,
+            panel: Panel::new(win, from, win.tr("Quick settings", "Швидкі налаштування"))?,
             order: Vec::new(),
             busy: None,
             light: Slide::default(),
@@ -596,9 +590,6 @@ impl Bar {
             pages: Pages::default(),
         };
         view.render(win, &self.known, focus, keyboard)?;
-        if back {
-            crate::surface::halo::instead();
-        }
         self.overlay = Some(Overlay::Quick(Box::new(view)));
         self.mark_panel(win, from);
         self.prepare_quick(win);
@@ -950,10 +941,7 @@ impl Bar {
         match id {
             _ if id >= BACK => self.page_click(win, id, keyboard)?,
             SETTINGS => self.quick_settings(win, Command::Network),
-            SOUND => {
-                self.hide_panel(win);
-                self.sound_panel(win, true);
-            }
+            SOUND => self.turn_panel(win, |bar| bar.sound_panel(win, true)),
             LIGHT | VOLUME => {}
             MUTE => self.mute(win),
             _ if id == MORE + WIFI => self.quick_page(win, Page::Wifi, keyboard)?,

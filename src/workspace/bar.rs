@@ -883,6 +883,18 @@ impl Bar {
         }
         self.mark_panel(win, from);
     }
+    /// `open` makes a panel that takes the place of this one, like another page
+    /// of it. This one stays on the screen until the other is there.
+    fn turn_panel<T>(&mut self, win: &Window, open: impl FnOnce(&mut Self) -> T) -> T {
+        let hwnd = self.panel().map_or(HWND::default(), |p| p.hwnd);
+        let last = self.overlay.take();
+        let done = flyout::instead(hwnd, || open(self));
+        if self.overlay.is_none() {
+            self.overlay = last;
+            self.hide_panel(win);
+        }
+        done
+    }
     /// Before something of the shell opens over the window in front.
     fn remember_front(&mut self, win: &Window) {
         let front = unsafe { GetForegroundWindow() };
@@ -922,7 +934,8 @@ impl Bar {
         match action {
             Ok(sound::Action::Stay) => {}
             Ok(sound::Action::Back(keyboard)) => {
-                if self.quick_panel(win, quick::SOUND, keyboard).is_err() {
+                let quick = |bar: &mut Self| bar.quick_panel(win, quick::SOUND, keyboard);
+                if self.turn_panel(win, quick).is_err() {
                     self.hide_panel(win);
                 }
             }

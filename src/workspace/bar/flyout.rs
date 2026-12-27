@@ -322,7 +322,19 @@ struct Frame {
 }
 
 // The volume can come beside the card of a screenshot.
-thread_local! {static FRAMES: RefCell<HashMap<isize, Frame>> = RefCell::default();}
+thread_local! {
+    static FRAMES: RefCell<HashMap<isize, Frame>> = RefCell::default();
+    static LAST: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+/// The panel that `open` makes takes the place of the `last` one, like another
+/// page of it: it does not rise, and both change in one frame.
+pub fn instead<T>(last: HWND, open: impl FnOnce() -> T) -> T {
+    LAST.set(last);
+    let done = open();
+    LAST.take();
+    done
+}
 
 fn framed<T>(panel: HWND, work: impl FnOnce(&mut Frame) -> T) -> T {
     FRAMES.with_borrow_mut(|all| work(all.entry(panel.0 as isize).or_default()))
@@ -518,6 +530,7 @@ impl Panel {
                 least: None,
                 live: false,
                 rises: match from {
+                    _ if !LAST.get().is_invalid() => None,
                     // Windows waits for nothing after Alt + Tab.
                     MIDDLE => None,
                     LOW => Some(8),
@@ -702,11 +715,14 @@ impl Panel {
                 }
                 if let Some(from) = self.rises {
                     surface::halo::rise(self.hwnd, from);
+                } else if self.from != MIDDLE {
+                    surface::halo::goes_softly(self.hwnd);
                 }
                 if self.live {
                     surface::halo::live(self.hwnd);
                 }
-                surface::halo::reveal(self.hwnd, || {
+                let hwnd = self.hwnd;
+                let show = || {
                     if self.passive {
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                     } else {
@@ -714,7 +730,11 @@ impl Panel {
                         let _ = SetForegroundWindow(self.hwnd);
                     }
                     self.focus(focus);
-                });
+                };
+                match LAST.take() {
+                    last if last.is_invalid() => surface::halo::reveal(hwnd, show),
+                    last => surface::halo::reveal_instead(hwnd, last, show),
+                }
             } else {
                 self.focus(focus);
             }

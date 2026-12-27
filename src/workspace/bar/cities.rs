@@ -239,8 +239,7 @@ impl Bar {
 
     pub(super) fn cities_click(&mut self, win: &Window, id: u16, keyboard: bool) -> Result<()> {
         if id == BACK {
-            self.hide_panel(win);
-            return self.clock_panel(win);
+            return self.turn_panel(win, |bar| bar.clock_panel(win));
         }
         // The last change is still on its way to the file.
         if self.saving {

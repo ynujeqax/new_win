@@ -217,13 +217,6 @@ pub(super) fn fade(hwnd: HWND, state: &State) -> Option<HWND> {
     Some(shadow)
 }
 
-/// The picture of the panel that closed last does not fade.
-pub(super) fn drop_last() {
-    if let Some(last) = GONE.with_borrow(|gone| gone.last().map(|g| g.0)) {
-        let _ = unsafe { DestroyWindow(last) };
-    }
-}
-
 unsafe extern "system" fn fading(
     hwnd: HWND,
     msg: u32,
