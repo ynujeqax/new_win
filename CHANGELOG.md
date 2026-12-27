@@ -55,7 +55,7 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 ### Not tested yet
 
 - The cover and the line with the time in a real player such as Spotify. They were checked with a made-up song.
-- Cropping a screenshot and moving what is drawn on it with a real mouse. The tests sent the same messages that a mouse sends.
+- Cropping a screenshot, moving what is drawn on it and pulling the line between two pictures with a real mouse. The tests sent the same messages that a mouse sends.
 - Everything that is listed below for 2.3.0, except for screenshots, which work.
 
 ## 2.3.0
