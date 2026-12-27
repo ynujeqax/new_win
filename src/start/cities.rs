@@ -4,10 +4,7 @@ use super::{
     calculation::{About, Answer},
     search::{fold, retyped},
 };
-use crate::{
-    native::clock::{self, Elsewhere},
-    taskbar::calendar::Date,
-};
+use crate::native::clock::{self, Elsewhere};
 
 /// The name in English and in Ukrainian, how the second one ends after «у», and
 /// the zone of Windows.
@@ -161,13 +158,13 @@ impl Place {
     }
 
     /// The same in short: «+7 h · 22:15», «tomorrow, +7 h · 05:15».
-    pub fn short(self, today: Date, uk: bool) -> Option<String> {
-        Some(short(&clock::elsewhere(self.city().3)?, today, uk))
+    pub fn short(self, uk: bool) -> Option<String> {
+        Some(short(&clock::elsewhere(self.city().3)?, uk))
     }
 }
 
-fn short(there: &Elsewhere, today: Date, uk: bool) -> String {
-    let day = match (today.until(there.day), uk) {
+fn short(there: &Elsewhere, uk: bool) -> String {
+    let day = match (there.days, uk) {
         (1.., true) => "завтра",
         (1.., false) => "tomorrow",
         (0, _) => "",
@@ -298,6 +295,7 @@ fn found(city: &City, there: Elsewhere, uk: bool) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::taskbar::calendar::Date;
 
     #[test]
     fn only_a_whole_question_about_a_known_city_is_answered() {
@@ -351,23 +349,20 @@ mod tests {
 
     #[test]
     fn a_row_says_in_short_how_far_the_time_is() {
-        let today = Date::new(2026, 12, 27).unwrap();
-        let there = |day, ahead| Elsewhere {
-            day: Date::new(2026, 12, day).unwrap(),
-            time: "05:15".into(),
-            ahead,
+        let row = |days, ahead, uk| {
+            let there = Elsewhere {
+                day: Date::new(2026, 12, 28).unwrap(),
+                time: "05:15".into(),
+                ahead,
+                days,
+            };
+            short(&there, uk)
         };
-        assert_eq!(short(&there(27, 0), today, true), "05:15");
-        assert_eq!(short(&there(27, 420), today, false), "+7 h · 05:15");
-        assert_eq!(
-            short(&there(28, 225), today, true),
-            "завтра, +3:45 год · 05:15"
-        );
-        assert_eq!(
-            short(&there(26, -600), today, false),
-            "yesterday, −10 h · 05:15"
-        );
-        assert_eq!(short(&there(27, -30), today, false), "−0:30 h · 05:15");
+        assert_eq!(row(0, 0, true), "05:15");
+        assert_eq!(row(0, 420, false), "+7 h · 05:15");
+        assert_eq!(row(1, 225, true), "завтра, +3:45 год · 05:15");
+        assert_eq!(row(-1, -600, false), "yesterday, −10 h · 05:15");
+        assert_eq!(row(0, -30, false), "−0:30 h · 05:15");
     }
 
     #[test]
@@ -392,6 +387,7 @@ mod tests {
             day: Date::new(2026, 12, 28).unwrap(),
             time: "01:30".into(),
             ahead,
+            days: 0,
         };
         let city = |name| CITIES.iter().find(|c| c.0 == name).unwrap();
         let uk = found(city("Tokyo"), there(420), true);

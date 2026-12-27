@@ -262,7 +262,7 @@ fn foot(win: &Window, c: &Calendar, list: &Reminders) -> Vec<Item> {
     ];
     for (n, city) in (0..).zip(win.bar_options().cities.into_iter().flatten()) {
         let name = city.name(win.uk());
-        let time = city.short(c.today, win.uk()).unwrap_or_default();
+        let time = city.short(win.uk()).unwrap_or_default();
         let place = [8, LINE + ROWS + ROW * i32::from(n), SIZE.0 - 16, ROW];
         let row = Item::label(place, Style::Listed("\u{e774}"), name);
         let mut row = row.button(CITY + n, format!("{name}, {time}"));

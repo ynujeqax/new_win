@@ -262,6 +262,8 @@ pub struct Elsewhere {
     pub time: String,
     /// Minutes from the time here, less than zero to the west.
     pub ahead: i32,
+    /// The same in days: 1 where tomorrow has begun.
+    pub days: i32,
 }
 
 /// The zone is the English name of Windows without its last two words.
@@ -274,6 +276,7 @@ fn by(
     here: Option<&DYNAMIC_TIME_ZONE_INFORMATION>,
     zone: &str,
 ) -> Option<Elsewhere> {
+    const DAY: i64 = 24 * 60;
     let at = |zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>| {
         let mut time = SYSTEMTIME::default();
         let zone = zone.map(std::ptr::from_ref);
@@ -288,6 +291,7 @@ fn by(
         day: Date::new(there.wYear, there.wMonth, there.wDay)?,
         time: time_text(&there),
         ahead: (a - b) as i32,
+        days: (a.div_euclid(DAY) - b.div_euclid(DAY)) as i32,
     })
 }
 
@@ -344,12 +348,14 @@ mod tests {
                 ..Default::default()
             };
             let there = by(utc, Some(&kyiv), zone).unwrap();
-            (there.day.ymd().2, there.ahead)
+            (there.day.ymd().2, there.ahead, there.days)
         };
-        assert_eq!(ask(12, 18, "Tokyo"), (21, 420));
-        assert_eq!(ask(7, 12, "Tokyo"), (20, 360));
-        assert_eq!(ask(12, 2, "Eastern"), (19, -420));
-        assert_eq!(ask(12, 12, "FLE"), (20, 0));
+        assert_eq!(ask(12, 18, "Tokyo"), (21, 420, 1));
+        assert_eq!(ask(7, 12, "Tokyo"), (20, 360, 0));
+        assert_eq!(ask(12, 2, "Eastern"), (19, -420, -1));
+        assert_eq!(ask(12, 12, "FLE"), (20, 0, 0));
+        // The next day has begun in both.
+        assert_eq!(ask(12, 23, "Tokyo"), (21, 420, 0));
         assert!(zone_of("Nowhere").is_none());
     }
 
