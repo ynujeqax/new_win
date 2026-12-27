@@ -12,6 +12,7 @@ use windows::Win32::UI::{
     Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
 };
 
+mod changes;
 mod code;
 mod page;
 pub use code::Language;
@@ -33,6 +34,8 @@ pub enum Look {
     Prose,
     /// A Markdown file as it is meant.
     Page,
+    /// Two texts as one with what differs, see `changes`.
+    Changes,
 }
 
 /// What a field shows. Kept for a change of the colours of Windows.
@@ -94,7 +97,7 @@ fn refill(hwnd: HWND, zoom: i32) {
     // Another scale breaks the lines at other places.
     let first = first_shown(hwnd);
     shown.page = fill(hwnd, &shown.text, shown.look, zoom);
-    paint_marks(hwnd, &shown.marks);
+    paint_marks(hwnd, &shown.marks, false);
     SHOWN.with_borrow_mut(|s| s.insert(hwnd.0 as isize, shown));
     send(hwnd, EM_EXSETSEL, 0, &raw const chosen as isize);
     show_line(hwnd, first);
@@ -192,6 +195,21 @@ pub fn go_to(hwnd: HWND, name: &str) {
     }
 }
 
+/// The places that differ in a comparison.
+pub fn places(hwnd: HWND) -> Vec<(i32, i32)> {
+    SHOWN.with_borrow(|s| {
+        let page = s.get(&(hwnd.0 as isize)).and_then(|s| s.page.as_ref());
+        page.map(|(page, _)| page.places.clone()).unwrap_or_default()
+    })
+}
+
+/// Goes to a place, with two of the lines before it.
+pub fn bring(hwnd: HWND, place: (i32, i32)) {
+    select(hwnd, None);
+    show_line(hwnd, place.0 as isize);
+    send(hwnd, EM_LINESCROLL, 0, -2);
+}
+
 /// The character that begins the first line on show.
 fn first_shown(hwnd: HWND) -> isize {
     let line = send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
@@ -225,6 +243,7 @@ pub(super) fn scroll_by(hwnd: HWND, pixels: i32) {
 }
 
 fn fill(hwnd: HWND, text: &str, look: Look, zoom: i32) -> Option<(Page, i32)> {
+    let mut contrast = false;
     let (page, inks) = STATE.with_borrow(|s| {
         let t = s.theme.as_ref()?;
         let text = if look == Look::Message {
@@ -236,24 +255,32 @@ fn fill(hwnd: HWND, text: &str, look: Look, zoom: i32) -> Option<(Page, i32)> {
         // The accent may be any colour, also the one of the numbers.
         let heading = match look {
             Look::Code(_) => color(0xc3b1f5),
+            Look::Changes => color(0xf2a7a7),
             _ if t.contrast => t.text,
             _ => t.accent,
         };
         let [string, number, name] = [0x9fce9f, 0xe8b98a, 0x93c0e4].map(color);
         let ground = page(look, t);
-        let [line, block] = match t.contrast {
-            true => [t.text, ground],
-            false => [0x3a3a40, 0x2a2a2d].map(rgb),
+        let [line, block, below] = match t.contrast {
+            true => [t.text, ground, ground],
+            // Behind the words that were changed.
+            false if look == Look::Changes => [0x3a3a40, 0x5c2b30, 0x24502f].map(rgb),
+            false => [rgb(0x3a3a40), rgb(0x2a2a2d), ground],
         };
+        contrast = t.contrast;
         Some((
             ground,
             [
-                text, t.faint, heading, string, number, name, t.text, line, block, ground, name,
+                text, t.faint, heading, string, number, name, t.text, line, block, below, name,
             ],
         ))
     })?;
     let width = width(hwnd, zoom);
-    let made = (look == Look::Page).then(|| page::page(text, width));
+    let made = match look {
+        Look::Page => Some(page::page(text, width)),
+        Look::Changes => Some(changes::page(text, contrast)),
+        _ => None,
+    };
     let markup = match &made {
         Some(page) => {
             let mut out = head(&inks);
@@ -441,10 +468,7 @@ fn escape(out: &mut String, text: &str) {
 /// The size of the letters in percent, besides the choice of Windows.
 pub fn enlarge(hwnd: HWND, percent: i32) {
     let size = crate::theme::text_size() as i32 * percent / 100;
-    let (mut now, mut all) = (0i32, 0i32);
-    let read = (&raw mut now as usize, &raw mut all as isize);
-    send(hwnd, EM_GETZOOM, read.0, read.1);
-    if (now, all) != (size, 100) {
+    if zoom(hwnd) != size {
         send(hwnd, EM_SETZOOM, size as usize, 100);
     }
     // A table has the width of the page.
@@ -488,15 +512,35 @@ pub fn find(hwnd: HWND, words: &str) -> Vec<(i32, i32)> {
 
 /// Makes these places stand out and all others not.
 pub fn mark(hwnd: HWND, places: &[(i32, i32)]) {
-    SHOWN.with_borrow_mut(|s| {
-        if let Some(shown) = s.get_mut(&(hwnd.0 as isize)) {
-            shown.marks = places.to_vec();
-        }
+    let own = SHOWN.with_borrow_mut(|s| {
+        let shown = s.get_mut(&(hwnd.0 as isize))?;
+        let before = std::mem::replace(&mut shown.marks, places.to_vec());
+        (shown.look == Look::Changes).then_some(before)
     });
-    paint_marks(hwnd, places);
+    match own {
+        // It has marks of its own, which come back only with the text.
+        Some(before) if before.is_empty() && places.is_empty() => {}
+        Some(_) => refill(hwnd, zoom(hwnd)),
+        None => paint_marks(hwnd, places, true),
+    }
 }
 
-fn paint_marks(hwnd: HWND, places: &[(i32, i32)]) {
+/// The size of the letters now, in percent.
+fn zoom(hwnd: HWND) -> i32 {
+    let (mut now, mut all) = (0i32, 0i32);
+    let read = (&raw mut now as usize, &raw mut all as isize);
+    send(hwnd, EM_GETZOOM, read.0, read.1);
+    match (now, all) {
+        (0, _) | (_, 0) => 100,
+        _ => now * 100 / all,
+    }
+}
+
+/// `anew` when the text can have marks already.
+fn paint_marks(hwnd: HWND, places: &[(i32, i32)], anew: bool) {
+    if !anew && places.is_empty() {
+        return;
+    }
     let Some(contrast) = STATE.with_borrow(|s| s.theme.as_ref().map(|t| t.contrast)) else {
         return;
     };
@@ -514,12 +558,10 @@ fn paint_marks(hwnd: HWND, places: &[(i32, i32)]) {
     let mut at = POINT::default();
     send(hwnd, EM_GETSCROLLPOS, 0, &raw mut at as isize);
     send(hwnd, WM_SETREDRAW, 0, 0);
-    send(
-        hwnd,
-        EM_SETCHARFORMAT,
-        SCF_ALL as usize,
-        &raw const look as isize,
-    );
+    if anew {
+        let all = SCF_ALL as usize;
+        send(hwnd, EM_SETCHARFORMAT, all, &raw const look as isize);
+    }
     look.Base.dwEffects = some;
     look.crBackColor = rgb(0x4a3f7a);
     for &place in places {
@@ -565,7 +607,11 @@ pub fn selected(hwnd: HWND) -> String {
     send(hwnd, EM_EXGETSEL, 0, &raw mut range as isize);
     let sheet = SHOWN.with_borrow(|s| {
         let shown = s.get(&(hwnd.0 as isize))?;
-        (shown.look == Look::Table).then(|| part(&shown.text, range))
+        match shown.look {
+            Look::Table => Some(part(&shown.text, range)),
+            Look::Changes => Some(changes::part(&shown.text, range)),
+            _ => None,
+        }
     });
     if let Some(text) = sheet {
         return text;

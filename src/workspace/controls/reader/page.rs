@@ -42,6 +42,8 @@ pub struct Page {
     pub markup: String,
     /// Where the links are, in the characters of the field.
     pub links: Vec<(Range<i32>, String)>,
+    /// What differs in a comparison, from its first character to its last.
+    pub places: Vec<(i32, i32)>,
     /// Headings by the name that a link inside of the file has for them.
     heads: Vec<(String, i32)>,
     /// How many headings have the same name.

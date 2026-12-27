@@ -434,14 +434,22 @@ pub fn guarded<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
 /// Match the open handle before reading, then check that the path still
 /// names that file before allowing the result to be displayed.
 pub fn preview_item(item: &crate::start::paths::Item) -> io::Result<crate::files::Text> {
-    read_item(item, |file| words(item.path(), file))
+    text_item(item, crate::files::PREVIEW)
+}
+
+/// The same with no more than so many bytes of text.
+pub fn text_item(
+    item: &crate::start::paths::Item,
+    most: usize,
+) -> io::Result<crate::files::Text> {
+    read_item(item, |file| words(item.path(), file, most))
 }
 
 /// The beginning of a text file, or the first words of a document.
-fn words(path: &Path, file: &File) -> io::Result<crate::files::Text> {
-    match guarded(|| contents::beginning(path))? {
+fn words(path: &Path, file: &File, most: usize) -> io::Result<crate::files::Text> {
+    match guarded(|| contents::beginning(path, most))? {
         Some(text) => Ok(text),
-        None => crate::files::text_preview(file),
+        None => crate::files::text_part(file, most),
     }
 }
 

@@ -1,7 +1,7 @@
 //! Words inside one file: text of any kind, and the usual kinds of documents.
 use super::*;
 use crate::{
-    files::{PREVIEW, Text, contents::Phrase, document},
+    files::{Text, contents::Phrase, document},
     native::archive::{Fault, Reader},
 };
 
@@ -81,7 +81,7 @@ fn part(from: &mut Reader, most: usize, go: impl Fn() -> bool) -> io::Result<(St
 }
 
 /// The first words of a document, None for any other kind of file.
-pub(super) fn beginning(path: &Path) -> io::Result<Option<Text>> {
+pub(super) fn beginning(path: &Path, most: usize) -> io::Result<Option<Text>> {
     // All parts together, and one sheet. More is not needed for so few words.
     const ALL: usize = 64 << 20;
     const SHEET: usize = 2 << 20;
@@ -99,17 +99,17 @@ pub(super) fn beginning(path: &Path) -> io::Result<Option<Text>> {
             cut = true;
             break;
         }
-        let most = if is_sheet(&entry.name) {
+        let own = if is_sheet(&entry.name) {
             room.min(SHEET)
         } else {
             room
         };
-        let (markup, more) = part(&mut from, most, || true)?;
+        let (markup, more) = part(&mut from, own, || true)?;
         room = room.saturating_sub(markup.len());
         cut |= more;
         parts.push((entry.name, markup));
     }
-    let (text, more) = document::read(&ending, parts, PREVIEW);
+    let (text, more) = document::read(&ending, parts, most);
     Ok(Some(Text {
         text,
         encoding: None,
@@ -179,7 +179,7 @@ mod tests {
         assert!(found(&text, "ONE two")? && !found(&text, "three")?);
         assert!(found(&document, "договір")? && !found(&document, "types")?);
         assert!(found(&root, "one").is_err() && found(&root.join("c"), "one").is_err());
-        let read = beginning(&document)?.unwrap();
+        let read = beginning(&document, 9_000)?.unwrap();
         assert_eq!(
             (&*read.text, read.encoding, read.more),
             ("Договір", None, false)
@@ -196,9 +196,9 @@ mod tests {
         let scan = root.join("e.PDF");
         fs::write(&scan, "%PDF-1.7 \0")?;
         assert!(found(&scan, "amber").is_err());
-        assert!(beginning(&text)?.is_none() && is_document(&document) && !is_document(&text));
+        assert!(beginning(&text, 9_000)?.is_none() && is_document(&document) && !is_document(&text));
         fs::write(&document, "not an archive")?;
-        assert!(found(&document, "archive").is_err() && beginning(&document).is_err());
+        assert!(found(&document, "archive").is_err() && beginning(&document, 9_000).is_err());
         fs::remove_dir_all(root)
     }
 }
