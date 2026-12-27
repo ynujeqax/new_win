@@ -255,7 +255,11 @@ impl Bar {
             .unwrap_or(AUDIO);
         match sound::View::open(win, from, nested) {
             Ok(view) => {
+                let panel = view.panel.hwnd;
                 self.overlay = Some(Overlay::Sound(Box::new(view)));
+                if nested {
+                    crate::surface::halo::instead(panel);
+                }
                 self.mark_panel(win, from);
             }
             Err(_) => self.command_error(win),

@@ -136,7 +136,10 @@ impl Drop for View {
 impl View {
     /// `nested` when quick settings opened the panel and wait behind it.
     pub fn open(win: &Window, from: u16, nested: bool) -> Result<Self> {
-        let panel = Panel::new(win, from, win.tr("Sound", "Звук"))?;
+        let mut panel = Panel::new(win, from, win.tr("Sound", "Звук"))?;
+        if nested {
+            panel.rises = Some(0);
+        }
         let worker = if cfg!(test) {
             None
         } else {

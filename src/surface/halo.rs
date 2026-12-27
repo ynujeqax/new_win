@@ -580,6 +580,16 @@ pub fn swap(hwnd: HWND, larger: bool, set: impl FnOnce()) -> bool {
     true
 }
 
+/// This panel takes the place of the one that has just closed, like another
+/// page of it.
+pub fn instead(hwnd: HWND) {
+    if let Some(state) = state(hwnd, false).filter(|s| s.way.borrow().is_some())
+        && let Some(old) = rise::last()
+    {
+        rise::part(old, state, true);
+    }
+}
+
 /// A window that is still coming is there at once.
 pub fn settle(hwnd: HWND) {
     if let Some(state) = state(hwnd, false) {

@@ -202,6 +202,11 @@ pub(super) fn fade(hwnd: HWND, state: &State) -> Option<HWND> {
     Some(shadow)
 }
 
+/// The picture of the panel that closed last, while it is still there.
+pub(super) fn last() -> Option<HWND> {
+    GONE.with_borrow(|gone| gone.last().map(|g| g.0))
+}
+
 /// The panel has its new size, so its old picture can go. Below a larger one it
 /// stays until nothing shines through, and takes the clicks that the panel
 /// would get.
