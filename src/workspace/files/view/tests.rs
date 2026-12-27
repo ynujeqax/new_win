@@ -1381,8 +1381,16 @@ fn folder_results_follow_the_row_and_do_not_survive_a_new_listing() -> Result<()
     assert_eq!(f.pane().path(), Some(root.join("beta")));
     assert_eq!(win.selection(LIST + 1), Some(1));
     assert_eq!(f.pane().view.value(1, 2), "0 B");
-    assert_eq!(f.tab().panes[0].view.value(1, 2), "—");
-    assert_eq!(f.tab().panes[0].view.value(1, 0), "alpha");
+    // The other pane has the same folder, so it knows the size too and keeps its order.
+    let other = &f.tab().panes[0].view;
+    assert_eq!(
+        [0, 1, 2].map(|row| other.value(row, 0)),
+        ["gamma", "beta", "alpha"]
+    );
+    assert_eq!(
+        [0, 1, 2].map(|row| other.value(row, 2)),
+        ["5 B", "0 B", "—"]
+    );
     f.event(&win, Event::Column(LIST + 1, 2))?;
     assert_eq!(f.pane().view.value(0, 2), "0 B");
     win.text(FIND, "beta");
