@@ -70,7 +70,7 @@ Everything is compared with 2.2.1. The installer updates an installed new_win an
 | Pictures that the *Gallery* reads while you scroll | Popped up | Come softly to their tile, and rise out of their folder |
 | An empty folder in several panes | Only one pane said so | Each one says so |
 | The window of all commands, <kbd>F1</kbd> | The first row was marked before you typed anything | Nothing is marked, and the field says what to type |
-| Previews of windows, small notices and the names of buttons | Were there at once and gone at once | Come and go softly |
+| Previews of windows, small notices and the names of buttons on the taskbar | Were there at once and gone at once | Come and go softly |
 | A panel that gets higher or lower, for example the settings or the networks | Both pages were seen for a moment | One page turns into the other |
 | Quick settings, *Sound* and the mixer | Each had a width of its own | One width, and they take each other's place |
 | *Taskbar settings* | One long list | Groups with names |
