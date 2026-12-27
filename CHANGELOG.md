@@ -18,6 +18,14 @@ Everything is compared with 2.4.0. This version adds nothing new: it makes what 
 | *All apps* in Start | Some icons came later than the names | The icons of the next page are ready before you open it |
 | Wi-Fi that is turned off | The title of the list stayed there with the number of networks | Only the words that Wi-Fi is off |
 | *Connect* and *Disconnect* while they work | Looked as if you could press them again | Dim until the work is done |
+| Pages of Files and Task Manager, the next file in quick look | The old page faded over the new one, so for a moment two texts lay one over the other | The new page is there at once and complete. Only the dark around a card comes and goes softly |
+| Details in Files | After you closed a preview or cleared a search, the values and the picture of a video came later | They are there in the first picture |
+| Folders under a drive in the sidebar | First came a line *Reading…*, then the folders, and everything below moved twice | The folders come at once |
+| Gallery after **+** and **−** | New tiles came with an icon first, then with the picture | They come with the picture |
+| A window that comes back after it was minimized | Files showed the old list for a moment, and Task Manager old numbers | Both show what is true now |
+| *Startup* in Task Manager | Services came one after another and moved the list | They come all together |
+| *Back* from the page of a process | The number of the process and old values stayed above the list for a moment | The list is current at once |
+| Dialogs, for example *Create archive* | The main button was dim at first, and a dialog that opened further jumped up | The button is ready at once, and the upper edge stays where it is |
 
 ## 2.4.0
 

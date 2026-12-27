@@ -614,6 +614,7 @@ pub fn soften(hwnd: HWND) {
 }
 
 /// Whatever the window shows next comes through a picture of what it shows now.
+#[allow(dead_code)] // only the installer
 pub fn dissolve(hwnd: HWND) {
     fade_from(hwnd, None, None);
 }
