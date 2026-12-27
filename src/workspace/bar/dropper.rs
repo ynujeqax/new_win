@@ -1,14 +1,17 @@
 //! Takes the colour of any point of the screen. A still picture of all displays
 //! lies over them, so nothing below answers to the mouse, and a loupe shows the
 //! pixels around the pointer.
-use super::{copies::hex, flyout::Art, *};
+use super::{flyout::Art, *};
 use crate::{
     clipboard::list::Content,
     surface::{Surface as Pixels, halo},
     theme::{corner, rgba},
     workspace::{controls, window::emit},
 };
-use new_win::{native::displays, start::menu::pixels};
+use new_win::{
+    native::displays,
+    start::{colors::hex, menu::pixels},
+};
 use std::cell::{Cell, RefCell};
 use windows::{
     Win32::{Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW},

@@ -349,7 +349,8 @@ impl Menu {
         }
         let language = self.settings.language;
         self.calculation = calculation::evaluate(&self.query, language)
-            .filter(|answer| answer.is_ok() || self.site.is_none());
+            .filter(|answer| answer.is_ok() || self.site.is_none())
+            .or_else(|| super::colors::answer(&self.query).map(Ok));
         #[cfg(windows)]
         if self.calculation.is_none() && !self.query.is_empty() {
             let uk = language == Language::Ukrainian;

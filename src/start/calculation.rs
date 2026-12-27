@@ -23,6 +23,7 @@ pub enum About {
     Day,
     /// The time in another city, with the words above it.
     Time(String),
+    Color([u8; 3]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

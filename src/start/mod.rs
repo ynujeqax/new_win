@@ -3,6 +3,7 @@ pub mod appearance;
 pub mod calculation;
 #[cfg(windows)]
 pub mod cities;
+pub mod colors;
 pub mod commands;
 #[cfg(windows)]
 pub mod dates;

@@ -377,6 +377,8 @@ pub struct Card {
     pub plate: Bounds,
     /// Of the rows below, when there is room for them.
     pub heading: &'static str,
+    /// The colour that the answer is about.
+    pub swatch: Option<[u8; 3]>,
     pub mark: &'static str,
     pub title: String,
     pub value: String,
@@ -478,6 +480,7 @@ impl Card {
         }
         let title = match (units, uk) {
             _ if answer.about == About::Day => ["Date", "Дата"][usize::from(uk)],
+            _ if matches!(answer.about, About::Color(_)) => ["Color", "Колір"][usize::from(uk)],
             (true, true) => "Перетворення одиниць",
             (true, false) => "Unit conversion",
             (false, true) => "Калькулятор",
@@ -487,7 +490,12 @@ impl Card {
         Self {
             plate: (left, top, wide, room.min(132)),
             heading,
+            swatch: match answer.about {
+                About::Color(rgb) => Some(rgb),
+                _ => None,
+            },
             mark: match (&answer.about, units) {
+                (About::Color(_), _) => "\u{ef3c}",
                 (About::Day, _) => "\u{e787}",
                 (About::Time(_), _) => "\u{e823}",
                 (About::Sum, true) => "\u{f001}",

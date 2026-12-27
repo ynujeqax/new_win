@@ -15,7 +15,10 @@ use new_win::{
         clock, keys as native,
         local::image::{self, Bitmap},
     },
-    start::web::Site,
+    start::{
+        colors::{parse as color, ways},
+        web::Site,
+    },
 };
 use windows::Win32::UI::Controls::{EM_SETMARGINS, EM_SETSEL};
 
@@ -111,22 +114,6 @@ pub(super) struct View {
     /// until the first letter, a key that goes to it or a click in it.
     lit: bool,
     wheel: i32,
-}
-
-/// #rgb or #rrggbb.
-fn color(text: &str) -> Option<[u8; 3]> {
-    let digits = text.trim().strip_prefix('#')?;
-    let digit = |n: usize| digits.chars().nth(n)?.to_digit(16);
-    let [r, g, b] = match digits.len() {
-        3 => [0, 1, 2].map(|n| Some(digit(n)? * 17)),
-        6 => [0, 2, 4].map(|n| Some(digit(n)? * 16 + digit(n + 1)?)),
-        _ => return None,
-    };
-    Some([r? as u8, g? as u8, b? as u8])
-}
-
-pub(super) fn hex([r, g, b]: [u8; 3]) -> String {
-    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 fn site(text: &str) -> Option<Site> {
@@ -1282,10 +1269,6 @@ mod tests {
         start(ROW + 3, "plan.txt and 1 more, Files: 2 · ");
         start(ROW + 4, "line 8, Text · ");
         assert!(!view(&bar).panel.contains(ROW + VISIBLE as u16));
-        assert_eq!(color("#fa0"), Some([255, 170, 0]));
-        for wrong in ["#fa", "fa0", "#ggg", "#фa", "#1234567"] {
-            assert_eq!(color(wrong), None, "{wrong}");
-        }
         assert_eq!(line(" one\r\n\ttwo  "), "one two");
         assert!(line(&"a".repeat(1 << 20)).len() <= LETTERS + 1);
         Ok(())

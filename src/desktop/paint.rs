@@ -1210,7 +1210,8 @@ impl Canvas {
         let (x, y, w, height) = card.plate;
         let beside = self.beside(card);
         self.plate(dc, card, (0, 0));
-        let width = beside.map_or(w - 38, |c| c.bounds.0 - x - 35);
+        let aside = if card.swatch.is_some() { 54 } else { 0 };
+        let width = beside.map_or(w - 38, |c| c.bounds.0 - x - 35) - aside;
         let length = card.value.chars().count() as i32;
         let font = if length * 21 <= width {
             t.result
@@ -1232,7 +1233,12 @@ impl Canvas {
         }
         // On one line with its button.
         let top = beside.map_or(y + (height - 48) / 2, |c| c.bounds.1 - 8);
-        let area = (x + 19, top, width, 48);
+        if let Some([r, g, b]) = card.swatch {
+            let fill = crate::theme::rgba(u32::from_be_bytes([r, g, b, 255]));
+            let place = self.within((x + 20, top + 4, 40, 40), (0, 0));
+            crate::ink::framed(dc, place, self.px(corner::BUTTON), fill, t.edge(0xffffff30));
+        }
+        let area = (x + 19 + aside, top, width, 48);
         let value = || self.text(dc, area, &card.value, font, t.text, DT_LEFT);
         if font == t.result {
             crate::ink::tracked(-1.02, value);

@@ -64,28 +64,6 @@ impl Source {
 }
 
 /// The same color as other programs want it.
-fn ways([r, g, b]: [u8; 3]) -> [(&'static str, String); 3] {
-    let [x, y, z] = [r, g, b].map(|c| f32::from(c) / 255.0);
-    let (most, least) = (x.max(y).max(z), x.min(y).min(z));
-    let (light, wide) = ((most + least) / 2.0, most - least);
-    let full = match wide {
-        0.0 => 0.0,
-        _ => wide / (1.0 - (2.0 * light - 1.0).abs()),
-    };
-    let turn = match wide {
-        0.0 => 0.0,
-        _ if most == x => ((y - z) / wide).rem_euclid(6.0),
-        _ if most == y => (z - x) / wide + 2.0,
-        _ => (x - y) / wide + 4.0,
-    };
-    let (turn, full, light) = (turn * 60.0, full * 100.0, light * 100.0);
-    [
-        ("HEX", hex([r, g, b])),
-        ("RGB", format!("rgb({r}, {g}, {b})")),
-        ("HSL", format!("hsl({turn:.0}, {full:.0}%, {light:.0}%)")),
-    ]
-}
-
 /// What stands above the page.
 fn title(win: &Window, copied: &Copied) -> String {
     match &copied.content {
@@ -357,18 +335,6 @@ impl Whole {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_color_is_written_in_three_ways() {
-        let all = |rgb| ways(rgb).map(|(_, value)| value).join(" ");
-        assert_eq!(
-            all([138, 124, 255]),
-            "#8a7cff rgb(138, 124, 255) hsl(246, 100%, 74%)"
-        );
-        assert_eq!(all([255; 3]), "#ffffff rgb(255, 255, 255) hsl(0, 0%, 100%)");
-        assert!(all([255, 0, 128]).ends_with("hsl(330, 100%, 50%)"));
-        assert!(all([0, 128, 0]).ends_with("hsl(120, 100%, 25%)"));
-    }
 
     #[test]
     fn a_long_text_is_cut_between_two_letters() {
