@@ -5,6 +5,7 @@ mod carried;
 mod columns;
 mod commands;
 mod context;
+mod copies;
 mod details;
 mod drag;
 mod drives;

@@ -412,6 +412,7 @@ impl Files {
                     self.run_command(win, &shown.programs, id, place, path);
                 }
             }
+            copies::ROWS..copies::ROWS_END => self.copy_pictures(win, command - copies::ROWS),
             operations::NEW_FOLDER => self.create_chosen(win, command, &shown.kinds),
             id if commands::is_kind(id) => self.create_chosen(win, id, &shown.kinds),
             id => self.action(win, id),

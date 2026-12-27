@@ -1,5 +1,6 @@
 //! Bounded local image reads. Decode from memory on the worker so that WIC
 //! cannot reopen an unverified name or discover a codec by file association.
+mod copies;
 mod encoding;
 mod preview;
 mod vector;
@@ -8,6 +9,7 @@ use crate::{
     files::{Entry, FolderOrigin, ImageFormat, Listing},
     native::shell::Apartment,
 };
+pub use copies::{Wanted, copied};
 pub use encoding::{Depth, Encoding};
 pub use preview::{Film, Frame, Picture, can_preview, cover, picture_item, thumbnail_item};
 use std::io::Read;
@@ -49,6 +51,8 @@ pub enum Room {
     Within(u32),
     /// The shorter side fills a square, unless too much would be cut off.
     Cover(u32),
+    /// Half as wide and high.
+    Half,
 }
 
 impl Room {
@@ -60,6 +64,7 @@ impl Room {
                 long.div_ceil(w.min(h).into()) as u32
             }
             Self::Within(edge) | Self::Cover(edge) => edge,
+            Self::Half => w.max(h).div_ceil(2),
         }
     }
 }

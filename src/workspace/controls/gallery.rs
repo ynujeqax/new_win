@@ -1,8 +1,10 @@
 //! Alternate view of the same owner-data list. Windows owns focus, scrolling
 //! and accessibility. Hit testing uses the bounds of the painted cards.
 use super::*;
+mod arrival;
 mod marquee;
 use crate::workspace::chrome::{Emblem, block, empty_tile, fills, kind_tile, label, panel};
+pub(in crate::workspace) use arrival::arrive;
 pub(super) use marquee::outline;
 pub(in crate::workspace) use marquee::{Band, Mode, Slots, preview};
 
@@ -242,6 +244,7 @@ pub(super) fn draw(
             dc: info.hdc,
             t: theme,
             grid,
+            share: arrival::share(info.hdr.hwndFrom, row),
         };
         let saved = unsafe { SaveDC(info.hdc) };
         if saved == 0 {
@@ -270,6 +273,8 @@ struct Card<'a> {
     dc: HDC,
     t: &'a Theme,
     grid: Grid,
+    /// How much of its picture is there.
+    share: f32,
 }
 
 impl Card<'_> {
@@ -375,17 +380,24 @@ impl Card<'_> {
                 bottom: top + size,
             };
             if let Some(cover) = rows.cover(row) {
-                crate::ink::filled_folder(self.dc, r, !rows.cut(row), &cover);
+                crate::ink::filled_folder(self.dc, r, !rows.cut(row), &cover, self.share);
             } else {
                 let glyph = rows.icon(row).map_or("", |(glyph, _)| glyph);
                 crate::ink::signed_folder(self.dc, r, !rows.cut(row), glyph, t.symbol);
             }
-        } else if !match rows.cover(row) {
+        } else if match rows.cover(row) {
             Some(image) => self.covered(area(0), &image, rows, row),
             None => rows
                 .thumbnail(row)
                 .is_some_and(|image| self.picture(area(0), &image)),
         } {
+            if self.share < 1.0 && !t.contrast {
+                // What is left of the empty tile.
+                let rest = ((1.0 - self.share) * 255.0) as u32;
+                let color = crate::theme::rgba(0x11111100 | rest);
+                crate::ink::rounded(self.dc, area(0), px(22), color);
+            }
+        } else {
             let sign = rows.sign(row, true);
             let (glyph, tint) = rows.icon(row).unwrap_or(("\u{e7c3}", 0xc0c0c0));
             let mark = sign
@@ -512,7 +524,12 @@ mod tests {
             for high_contrast in [false, true] {
                 t.contrast = high_contrast;
                 t.accent = rgb(0x77adfa);
-                let card = Card { dc, t: &t, grid };
+                let card = Card {
+                    dc,
+                    t: &t,
+                    grid,
+                    share: 1.0,
+                };
                 let saved = unsafe { SaveDC(dc) };
                 assert_ne!(saved, 0);
                 card.draw(r, &rows, 0, true, false);
@@ -528,6 +545,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_picture_comes_out_of_the_empty_tile() {
+        let bitmap = Bitmap {
+            source: (1, 1),
+            width: 1,
+            height: 1,
+            pixels: vec![255; 4],
+        };
+        let rows = Picture(Rc::new(Surface::from_image(&bitmap).unwrap()));
+        let mut t = Theme::new(96);
+        let grid = Grid::fit(640, 693, USUAL, 96);
+        let dest = Surface::new(grid.dx, grid.dy).unwrap();
+        let r = RECT {
+            right: grid.dx,
+            bottom: grid.dy,
+            ..Default::default()
+        };
+        let mut middle = |share, contrast| {
+            t.contrast = contrast;
+            let (dc, t) = (dest.destination(), &t);
+            Card { dc, t, grid, share }.draw(r, &rows, 0, false, false);
+            dest.sample(grid.dx / 2, grid.above + grid.side / 2) & 255
+        };
+        assert_eq!(middle(0.0, false), 0x11);
+        assert!((0x78..0x98).contains(&middle(0.5, false)));
+        assert_eq!(middle(1.0, false), 255);
+        // Nothing half visible in high contrast.
+        assert_eq!(middle(0.0, true), 255);
     }
 
     #[test]
@@ -554,6 +601,7 @@ mod tests {
                 dc: dest.destination(),
                 t: &t,
                 grid,
+                share: 1.0,
             };
             card.draw(r, &Plain, 0, false, false);
             let tile = grid.image(r);

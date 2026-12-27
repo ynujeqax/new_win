@@ -494,10 +494,13 @@ impl Files {
         if let Some(row) = shown {
             let mut cache = owner.thumbnails.borrow_mut();
             cache.stale.remove(&job.source);
-            cache.images.insert(job.source, result.clone());
+            let before = cache.images.insert(job.source, result.clone());
             drop(cache);
-            if result.is_ok() {
-                controls::gallery::repaint(win.child(LIST + n as u16), row);
+            let list = win.child(LIST + n as u16);
+            if result.is_ok() && self.tab().panes[n].gallery && !matches!(before, Some(Ok(_))) {
+                controls::gallery::arrive(list, row);
+            } else if result.is_ok() {
+                controls::gallery::repaint(list, row);
             }
         }
         if selected {
