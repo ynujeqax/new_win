@@ -31,6 +31,11 @@ Everything is compared with 2.4.0. This version adds nothing new: it makes what 
 | *Back* from the page of a process | The number of the process and old values stayed above the list for a moment | The list is current at once |
 | Dialogs, for example *Create archive* | The main button was dim at first, and a dialog that opened further jumped up | The button is ready at once, and the upper edge stays where it is |
 
+### Not tested yet
+
+- Connecting to a real Wi-Fi network and leaving it from its new page. The pages were checked with made-up networks.
+- Everything that is listed below for 2.4.0.
+
 ## 2.4.0
 
 Everything is compared with 2.3.0. The installer updates an installed new_win and keeps your settings.
