@@ -215,11 +215,11 @@ fn a_video_fills_the_screen_and_escape_first_leaves_it() -> Result<()> {
     until(&mut f, &win, "playing again", |f| player(f).playing.get());
     // They hide by themselves after a while without the mouse.
     f.show_controls(&win, true);
-    assert!(win.filled() && !controls::cursor(PICTURE));
+    assert!(win.filled() && !controls::cursor(win.child(PICTURE)));
     f.show_controls(&win, false);
-    assert!(controls::cursor(PICTURE) && !win.tab_stop(PIC_PLAY));
+    assert!(controls::cursor(win.child(PICTURE)) && !win.tab_stop(PIC_PLAY));
     press(&mut f, VK_ESCAPE, PICTURE);
-    assert!(!win.filled() && !controls::cursor(PICTURE));
+    assert!(!win.filled() && !controls::cursor(win.child(PICTURE)));
     press(&mut f, VK_ESCAPE, PICTURE);
     assert!(f.preview.is_none());
     assert_eq!(

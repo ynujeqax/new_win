@@ -147,7 +147,8 @@ pub(super) fn part(text: &str, range: CHARRANGE) -> String {
 mod tests {
     use super::*;
 
-    const TEXT: &str = "~8 eight lines\n same\n-old \u{1}one\u{2}\n+new \u{1}{two}\u{2}\n+more\n end";
+    const TEXT: &str =
+        "~8 eight lines\n same\n-old \u{1}one\u{2}\n+new \u{1}{two}\u{2}\n+more\n end";
 
     #[test]
     fn every_line_has_the_number_of_its_own_text() {
@@ -163,7 +164,11 @@ mod tests {
         assert_eq!(page.places, [(own, own + place)]);
         assert!(page.markup.contains(r"\cf4 new {\highlight10 \{two\}}}"));
         assert!(page.markup.contains(r"\cf3 old {\highlight9 one}}"));
-        assert!(super::page(TEXT, true).markup.contains(r"\highlight9\ul one"));
+        assert!(
+            super::page(TEXT, true)
+                .markup
+                .contains(r"\highlight9\ul one")
+        );
     }
 
     #[test]
@@ -173,7 +178,10 @@ mod tests {
             (range.cpMin, range.cpMax) = (from, to);
             part(TEXT, range)
         };
-        assert_eq!(whole(0, 999), "same\r\nold one\r\nnew {two}\r\nmore\r\nend\r\n");
+        assert_eq!(
+            whole(0, 999),
+            "same\r\nold one\r\nnew {two}\r\nmore\r\nend\r\n"
+        );
         // From the middle of a line into the number of the next one.
         let old = "    … eight lines\n 9    same\n10  − ".chars().count() as i32;
         assert_eq!(whole(old + 4, old + 10), "one\r\n");

@@ -137,6 +137,21 @@ impl Picture {
         Ok(out)
     }
 
+    /// The share of the pixels that look different, from 0 to 1. Nothing for
+    /// images of different sizes. A photo that was saved again has a few steps
+    /// of a colour almost everywhere, which nobody can see.
+    pub fn differs(&self, other: &Self) -> Option<f64> {
+        const SEEN: u8 = 16;
+        let size = |b: &Bitmap| (b.source, b.width, b.height);
+        if size(&self.bitmap) != size(&other.bitmap) {
+            return None;
+        }
+        let [own, other] = [self, other].map(|p| p.bitmap.pixels.as_chunks::<4>().0);
+        let seen = |(a, b): (&[u8; 4], &[u8; 4])| (0..3).any(|n| a[n].abs_diff(b[n]) >= SEEN);
+        let count = own.iter().zip(other).filter(|&pair| seen(pair)).count();
+        Some(count as f64 / own.len().max(1) as f64)
+    }
+
     /// Only use the overview when both dimensions still shrink. In
     /// particular, never enlarge its pixels to supply a 1:1 view.
     pub fn raster(&self, width: u32, height: u32) -> &Bitmap {

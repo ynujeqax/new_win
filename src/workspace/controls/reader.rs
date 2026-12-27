@@ -199,7 +199,8 @@ pub fn go_to(hwnd: HWND, name: &str) {
 pub fn places(hwnd: HWND) -> Vec<(i32, i32)> {
     SHOWN.with_borrow(|s| {
         let page = s.get(&(hwnd.0 as isize)).and_then(|s| s.page.as_ref());
-        page.map(|(page, _)| page.places.clone()).unwrap_or_default()
+        page.map(|(page, _)| page.places.clone())
+            .unwrap_or_default()
     })
 }
 

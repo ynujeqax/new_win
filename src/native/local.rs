@@ -438,10 +438,7 @@ pub fn preview_item(item: &crate::start::paths::Item) -> io::Result<crate::files
 }
 
 /// The same with no more than so many bytes of text.
-pub fn text_item(
-    item: &crate::start::paths::Item,
-    most: usize,
-) -> io::Result<crate::files::Text> {
+pub fn text_item(item: &crate::start::paths::Item, most: usize) -> io::Result<crate::files::Text> {
     read_item(item, |file| words(item.path(), file, most))
 }
 

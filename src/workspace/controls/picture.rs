@@ -12,12 +12,14 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 mod geometry;
 mod map;
 mod paint;
+mod pair;
 mod panel;
 mod player;
 pub(in crate::workspace) use geometry::{Layout, TOP, View, Zoom, contains};
 pub(in crate::workspace) use map::{Map, Step};
 pub(in crate::workspace) use paint::OPENING;
 pub(in crate::workspace::controls) use paint::{CARD, around, outline};
+pub(in crate::workspace) use pair::{MARK as COMPARE_MARK, Pair, Side};
 pub(in crate::workspace) use player::{Player, art, fit};
 
 type Caption = (&'static str, &'static str);
@@ -109,6 +111,8 @@ pub(in crate::workspace) struct Canvas {
     pub player: OnceCell<Player>,
     /// What takes the room in a folder.
     pub map: OnceCell<Map>,
+    /// Two files that are compared, instead of one.
+    pub pair: OnceCell<Pair>,
     /// The files of a folder that were counted so far.
     pub seen: RefCell<Option<Arc<AtomicU64>>>,
 }
@@ -183,11 +187,21 @@ impl Canvas {
             track_scratch: RefCell::default(),
             player: OnceCell::new(),
             map: OnceCell::new(),
+            pair: OnceCell::new(),
             seen: RefCell::default(),
         }
     }
     pub fn path(&self) -> &std::path::Path {
         &self.known.path
+    }
+
+    /// What the card is about.
+    pub fn title(&self) -> String {
+        match (self.map.get(), self.pair.get()) {
+            (Some(map), _) => map.title(),
+            (_, Some(pair)) => pair.title(),
+            _ => self.name.clone(),
+        }
     }
 
     pub fn folder(&self) -> bool {
@@ -293,6 +307,7 @@ impl Canvas {
     pub fn view(&self) -> View {
         let picture = self.picture.borrow();
         let (w, h) = picture.as_ref().map_or((1, 1), |p| p.bitmap.source);
+        let (w, h) = self.common((w, h));
         View {
             area: self.layout.get().viewport(),
             width: w as i32,

@@ -394,12 +394,11 @@ mod tests {
         assert_eq!(old, ["old_name"]);
         assert_eq!(new, ["new_name", ", 2"]);
         // Two changed words beside each other are one place.
-        let (old, new) = of(
-            "one two three four five six",
-            "one zwei drei four five six",
-        )
-        .unwrap();
-        assert_eq!((old, new), (vec!["two three".into()], vec!["zwei drei".into()]));
+        let (old, new) = of("one two three four five six", "one zwei drei four five six").unwrap();
+        assert_eq!(
+            (old, new),
+            (vec!["two three".into()], vec!["zwei drei".into()])
+        );
         assert_eq!(of("nothing here is alike", "зовсім інший рядок"), None);
         assert_eq!(of("", "new"), None);
         assert_eq!(of("a", "a"), Some((vec![], vec![])));

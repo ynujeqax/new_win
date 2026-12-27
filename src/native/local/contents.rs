@@ -196,7 +196,9 @@ mod tests {
         let scan = root.join("e.PDF");
         fs::write(&scan, "%PDF-1.7 \0")?;
         assert!(found(&scan, "amber").is_err());
-        assert!(beginning(&text, 9_000)?.is_none() && is_document(&document) && !is_document(&text));
+        assert!(
+            beginning(&text, 9_000)?.is_none() && is_document(&document) && !is_document(&text)
+        );
         fs::write(&document, "not an archive")?;
         assert!(found(&document, "archive").is_err() && beginning(&document, 9_000).is_err());
         fs::remove_dir_all(root)

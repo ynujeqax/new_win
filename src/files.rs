@@ -7,9 +7,9 @@ pub mod changes;
 pub mod columns;
 #[cfg(windows)]
 pub mod contents;
+pub mod difference;
 #[cfg(windows)]
 pub(crate) mod directory;
-pub mod difference;
 pub mod document;
 #[cfg(windows)]
 pub mod labels;

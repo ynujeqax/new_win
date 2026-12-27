@@ -248,8 +248,10 @@ impl Canvas {
         block(dc, layout.body(), p(corner::SHEET), color(CARD));
         let picture = self.picture.borrow();
         let icon = r(17, 16, 22, 22);
-        let image = picture.as_ref().filter(|_| self.page.get().is_none());
-        let map = self.map.get();
+        let pair = self.pair.get();
+        let image = picture
+            .as_ref()
+            .filter(|_| self.page.get().is_none() && pair.is_none());
         if self.known.folder && !t.contrast {
             crate::ink::folder(dc, icon, true);
         } else if !image.is_some_and(|image| cover(dc, image, icon, p(8), color(CARD))) {
@@ -257,10 +259,14 @@ impl Canvas {
             let tint = if t.contrast { t.text } else { rgb(tint) };
             crate::ink::mark(dc, icon, glyph, (t.symbol, p(20)), tint, DT_CENTER);
         }
-        let name = r(51, 16, layout.arrows(self.place_width())[0] - 63, 22);
-        let title = map.map(map::Map::title);
-        let title = title.as_ref().unwrap_or(&self.name);
-        label(dc, name, title, t.bold, t.text, DT_LEFT);
+        let end = match pair {
+            None => layout.arrows(self.place_width())[0],
+            // Nothing but the buttons at the end of the line.
+            Some(_) if w < 800 => w - 159,
+            Some(_) => w - 44,
+        };
+        let name = r(51, 16, end - 63, 22);
+        label(dc, name, &self.title(), t.bold, t.text, DT_LEFT);
         if let Some(area) = layout.counter(self.place_width()) {
             let [x, y, w, h] = area;
             label(dc, r(x, y, w, h), &self.place(), t.note, t.faint, DT_CENTER);
@@ -355,6 +361,9 @@ impl Canvas {
     }
 
     fn image(&self, dc: HDC, t: &Theme, picture: &Picture) -> bool {
+        if let Some(pair) = self.pair.get() {
+            return self.paint_pair(dc, t, pair, picture);
+        }
         let view = self.view();
         let dest = view.image(self.zoom.get());
         let (width, height) = (dest.right - dest.left, dest.bottom - dest.top);
@@ -434,6 +443,9 @@ impl Canvas {
             label(dc, r(17, *y, part, ROW), name, t.note, t.soft, DT_LEFT);
             let value_at = r(part + 21, *y, width - part - 21, ROW);
             label(dc, value_at, value, t.small, t.text, DT_RIGHT);
+        }
+        for &(y, n) in &panel.heads {
+            self.paint_head(dc, t, n, r(0, y - 1, width, ROW + 2));
         }
         panel.lines.iter().copied().for_each(line);
         if let Some(y) = panel.colors {

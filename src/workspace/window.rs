@@ -785,7 +785,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_SETCURSOR if !bar && !manager && l.0 as u16 == HTCLIENT as u16 => {
                 let child = HWND(w.0 as *mut _);
-                if child != hwnd && controls::cursor(GetDlgCtrlID(child) as u16) {
+                if child != hwnd && controls::cursor(child) {
                     return LRESULT(1);
                 }
                 return DefWindowProcW(hwnd, msg, w, l);
