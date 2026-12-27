@@ -51,6 +51,8 @@ pub(super) struct Whole {
     /// A link for the camera of a phone, and its side.
     code: Option<(Art, i32)>,
     detail: String,
+    /// It is not on the screen before its picture has been read.
+    pub waits: bool,
     /// How far the words are scrolled, and how far they can be.
     offset: i32,
     most: i32,
@@ -225,6 +227,7 @@ impl Whole {
             ways,
             code,
             detail,
+            waits: source.is_some(),
             offset: 0,
             most: 0,
         };
@@ -236,6 +239,14 @@ impl Whole {
             (&mut self.body, crate::surface::Surface::from_image(picture))
         {
             *art = Some(Art(Rc::new(large)));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn picture(&self) -> Option<(i32, i32)> {
+        match &self.body {
+            Body::Picture(art, _) => art.as_ref().map(|art| art.0.size()),
+            _ => None,
         }
     }
 
