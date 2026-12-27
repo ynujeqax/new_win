@@ -450,6 +450,9 @@ impl Bar {
             if !self.visibility.covered() {
                 self.poll_loads(win);
             }
+            if win.primary() {
+                self.note_layout(win, new_win::native::input::Focus::current());
+            }
             return;
         }
         if self.status.refresh(win) {
