@@ -9,7 +9,7 @@ use crate::{
     native::shell::Apartment,
 };
 pub use encoding::{Depth, Encoding};
-pub use preview::{Film, Frame, Picture, can_preview, picture_item, thumbnail_item};
+pub use preview::{Film, Frame, Picture, can_preview, cover, picture_item, thumbnail_item};
 use std::io::Read;
 use windows::{
     Win32::{

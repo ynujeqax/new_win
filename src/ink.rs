@@ -1605,26 +1605,57 @@ pub fn blend(base: COLORREF, top: COLORREF, share: u32) -> COLORREF {
 /// two colours there with their opacity.
 type Layer<'a> = (&'a str, [f32; 4], [u32; 2]);
 
+const FOLDER_BACK: &str = "M3.1 3.6h5.8a2 2 0 0 1 1.4 .6l1.5 1.5h9.1a2 2 0 0 1 2 2v10.7a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2V5.6a2 2 0 0 1 2-2z";
+
+/// The colours of the back and of the front.
+fn folder_shades(active: bool) -> [[u32; 2]; 2] {
+    if active {
+        [[0xffb44dff, 0xeb6f1aff], [0xffe997ff, 0xffae38ff]]
+    } else {
+        [[0x979797ff, 0x696969ff], [0xcacacaff, 0x979797ff]]
+    }
+}
+
 /// The folder of the design, on the 24-unit icon grid. Inactive tabs use grey.
 pub fn folder(dc: HDC, r: RECT, active: bool) {
-    const BACK: &str = "M3.1 3.6h5.8a2 2 0 0 1 1.4 .6l1.5 1.5h9.1a2 2 0 0 1 2 2v10.7a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2V5.6a2 2 0 0 1 2-2z";
     const PAPER: &str = "M4 7.6h16a1.2 1.2 0 0 1 1.2 1.2v8.7H2.8V8.8A1.2 1.2 0 0 1 4 7.6z";
     const FRONT: &str = "M2.9 8.4h18.2a1.8 1.8 0 0 1 1.8 1.8v8.4a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2v-8.4a1.8 1.8 0 0 1 1.8-1.8z";
-    let (back, front) = if active {
-        ([0xffb44dff, 0xeb6f1aff], [0xffe997ff, 0xffae38ff])
-    } else {
-        ([0x979797ff, 0x696969ff], [0xcacacaff, 0x979797ff])
-    };
+    let [back, front] = folder_shades(active);
     layers(
         dc,
         r,
         24.0,
         &[
-            (BACK, [0.0, 3.6, 0.0, 20.4], back),
+            (FOLDER_BACK, [0.0, 3.6, 0.0, 20.4], back),
             (PAPER, [0.0, 7.6, 0.0, 17.5], [0xfffaeeff; 2]),
             (FRONT, [0.0, 8.4, 0.0, 20.6], front),
         ],
     );
+}
+
+/// The same with a picture in it instead of the paper. The front is lower, so
+/// that most of the picture is seen.
+pub fn filled_folder(dc: HDC, r: RECT, active: bool, cover: &crate::surface::Surface) {
+    // Under a picture with clear parts. It must not look out behind the others.
+    const SHEET: &str = "M5 2.5h14a1 1 0 0 1 1 1v10H4v-10a1 1 0 0 1 1-1z";
+    const FRONT: &str = "M2.9 11.6h18.2a1.8 1.8 0 0 1 1.8 1.8v5.2a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2v-5.2a1.8 1.8 0 0 1 1.8-1.8z";
+    let [back, front] = folder_shades(active);
+    let sheet = (SHEET, [0.0, 2.5, 0.0, 13.5], [0xfffaeeff; 2]);
+    layers(
+        dc,
+        r,
+        24.0,
+        &[(FOLDER_BACK, [0.0, 3.6, 0.0, 20.4], back), sheet],
+    );
+    let at = |v: i32| (r.right - r.left) * v / 240;
+    let place = RECT {
+        left: r.left + at(37),
+        top: r.top + at(22),
+        right: r.left + at(203),
+        bottom: r.top + at(133),
+    };
+    picture(dc, place, at(20), cover, true);
+    layers(dc, r, 24.0, &[(FRONT, [0.0, 11.6, 0.0, 20.6], front)]);
 }
 
 /// The same with a sign on its front, as the folder for music has one. A usual

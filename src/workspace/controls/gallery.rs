@@ -333,8 +333,12 @@ impl Card<'_> {
                 right: left + size,
                 bottom: top + size,
             };
-            let glyph = rows.icon(row).map_or("", |(glyph, _)| glyph);
-            crate::ink::signed_folder(self.dc, r, !rows.cut(row), glyph, t.symbol);
+            if let Some(cover) = rows.cover(row) {
+                crate::ink::filled_folder(self.dc, r, !rows.cut(row), &cover);
+            } else {
+                let glyph = rows.icon(row).map_or("", |(glyph, _)| glyph);
+                crate::ink::signed_folder(self.dc, r, !rows.cut(row), glyph, t.symbol);
+            }
         } else if !rows
             .thumbnail(row)
             .is_some_and(|image| self.picture(area(0), &image))

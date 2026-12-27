@@ -59,6 +59,10 @@ pub trait Rows {
     fn thumbnail(&self, _row: usize) -> Option<Rc<crate::surface::Surface>> {
         None
     }
+    /// The picture that stands in a folder of the gallery.
+    fn cover(&self, _row: usize) -> Option<Rc<crate::surface::Surface>> {
+        None
+    }
     /// The icon of a program in place of the glyph, for a row or for a tile.
     fn sign(&self, _row: usize, _tile: bool) -> Option<Rc<crate::surface::Surface>> {
         None

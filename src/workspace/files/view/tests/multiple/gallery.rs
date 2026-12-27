@@ -15,9 +15,16 @@ pub(super) fn result(f: &Files) -> (Token, io::Result<Thumbnail>) {
     (token, bitmap)
 }
 
+/// A file takes the first row from the folder, which would ask for a cover.
+fn only_files(sample: &Sample) -> Result<()> {
+    fs::remove_dir_all(sample.0.join("folder"))?;
+    Ok(fs::write(sample.0.join("!.txt"), "first")?)
+}
+
 #[test]
 fn split_galleries_release_hidden_surfaces_and_do_not_adopt_a_previous_tab_reply() -> Result<()> {
     let (sample, win, mut f) = Sample::open("gallery-owners")?;
+    only_files(&sample)?;
     fs::write(sample.0.join("00.jpg"), images::jpeg(Some(6)))?;
     f.action(&win, REFRESH);
     complete(&mut f, &win);
@@ -160,6 +167,7 @@ fn thumbnails_follow_the_viewport_skip_failed_images_and_leave_selection_alone()
 #[test]
 fn thumbnail_from_previous_listing_cannot_appear_after_refresh_or_toggle() -> Result<()> {
     let (sample, win, mut f) = Sample::open("gallery-stale")?;
+    only_files(&sample)?;
     let path = sample.0.join("00.png");
     fs::write(&path, images::PNG)?;
     f.action(&win, REFRESH);
@@ -450,5 +458,49 @@ fn the_slider_changes_the_tiles_and_keeps_their_pictures_and_the_selection() -> 
     assert!(win.tab_stop(SMALLER) && !win.tab_stop(LARGER));
     f.switch_view(&win, false);
     assert!(win.placed(TILE_SIZE).is_none());
+    Ok(())
+}
+
+#[test]
+fn a_folder_of_the_gallery_shows_its_first_picture_and_keeps_it_while_it_changes() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("covers")?;
+    let album = sample.0.join("00-album");
+    fs::create_dir(&album)?;
+    let picture = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#ff0000"/></svg>"##;
+    fs::write(album.join("1.svg"), picture)?;
+    f.action(&win, REFRESH);
+    complete(&mut f, &win);
+    drain(&mut f, &win);
+    let row = |f: &Files| {
+        let view = &f.pane().view;
+        let named = |&n: &usize| view.entry(n).is_some_and(|e| e.name == "00-album");
+        (0..view.len()).find(named).unwrap()
+    };
+    assert!(f.pane().view.cover(row(&f)).is_none());
+    f.switch_view(&win, true);
+    f.event(&win, Event::GalleryViewport)?;
+    drain(&mut f, &win);
+    let shown = f.pane().view.cover(row(&f)).unwrap();
+    // The other places draw a folder as before.
+    assert!(f.pane().view.thumbnail(row(&f)).is_none());
+    // Windows tells the new time of a folder once somebody has asked for it.
+    fs::write(album.join("2.txt"), "text")?;
+    fs::metadata(&album)?;
+    let path = f.pane().location.path.clone();
+    let listing = Listing::read(&path, || false).unwrap();
+    f.pane_mut().replace_listing(path, listing);
+    assert!(std::rc::Rc::ptr_eq(
+        &shown,
+        &f.pane().view.cover(row(&f)).unwrap()
+    ));
+    f.event(&win, Event::GalleryViewport)?;
+    drain(&mut f, &win);
+    assert!(!std::rc::Rc::ptr_eq(
+        &shown,
+        &f.pane().view.cover(row(&f)).unwrap()
+    ));
+    f.switch_view(&win, false);
+    drain(&mut f, &win);
+    assert!(f.pane().view.cover(row(&f)).is_none());
     Ok(())
 }

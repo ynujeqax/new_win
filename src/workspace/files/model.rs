@@ -173,6 +173,15 @@ impl Directory {
         self.indices.borrow().get(row).copied()
     }
 
+    /// A usual folder shows its first picture in the gallery. One with a sign
+    /// of its own keeps the sign.
+    pub(super) fn takes_cover(&self, row: usize) -> bool {
+        self.entry(row).is_some_and(|e| {
+            let same = |known: &(OsString, _)| known.0.eq_ignore_ascii_case(&e.name);
+            e.folder && !e.link && !self.known.iter().any(same)
+        })
+    }
+
     // Reordering uses Rc::make_mut, so a weak observer also detects the
     // case where the directory survives but its display indices change.
     pub(super) fn row_order(&self) -> std::rc::Weak<Vec<usize>> {
@@ -276,6 +285,15 @@ pub(super) fn entry_icon(entry: &Entry) -> (&'static str, u32) {
 
 impl Rows for Directory {
     fn thumbnail(&self, row: usize) -> Option<Rc<crate::surface::Surface>> {
+        if self.is_folder(row) {
+            return None;
+        }
+        self.thumbnails.borrow().get(self.index(row)?)
+    }
+    fn cover(&self, row: usize) -> Option<Rc<crate::surface::Surface>> {
+        if !self.takes_cover(row) {
+            return None;
+        }
         self.thumbnails.borrow().get(self.index(row)?)
     }
     fn sign(&self, row: usize, tile: bool) -> Option<Rc<crate::surface::Surface>> {
@@ -728,7 +746,12 @@ impl Pane {
                 ))
             })
             .collect();
-        *self.view.thumbnails.borrow_mut() = old.thumbnails.borrow().carried(kept);
+        // The cover of a changed folder stays until it is read again.
+        let covered = |i: usize| {
+            let before = old.entries.entries.get(i).filter(|e| e.folder)?;
+            around(i, entries.len()).find(|&n| entries[n].same_object(before))
+        };
+        *self.view.thumbnails.borrow_mut() = old.thumbnails.borrow().carried(kept, covered);
         let resort = self.sort.column == Column::Size && !sizes.is_empty();
         *self.view.sizes.borrow_mut() = sizes;
         if resort {
