@@ -930,7 +930,7 @@ impl Bar {
 
     fn show(&mut self, win: &Window, id: u16, offset: usize, keyboard: bool) {
         // The new cards cover the old ones before those go away.
-        let before = self.popup.take();
+        let mut before = self.popup.take();
         self.dismiss(win);
         if let Some(group) = self.group(id) {
             let first = group.windows.first();
@@ -938,10 +938,14 @@ impl Bar {
             let player = self.player.as_ref().filter(|(app, _)| *app == group.app);
             let player = player.map(|(_, now)| now);
             self.popup = preview::Popup::new(win, id, group, icon, offset, keyboard, player).ok();
-            drop(before);
-            if self.popup.is_some() {
+            if let Some(popup) = &mut self.popup {
+                popup.appear(win, before.is_some());
                 win.timer(preview::LEAVE, 60);
             }
+            if let Some(before) = &mut before {
+                before.followed = self.popup.is_some();
+            }
+            drop(before);
         }
     }
 
@@ -1222,6 +1226,11 @@ impl Screen for Bar {
             Event::Timer(switcher::SHOW) => self.open_windows(win),
             Event::Timer(loud::LEAVE) => self.volume_leaves(win),
             Event::Timer(desktops::COME) => self.desktops_come(win),
+            Event::Timer(preview::COME) => {
+                if !self.popup.as_mut().is_some_and(preview::Popup::comes) {
+                    win.stop_timer(preview::COME);
+                }
+            }
             Event::Timer(dropper::PICK) => self.color_picker(win),
             Event::Change(copies::SEARCH) if matches!(self.overlay, Some(Overlay::Copies(_))) => {
                 self.copies_typed(win)
