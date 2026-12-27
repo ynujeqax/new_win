@@ -219,6 +219,16 @@ fn values(win: &Window, id: u16, now: Options) -> Vec<Value> {
     }
 }
 
+/// The width of a value beside others. The chosen one is bold, and the others
+/// stay when it changes.
+pub(super) fn cell_width(text: &str) -> i32 {
+    let wide = controls::themed(|t, dpi, _| {
+        let wide = crate::ink::measure(t.caption, text).map_or(0, |(w, _)| w);
+        (wide * 96 + dpi as i32 - 1) / dpi as i32
+    });
+    (wide + 16).max(37)
+}
+
 /// A choice with its values side by side. A value that is not possible now
 /// says why.
 fn choice(win: &Window, id: u16, y: i32, now: Options, v: &mut Vec<Item>) {
@@ -229,15 +239,10 @@ fn choice(win: &Window, id: u16, y: i32, now: Options, v: &mut Vec<Item>) {
     };
     v.push(Item::label([20, y, 200, 36], Style::Notice, label));
     let values = values(win, id, now);
-    // The chosen value is bold, and the others stay when it changes.
-    let width = |text: &str| {
-        let wide = controls::themed(|t, dpi, _| {
-            let wide = crate::ink::measure(t.caption, text).map_or(0, |(w, _)| w);
-            (wide * 96 + dpi as i32 - 1) / dpi as i32
-        });
-        (wide + 16).max(37)
-    };
-    let widths: Vec<_> = values.iter().map(|value| width(&value.label)).collect();
+    let widths: Vec<_> = values
+        .iter()
+        .map(|value| cell_width(&value.label))
+        .collect();
     // It ends where the switches end.
     let whole = track_width(&widths);
     let (x, y) = (363 - whole, y + 2);

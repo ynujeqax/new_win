@@ -574,7 +574,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         node.style,
         Style::Row { current: true, .. }
             | Style::Layout { current: true, .. }
-            | Style::Copied(_, true)
+            | Style::Copied(_, true, _)
     );
     let selected = t.contrast && (current || state.hot || state.down);
     let base = if selected { t.selected } else { t.bg };
@@ -746,7 +746,11 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     }
                     (t.strong, ink, DT_LEFT)
                 }
-                Style::Copied(mark, _) => {
+                Style::Prose(offset) => {
+                    let (font, line) = (t.body, p(20));
+                    return crate::ink::paragraph(dc, r, &node.label, font, ink, line, p(offset));
+                }
+                Style::Copied(mark, _, over) => {
                     let place = RECT {
                         left: r.left + p(8),
                         top: r.top + p(8),
@@ -760,7 +764,30 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                         }
                         None => sign(dc, place, mark, t, p(18), soft),
                     }
-                    let end = if node.value.is_empty() { 14 } else { 40 };
+                    // The words leave room for the eye, so they stay the same
+                    // under the pointer.
+                    let end = if node.value.is_empty() { 42 } else { 70 };
+                    if state.hot || state.focus {
+                        let right = r.right - p(end - 34);
+                        let top = (r.top + r.bottom - p(28)) / 2;
+                        let place = RECT {
+                            left: right - p(28),
+                            top,
+                            right,
+                            bottom: top + p(28),
+                        };
+                        let ink = match (over, t.contrast) {
+                            (true, true) => t.selected_text,
+                            (true, _) => t.text,
+                            _ => muted,
+                        };
+                        if over && t.contrast {
+                            crate::ink::ring(dc, place, p(corner::ROW), p(1), ink);
+                        } else if over {
+                            block(dc, place, p(corner::ROW), rgba(0xffffff1f));
+                        }
+                        sign(dc, place, "\u{e890}", t, p(16), ink);
+                    }
                     if !node.value.is_empty() {
                         let place = RECT {
                             left: r.right - p(34),

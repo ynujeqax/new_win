@@ -139,8 +139,11 @@ pub enum Style {
     /// of its picture. The second is true for the chosen one.
     Window(super::paint::Mark, bool),
     /// A copied thing: its sign or its picture, its name, its kind below and a
-    /// sign at the end. The second is true for the one that Enter takes.
-    Copied(&'static str, bool),
+    /// sign at the end. The second is true for the one that Enter takes, the
+    /// third while the pointer is on the eye that shows all of it.
+    Copied(&'static str, bool, bool),
+    /// Words in many lines, scrolled up by so much.
+    Prose(i32),
     /// A switch with an icon, a name and a state. A split tile is two buttons.
     Tile {
         mark: &'static str,
@@ -401,6 +404,8 @@ pub struct Panel {
     rest: Option<Instant>,
     /// A button that shows its hint without the pointer, or 0.
     told: u16,
+    /// A part of a button with a name of its own, under the pointer now.
+    part: Option<(String, [i32; 4])>,
     hint: Option<(String, RECT, hint::Hint)>,
 }
 
@@ -458,6 +463,7 @@ impl Panel {
                 signs: Vec::new(),
                 rest: None,
                 told: 0,
+                part: None,
                 hint: None,
             })
         }
@@ -860,6 +866,7 @@ impl Panel {
             self.hover = id;
             self.rest = Some(Instant::now());
             self.told = 0;
+            self.part = None;
             self.hint = None;
         }
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
@@ -875,6 +882,15 @@ impl Panel {
             self.hint = None;
         }
     }
+    /// The pointer went to a part of a button that has a name of its own, or
+    /// left it.
+    pub fn part(&mut self, part: Option<(String, [i32; 4])>) {
+        if self.part != part {
+            self.rest = Some(Instant::now());
+            self.part = part;
+            self.hint = None;
+        }
+    }
     /// The button that needs its name now, and the name.
     pub fn unnamed(&self) -> Option<(HWND, String)> {
         let id = match self.told {
@@ -884,8 +900,11 @@ impl Panel {
             }
             told => told,
         };
-        let button = self.child(id).filter(|_| self.signs.contains(&id))?;
-        Some((button, Window::content(button)))
+        let button = self.child(id)?;
+        if let Some((text, _)) = self.part.as_ref().filter(|_| self.told == 0) {
+            return Some((button, text.clone()));
+        }
+        (self.signs.contains(&id)).then(|| (button, Window::content(button)))
     }
     pub fn renew_hint(&mut self, win: &Window) {
         let wanted = self.unnamed().filter(|(button, _)| {
@@ -898,6 +917,11 @@ impl Panel {
         };
         let mut r = RECT::default();
         let _ = unsafe { GetWindowRect(button, &mut r) };
+        if let Some((_, [x, y, w, h])) = self.part.as_ref().filter(|_| self.told == 0) {
+            let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
+            (r.left, r.top) = (r.left + win.px(*x), r.top + win.px(*y));
+            (r.right, r.bottom) = (r.left + win.px(*w), r.top + win.px(*h));
+        }
         let same = |(old, at, _): &_| *old == text && *at == r;
         if !self.hint.as_ref().is_some_and(same) {
             let hint = hint::Hint::over(win, r, &text).ok();

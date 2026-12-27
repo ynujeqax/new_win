@@ -207,6 +207,8 @@ enum Reply {
     ShotSaved(bool),
     /// Whether something from the list is in the clipboard now.
     Placed(bool),
+    /// The large picture for the page of one copied thing.
+    Enlarged(u32, Option<new_win::native::local::image::Bitmap>),
 }
 
 enum Overlay {
@@ -548,6 +550,7 @@ impl Bar {
                 }
                 Reply::Loads(answer) => self.loads_ready(win, answer),
                 Reply::Kept(pins) => self.kept(win, pins),
+                Reply::Enlarged(id, picture) => self.enlarged(win, id, picture),
                 Reply::Copied(content, taken) => self.copied(win, content, taken),
                 Reply::ShotSaved(done) => self.shot_saved(win, done),
                 Reply::Placed(done) => self.placed(win, done),
@@ -1142,6 +1145,7 @@ impl Screen for Bar {
                     Some(Overlay::Sound(_)) => sound::BACK,
                     Some(Overlay::Quick(_)) => quick::BACK,
                     Some(Overlay::Settings(_)) => options::BACK,
+                    Some(Overlay::Copies(_)) => copies::BACK,
                     _ => 0,
                 };
                 if self.panel().is_some_and(|panel| panel.contains(id)) {
