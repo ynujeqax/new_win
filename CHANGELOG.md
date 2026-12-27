@@ -14,11 +14,16 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 | **The cover of what plays, and a line with the time.** Press any place of the line to go there | *Sound*, for players that tell Windows about them |
 | **The time in up to three other cities** below the calendar | The globe in the calendar |
 | **Memory in use and the speed of the network** beside the CPU and the GPU. Each one has its own switch, and a click opens its chart | *Taskbar settings*, *Resource widgets* |
+| **The last minute of a widget** as a curve, and the three programs that take the most | Rest the mouse on the widget |
 
 ### Better
 
 | Where | How it was in 2.3.0 | How it is now |
 |---|---|---|
+| The time in reminders, timers, the list of copies, Files and the charts of Task Manager | Always 24 hours | 12 or 24 hours, as the clock of Windows shows it |
+| The icon of a program that Start finds for the first time | Its first letter could stand there for a moment | The icon is there at once |
+| A program that adds icons to the tray without end | All of them were kept | At most 200 of one program |
+| A file with settings from a newer new_win | *Unsupported version* | The message says that new_win needs an update |
 | The history in *Task Manager* that records only what the taskbar shows | CPU and GPU | Memory and the network too, when they are on |
 | A narrow taskbar without room for all widgets | None of them was shown | Only the last ones leave |
 | A button under the mouse in high contrast | Its words could be hard to read | They have the colour that Windows gives for it |

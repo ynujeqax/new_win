@@ -50,7 +50,7 @@ const NEWS: u32 = WM_APP + 1;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The one that `App::novelties` tells about. A later one says nothing until
 /// its own list is written.
-const TOLD: [u16; 2] = [2, 3];
+const TOLD: [u16; 2] = [2, 4];
 
 const FOLDER: u16 = 100;
 const BROWSE: u16 = 101;
@@ -725,46 +725,50 @@ impl App<'_> {
         }
         let new = [
             (
-                ["Draw on a screenshot", "Малюйте на знімку екрана"],
+                ["Crop a screenshot", "Обріжте знімок екрана"],
                 [
-                    "Arrows, numbers, words, a cover for what is private",
-                    "Стрілки, номери, слова, мозаїка поверх приватного",
+                    "What is drawn on it can be moved and changed",
+                    "Намальоване на ньому можна пересунути й змінити",
                 ],
                 "Print Screen",
             ),
             (
-                ["Any color on the screen", "Будь-який колір з екрана"],
+                ["Compare two files", "Порівняйте два файли"],
                 [
-                    "A magnifier finds the point, its color is copied",
-                    "Лупа показує точку, її колір копіюється",
-                ],
-                "Win+Shift+C",
-            ),
-            (
-                ["Any window above the others", "Будь-яке вікно поверх інших"],
-                [
-                    "Press again to let it go",
-                    "Натисніть ще раз, щоб відпустити",
-                ],
-                "Win+Ctrl+T",
-            ),
-            (
-                ["What takes the room", "Що займає місце"],
-                [
-                    "In Files it opens a map of the selected folder",
-                    "У Провіднику відкриває карту вибраної папки",
+                    "Choose two pictures or texts in Files",
+                    "Виберіть два зображення чи тексти у Провіднику",
                 ],
                 self.tr("Space", "Пробіл"),
             ),
             (
-                ["Start answers more", "«Пуск» знає більше"],
                 [
-                    "remind me at 18:00 to call, time in Tokyo, #8a7cff",
-                    "нагадай о 18:00 подзвонити, час у Токіо, #8a7cff",
+                    "Memory and network on the taskbar",
+                    "Пам'ять і мережа на панелі",
                 ],
-                "Win",
+                [
+                    "Rest the mouse on one to see its last minute",
+                    "Затримайте мишу, щоб побачити останню хвилину",
+                ],
+                "",
+            ),
+            (
+                ["What plays now", "Що зараз грає"],
+                [
+                    "Its cover and a line with the time in Sound",
+                    "Обкладинка й лінія часу в панелі звуку",
+                ],
+                "",
+            ),
+            (
+                ["The time in other cities", "Час в інших містах"],
+                [
+                    "The globe in the calendar, up to three",
+                    "Глобус у календарі, до трьох міст",
+                ],
+                "",
             ),
         ];
+
         Some((self.tr("New in this version", "Нове в цій версії"), new))
     }
 
