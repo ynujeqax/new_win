@@ -55,7 +55,7 @@ fn faded(time: Duration) -> Option<u8> {
     (left > 0.0).then_some((255.0 * left * left) as u8)
 }
 
-fn place(hwnd: HWND) -> Option<RECT> {
+pub(super) fn place(hwnd: HWND) -> Option<RECT> {
     let mut r = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut r) }.ok().map(|()| r)
 }
@@ -207,23 +207,26 @@ pub(super) fn last() -> Option<HWND> {
     GONE.with_borrow(|gone| gone.last().map(|g| g.0))
 }
 
-/// The panel has its new size, so its old picture can go. Below a larger one it
-/// stays until nothing shines through, and takes the clicks that the panel
-/// would get.
+/// The panel has its new size, so its old picture can go. It lies above a
+/// smaller one. Below a larger one it stays until nothing shines through, and
+/// takes the clicks that the panel would get.
 pub(super) fn part(old: HWND, state: &State, larger: bool) {
-    let wait = if larger { SOLID } else { 0.0 };
+    let (wait, above) = match larger {
+        true => (LONG.mul_f32(SOLID), state.hwnd.get()),
+        false => (Duration::ZERO, HWND_TOPMOST),
+    };
     GONE.with_borrow_mut(|gone| {
         for (_, _, start) in gone.iter_mut().filter(|g| g.0 == old) {
-            *start = Instant::now() + LONG.mul_f32(wait);
+            *start = Instant::now() + wait;
         }
     });
-    if larger {
-        let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        unsafe {
+    let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        if larger {
             let style = GetWindowLongW(old, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as i32);
             SetWindowLongW(old, GWL_EXSTYLE, style);
-            let _ = SetWindowPos(old, Some(state.hwnd.get()), 0, 0, 0, 0, still);
         }
+        let _ = SetWindowPos(old, Some(above), 0, 0, 0, 0, still);
     }
 }
 

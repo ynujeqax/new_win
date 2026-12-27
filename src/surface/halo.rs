@@ -586,7 +586,12 @@ pub fn instead(hwnd: HWND) {
     if let Some(state) = state(hwnd, false).filter(|s| s.way.borrow().is_some())
         && let Some(old) = rise::last()
     {
-        rise::part(old, state, true);
+        let height = |hwnd| rise::place(hwnd).map_or(0, |r| r.bottom - r.top);
+        let larger = height(state.hwnd.get()) >= height(old);
+        if !larger {
+            rise::end(hwnd, state);
+        }
+        rise::part(old, state, larger);
     }
 }
 
