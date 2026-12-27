@@ -1,12 +1,16 @@
 //! The volume for a moment above the bar, after its keys or the wheel over the
-//! speaker, and some words about what has just happened. It takes neither the
-//! keyboard nor the mouse from anybody.
+//! speaker, the volume of one program after the wheel over its button, and
+//! some words about what has just happened. It takes neither the keyboard nor
+//! the mouse from anybody.
 use super::{
     flyout::{self, Item, Panel, Style},
     *,
 };
 use crate::workspace::controls;
-use new_win::taskbar::audio::Snapshot;
+use new_win::{
+    native::audio::Audio,
+    taskbar::audio::{Change, Control, Level, Request, Snapshot},
+};
 
 pub(super) const LEAVE: usize = 22;
 const STAY: u32 = 1600;
@@ -16,21 +20,48 @@ pub(super) struct View {
     pub panel: Panel,
 }
 
+/// The program that the wheel changes.
+#[derive(Default)]
+pub(super) struct Mixed {
+    app: Option<AppKey>,
+    turned: quick::Turned,
+}
+
+/// All sounds of a program become louder or softer. The answer is the one that
+/// can be heard best.
+fn turn(app: &AppKey, by: i16, uk: bool) -> Option<Control> {
+    let audio = Audio::connect().ok()?;
+    for one in audio.of(app, uk) {
+        if let Some(request) = Request::new(&one, Change::Volume(one.level.adjust(by))) {
+            audio.apply(&request);
+        }
+    }
+    let now = audio.of(app, uk).into_iter();
+    now.max_by_key(|one| (!one.silent, one.level.percent))
+}
+
+/// The number and the line below it, from this place to the right edge.
+fn level(win: &Window, now: Level, from: i32) -> [Item; 2] {
+    let words = match now.muted {
+        true => win.tr("Muted", "Без звуку").to_owned(),
+        false => win.percent(now.percent),
+    };
+    let shown = if now.muted { 0 } else { now.percent };
+    [
+        Item::label([192, 11, 84, 20], Style::Value, words),
+        Item::label([from, 38, WIDTH - 16 - from, 8], Style::Bar(shown), ""),
+    ]
+}
+
 fn items(win: &Window, sound: &Snapshot) -> Option<Vec<Item>> {
     let now = sound.output.master.as_ref()?;
-    let level = now.level;
-    let mark = super::sound::speaker(level);
-    let words = match level.muted {
-        true => win.tr("Muted", "Без звуку").to_owned(),
-        false => win.percent(level.percent),
-    };
-    let shown = if level.muted { 0 } else { level.percent };
-    Some(vec![
+    let mark = super::sound::speaker(now.level);
+    let mut items = vec![
         Item::label([10, 12, 40, 40], Style::Glyph(20), mark),
         Item::label([56, 11, 136, 20], Style::Hint(false), &now.name),
-        Item::label([192, 11, 84, 20], Style::Value, words),
-        Item::label([56, 38, 220, 8], Style::Bar(shown), ""),
-    ])
+    ];
+    items.extend(level(win, now.level, 56));
+    Some(items)
 }
 
 impl Bar {
@@ -38,8 +69,69 @@ impl Bar {
     /// somebody works in it. The card of a screenshot has its own place.
     pub(super) fn show_volume(&mut self, win: &Window, sound: &Snapshot) {
         if let Some(items) = items(win, sound) {
-            self.notice(win, win.tr("Volume", "Гучність"), (WIDTH, 64), items);
+            let title = win.tr("Volume", "Гучність");
+            self.notice(win, flyout::LOW, title, (WIDTH, 64), items);
         }
+    }
+
+    /// The wheel over the button of a program.
+    pub(super) fn turn_program(&mut self, win: &Window, id: u16, delta: i16) {
+        let Some(app) = self.group(id).map(|group| group.app.clone()) else {
+            return;
+        };
+        if self.mixed.app.as_ref() != Some(&app) {
+            // What waits is for the other program.
+            let busy = self.mixed.turned.busy;
+            self.mixed.turned = Default::default();
+            self.mixed.turned.busy = busy;
+            self.mixed.app = Some(app);
+        }
+        self.mixed.turned.turn(delta);
+        self.send_mixed(win);
+    }
+
+    fn send_mixed(&mut self, win: &Window) {
+        if let Some(app) = self.mixed.app.clone()
+            && let Some(by) = self.mixed.turned.next()
+            && !cfg!(test)
+        {
+            let uk = win.uk();
+            self.jobs.submit(move || {
+                let now = turn(&app, by, uk);
+                Reply::Mixed(app, now)
+            });
+        }
+    }
+
+    /// Nothing for a program without a sound.
+    pub(super) fn mixed_ready(&mut self, win: &Window, app: AppKey, now: Option<Control>) {
+        self.mixed.turned.busy = false;
+        self.send_mixed(win);
+        let place = self.buttons.iter().position(|group| group.app == app);
+        let (Some(now), Some(place)) = (now, place) else {
+            return;
+        };
+        let id = FIRST + place as u16;
+        if self.mixed.app.as_ref() != Some(&app) || !self.visible_app(id) {
+            return;
+        }
+        let group = &self.buttons[place];
+        let name = self.caption(win, group).to_owned();
+        let mut head = Item::label(
+            [16, 12, 172, 18],
+            Style::Program(paint::Mark::App, 12),
+            &name,
+        );
+        head.art = self.art(group);
+        let mut items = vec![head];
+        items.extend(level(win, now.level, 16));
+        self.dismiss(win);
+        self.notice(win, id, &name, (WIDTH, 60), items);
+    }
+
+    /// Over this button, where its windows would appear.
+    pub(super) fn loud_over(&self, id: u16) -> bool {
+        self.loud.as_ref().is_some_and(|v| v.panel.from == id)
     }
 
     /// A sign and some words about something that shows itself nowhere else.
@@ -49,15 +141,16 @@ impl Bar {
             Item::label([10, 6, 40, 40], Style::Glyph(20), mark),
             Item::label([56, 16, words, 20], Style::Text, text),
         ];
-        self.notice(win, text, (56 + words + 20, 52), items);
+        self.notice(win, flyout::LOW, text, (56 + words + 20, 52), items);
     }
 
-    fn notice(&mut self, win: &Window, title: &str, size: (i32, i32), items: Vec<Item>) {
+    fn notice(&mut self, win: &Window, from: u16, title: &str, size: (i32, i32), items: Vec<Item>) {
         if self.busy() || self.turn.is_some() {
             return;
         }
-        if self.loud.is_none() {
-            let Ok(mut panel) = Panel::new(win, flyout::LOW, title) else {
+        if !self.loud_over(from) {
+            self.loud = None;
+            let Ok(mut panel) = Panel::new(win, from, title) else {
                 return;
             };
             panel.passive = true;
@@ -84,12 +177,59 @@ impl Bar {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use new_win::taskbar::audio::{Control, Level, Target};
+    use new_win::taskbar::audio::Target as Sound;
+
+    #[test]
+    fn a_program_shows_its_volume_over_its_button() -> Result<()> {
+        let mut win = Window::isolated(Surface::Bar)?;
+        let mut bar = Bar::build(&mut win, None, Writers::new())?;
+        win.resize_hidden(1920, 48)?;
+        let task = |id: u16, name: &str| Task {
+            target: Target::capture(win.child(id)).unwrap(),
+            app: AppKey::Image(format!(r"C:\{name}.exe").into()),
+            title: name.into(),
+            active: false,
+        };
+        let tasks = vec![task(CLOCK, "a"), task(AUDIO, "b")];
+        bar.inventory.update(tasks.clone());
+        bar.layout(&win);
+        let place = |n: usize| bar.buttons.iter().position(|g| g.app == tasks[n].app);
+        let [first, second] = [0, 1].map(|n| FIRST + place(n).unwrap() as u16);
+        let control = |percent| {
+            let sound = speakers(percent, false);
+            Some(Control {
+                name: "b".into(),
+                ..sound.output.master.unwrap()
+            })
+        };
+        bar.turn_program(&win, second, 120);
+        assert!(bar.mixed.turned.busy && bar.loud.is_none());
+        bar.mixed_ready(&win, tasks[1].app.clone(), control(40));
+        assert!(bar.loud_over(second) && !bar.mixed.turned.busy);
+        // The windows wait until it is gone.
+        bar.hovered = second;
+        bar.event(&win, Event::Timer(preview::SHOW))?;
+        assert!(bar.popup.is_none());
+        // A late answer for another program shows nothing.
+        bar.turn_program(&win, first, 120);
+        bar.volume_leaves(&win);
+        bar.mixed_ready(&win, tasks[1].app.clone(), control(42));
+        assert!(bar.loud.is_none());
+        // One without a sound has nothing to show.
+        bar.mixed_ready(&win, tasks[0].app.clone(), None);
+        assert!(bar.loud.is_none());
+        // The speaker takes the place of a program.
+        bar.mixed_ready(&win, tasks[0].app.clone(), control(10));
+        assert!(bar.loud_over(first));
+        bar.show_volume(&win, &speakers(50, false));
+        assert!(bar.loud_over(flyout::LOW));
+        Ok(())
+    }
 
     pub fn speakers(percent: u8, muted: bool) -> Snapshot {
         let mut sound = Snapshot::default();
         sound.output.master = Some(Control {
-            target: Target::Output("speakers".into()),
+            target: Sound::Output("speakers".into()),
             name: "Динаміки (Realtek)".into(),
             image: None,
             level: Level { percent, muted },

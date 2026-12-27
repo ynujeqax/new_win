@@ -1,6 +1,10 @@
 //! All Core Audio interfaces live on a single background MTA for as long as
 //! the sound panel is open. Only immutable values leave this thread.
-use super::{processes, shell::take_string};
+use super::{
+    processes,
+    shell::{app_id, take_string},
+    tasks::AppKey,
+};
 use crate::taskbar::audio::*;
 use std::{
     cell::RefCell,
@@ -226,6 +230,21 @@ fn session_image(session: &IAudioSessionControl2) -> Option<std::path::PathBuf> 
     }
 }
 
+/// Whether the program with this button on the bar has opened the session.
+fn owned(session: &IAudioSessionControl2, app: &AppKey) -> bool {
+    match app {
+        AppKey::Image(path) => {
+            session_image(session).is_some_and(|image| image.as_os_str().eq_ignore_ascii_case(path))
+        }
+        AppKey::App(id) => {
+            let pid = unsafe { session.GetProcessId() };
+            let own = pid.ok().and_then(app_id);
+            own.is_some_and(|own| own.eq_ignore_ascii_case(id))
+        }
+        _ => false,
+    }
+}
+
 fn session_name(session: &IAudioSessionControl2, uk: bool) -> String {
     unsafe {
         if session.IsSystemSoundsSession() == S_OK {
@@ -291,9 +310,15 @@ fn managed(manager: &IAudioSessionManager2) -> Option<Vec<(String, IAudioSession
     }
 }
 
-fn mixer(id: &str, device: &IMMDevice, uk: bool) -> Option<Vec<Control>> {
+fn mixer(
+    id: &str,
+    device: &IMMDevice,
+    uk: bool,
+    wanted: impl Fn(&IAudioSessionControl2) -> bool,
+) -> Option<Vec<Control>> {
     let mut rows: Vec<_> = sessions(device)?
         .into_iter()
+        .filter(|(_, session, _)| wanted(session))
         .filter_map(|(instance, session, silent)| {
             let level = Volume::Session(session.cast().ok()?).read()?;
             Some(Control {
@@ -595,7 +620,7 @@ impl Audio {
                 .active
                 .as_deref()
                 .zip(speaker.as_ref())
-                .and_then(|(id, d)| mixer(id, d, uk))
+                .and_then(|(id, d)| mixer(id, d, uk, |_| true))
         } else {
             None
         };
@@ -613,6 +638,13 @@ impl Audio {
             sessions,
             peak,
         }
+    }
+
+    /// Every session of one program on the output in use. Most have one.
+    pub fn of(&self, app: &AppKey, uk: bool) -> Vec<Control> {
+        self.current(Flow::Output)
+            .and_then(|(id, device)| mixer(&id, &device, uk, |session| owned(session, app)))
+            .unwrap_or_default()
     }
 
     /// Reports the volume of the output now and after each change, until

@@ -82,13 +82,17 @@ pub fn launch_again(window: HWND, image: Option<&Path>) -> Result<()> {
     start(window_app_id(window).as_deref(), image)
 }
 
-/// The ID of the package that owns the process. Other programs have none.
 fn package_app_id(window: HWND) -> Option<String> {
     let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    app_id(pid)
+}
+
+/// The ID of the package that owns the process. Other programs have none.
+pub(in crate::native) fn app_id(pid: u32) -> Option<String> {
     let mut text = [0u16; 512];
     let mut length = text.len() as u32;
     unsafe {
-        GetWindowThreadProcessId(window, Some(&mut pid));
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let found = GetApplicationUserModelId(process, &mut length, Some(PWSTR(text.as_mut_ptr())));
         let _ = CloseHandle(process);

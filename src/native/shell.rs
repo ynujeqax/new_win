@@ -17,6 +17,7 @@ use crate::{files::bookmarks::Standard, start::App};
 pub use association::{FileOpen, associated_app, choose_application, open_associated};
 pub use closed::pin_entry;
 pub use offers::{About, Offer, about};
+pub(super) use running::app_id;
 pub use running::{launch_again, launch_pin, opener, pin, pin_icon, window_app_id, window_icon};
 pub use source::{
     Source, can_elevate, elevate_item, elevate_listed, launch_elevated, run_elevated, source,

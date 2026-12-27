@@ -213,6 +213,8 @@ enum Reply {
         Option<new_win::native::local::image::Bitmap>,
         String,
     ),
+    /// The volume of a program after the wheel over its button.
+    Mixed(AppKey, Option<new_win::taskbar::audio::Control>),
     /// Whether something from the list is in the clipboard now.
     Placed(bool),
     /// The same for something that is only copied.
@@ -273,6 +275,7 @@ struct Bar {
     hint: Option<hint::Hint>,
     overlay: Option<Overlay>,
     loud: Option<loud::View>,
+    mixed: loud::Mixed,
     /// The desktops panel waits for its first answer.
     opening: bool,
     pictures: desktops::Pictures,
@@ -400,6 +403,7 @@ impl Bar {
             hint: None,
             overlay: None,
             loud: None,
+            mixed: Default::default(),
             opening: false,
             pictures: HashMap::new(),
             known: Default::default(),
@@ -568,6 +572,7 @@ impl Bar {
                 Reply::ShotSaved(done) => self.shot_saved(win, done),
                 Reply::Above(picture, image, name) => self.above_ready(win, picture, image, name),
                 Reply::Written(done) => self.written(win, done),
+                Reply::Mixed(app, now) => self.mixed_ready(win, app, now),
                 Reply::Placed(done) => self.placed(win, done),
                 Reply::Place(false) => self.place_missing(win),
                 Reply::Command(true) | Reply::IconSaved(true) => {}
@@ -1258,6 +1263,8 @@ impl Screen for Bar {
                 let id = self.hovered;
                 if id == 0 || !preview::over(win.child(id)) {
                     self.hovered = 0;
+                } else if self.loud_over(id) {
+                    win.timer(preview::SHOW, 320);
                 } else if self.group(id).is_some() {
                     self.show(win, id, 0, false);
                 } else {
@@ -1336,6 +1343,12 @@ impl Screen for Bar {
             }
             Event::Scroll(hwnd, delta) if hwnd == win.handle && preview::over(win.child(AUDIO)) => {
                 self.turn_volume(win, delta)
+            }
+            Event::Scroll(hwnd, delta) if hwnd == win.handle && !self.busy() => {
+                let apps = FIRST..FIRST + self.layout.visible as u16;
+                if let Some(id) = apps.into_iter().find(|&id| preview::over(win.child(id))) {
+                    self.turn_program(win, id, delta);
+                }
             }
             Event::Preferences => {
                 visibility::Visibility::sync_timer(win);
