@@ -487,12 +487,13 @@ impl Canvas {
                 }
             } else {
                 let count = (w / p(BAR)).max(1);
+                let high = (h - p(8)) as f32 / 2. * gallery::share(info.hwndItem, 0);
                 for n in 0..count {
                     let (at, count) = (n as usize, count as usize);
                     let from = at * BARS / count;
                     let to = ((at + 1) * BARS / count).clamp(from + 1, BARS);
                     let loud = bars[from..to].iter().copied().fold(0., f32::max);
-                    let half = ((loud * (h - p(8)) as f32 / 2.) as i32).max(p(1));
+                    let half = ((loud * high) as i32).max(p(1));
                     let left = n * p(BAR);
                     let bar = RECT {
                         left,

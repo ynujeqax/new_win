@@ -1,4 +1,5 @@
-//! A picture that has just been read comes to its tile softly.
+//! A picture that has just been read comes to its tile softly. The wave of a
+//! song grows in the same way, as the only row of its track.
 use super::*;
 use crate::surface::clock::{self, Clock};
 use std::time::{Duration, Instant};
@@ -41,7 +42,7 @@ pub(in crate::workspace) fn arrive(hwnd: HWND, row: usize) {
 }
 
 /// How much of the picture is there, from 0 to 1.
-pub(super) fn share(hwnd: HWND, row: usize) -> f32 {
+pub(in crate::workspace) fn share(hwnd: HWND, row: usize) -> f32 {
     COMING.with_borrow(|all| {
         let coming = all.get(&(hwnd.0 as isize));
         let found = coming.and_then(|c| c.rows.iter().find(|(n, _)| *n == row));

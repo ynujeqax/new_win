@@ -65,6 +65,7 @@ pub const WAKE: u32 = WM_APP + 12;
 pub const PROCESSES: u32 = WM_APP + 13;
 const EDGE_CHANGED: u32 = WM_APP + 14;
 pub(super) const GLASS_CHANGED: u32 = WM_APP + 15;
+const BACK_TIMER: usize = 0x6c1d;
 /// The timer that asks Explorer again for the strip of the bar.
 const EDGE_AGAIN: usize = 90;
 thread_local! {
@@ -88,6 +89,8 @@ thread_local! {
     static SPARE:RefCell<Option<Rc<Stage>>>=const {RefCell::new(None)};
     // The same page over the window until the window has it.
     static LID:RefCell<Option<Lid>>=const {RefCell::new(None)};
+    // The window was minimized, and Windows still shows how it looked then.
+    static BACK:Cell<bool>=const {Cell::new(false)};
     // The window covers the whole display or is about to.
     static FULL:Cell<bool>=const {Cell::new(false)};
     static SURFACE:Cell<Surface>=const {Cell::new(Surface::Bar)};
@@ -424,8 +427,20 @@ fn size_ahead(hwnd: HWND, to: &RECT) {
     AHEAD.set(None);
 }
 
+/// Whether Windows lets a window grow out of its button on the taskbar.
+fn grows() -> bool {
+    let mut way = ANIMATIONINFO {
+        cbSize: size_of::<ANIMATIONINFO>() as u32,
+        ..Default::default()
+    };
+    let to = Some((&raw mut way).cast());
+    unsafe { SystemParametersInfoW(SPI_GETANIMATION, way.cbSize, to, Default::default()) }.is_ok()
+        && way.iMinAnimate != 0
+}
+
 /// The same for a window that takes another size at once: maximised, restored
-/// or snapped. `to` is its next page on the display.
+/// or snapped. `to` is its next page on the display. One that was minimized has
+/// nothing to show yet, and its controls would come one after another.
 fn jump_ahead(hwnd: HWND, to: &RECT) {
     let handled = DRAGGING.take();
     DRAGGING.set(handled);
@@ -436,8 +451,10 @@ fn jump_ahead(hwnd: HWND, to: &RECT) {
     };
     let next = (state as usize, (h as isize) << 16 | w as isize);
     let known = LAID.get();
+    let back = known.is_some_and(|laid| laid.0 == SIZE_MINIMIZED as usize);
     let kept = unsafe { IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() }
-        || known.is_none_or(|laid| laid == next || laid.0 == SIZE_MINIMIZED as usize);
+        || known.is_none_or(|laid| laid == next)
+        || back && grows();
     if handled.is_none() || ahead() || kept {
         return;
     }
@@ -449,6 +466,9 @@ fn jump_ahead(hwnd: HWND, to: &RECT) {
     let lid = next_lid(hwnd, to);
     AHEAD.set(None);
     let _ = unsafe { DwmFlush() };
+    // Windows takes its old picture away only when the window has painted. The
+    // timer comes after that.
+    BACK.set(back && lid.is_some() && unsafe { SetTimer(Some(hwnd), BACK_TIMER, 15, None) } != 0);
     put_lid(lid);
 }
 
@@ -492,7 +512,7 @@ fn next_lid(hwnd: HWND, to: &RECT) -> Option<Lid> {
     })
 }
 
-/// WM_WINDOWPOSCHANGED takes it away again.
+/// WM_WINDOWPOSCHANGED takes it away again, or `BACK_TIMER`.
 fn put_lid(lid: Option<Lid>) {
     if let Some(lid) = &lid {
         lid.show();
@@ -810,7 +830,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             new_win::native::tasks::kept::RETURN if !bar && !manager => {
                 emit(Event::Returned(l.0));
             }
-            WM_WINDOWPOSCHANGED if LID.with_borrow(Option::is_some) => {
+            WM_TIMER if w.0 == BACK_TIMER => {
+                let _ = KillTimer(Some(hwnd), BACK_TIMER);
+                if BACK.take() {
+                    let _ = GdiFlush();
+                    let _ = DwmFlush();
+                    let _ = DwmFlush();
+                    drop(LID.take());
+                }
+            }
+            WM_WINDOWPOSCHANGED if !BACK.get() && LID.with_borrow(Option::is_some) => {
                 // This sends WM_SIZE, and a new outline sends both once more.
                 let lid = LID.take();
                 let done = DefWindowProcW(hwnd, msg, w, l);

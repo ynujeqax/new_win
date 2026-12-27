@@ -4,7 +4,7 @@ use super::*;
 mod arrival;
 mod marquee;
 use crate::workspace::chrome::{Emblem, block, empty_tile, fills, kind_tile, label, panel};
-pub(in crate::workspace) use arrival::arrive;
+pub(in crate::workspace) use arrival::{arrive, share};
 pub(super) use marquee::outline;
 pub(in crate::workspace) use marquee::{Band, Mode, Slots, preview};
 

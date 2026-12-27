@@ -9,6 +9,9 @@ pub(super) const PERIOD: Duration = Duration::from_millis(400);
 /// A folder that never rests may use at most a tenth of the time.
 const REST: u32 = 10;
 const LONGEST_REST: Duration = Duration::from_secs(30);
+/// A minimized window keeps its pictures so long. Most come back sooner, and
+/// then nothing has to be read again.
+pub(super) const KEEPS: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct Watch {
@@ -20,8 +23,8 @@ pub(super) struct Watch {
     pub follow: bool,
     /// The file that comes back and is shown again.
     pub back: Option<String>,
-    /// The window is minimized, and nothing is read for it.
-    pub away: bool,
+    /// Since when the window is minimized. Nothing is read for it.
+    pub away: Option<Instant>,
 }
 
 /// Another window can change the labels and the saved lists. Windows tells when
@@ -85,6 +88,10 @@ impl Files {
     }
 
     pub(super) fn watch_timer(&mut self, win: &Window) {
+        let long = self.watch.away.is_some_and(|at| at.elapsed() >= KEEPS);
+        if long && self.thumbnails.busy() {
+            self.refresh_thumbnails(win);
+        }
         self.check_cut(win);
         self.show_batch(win);
         self.resume_size(win);
