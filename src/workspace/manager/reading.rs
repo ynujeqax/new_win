@@ -217,7 +217,15 @@ impl Manager {
     /// Takes the answers of the workers until the open page has its own.
     pub(super) fn settle(&mut self, win: &Window, limit: Duration) {
         let end = Instant::now() + limit;
-        while self.waits() {
+        loop {
+            if !self.waits() {
+                // The services come with their publishers, and only then their
+                // files are looked at.
+                self.show_publishers(win);
+                if !self.waits() {
+                    return;
+                }
+            }
             match self
                 .jobs
                 .inbox
