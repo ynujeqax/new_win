@@ -1826,6 +1826,7 @@ impl Screen for Files {
             VK_W if ctrl => self.change(win, CLOSE_TAB),
             VK_N if ctrl && self.pane().ready() => self.duplicate_window(win),
             VK_TAB if ctrl => self.change(win, if shift { PREV_TAB } else { NEXT_TAB }),
+            VIRTUAL_KEY(0x31..=0x39) if ctrl && !shift && !alt => self.number_key(win, key),
             VK_H if ctrl => self.hidden_items(win),
             VK_SPACE if list && (ctrl || shift) => return false,
             VK_SPACE if list => self.preview(win),

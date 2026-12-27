@@ -59,6 +59,20 @@ impl Files {
         self.remember_tab(win);
     }
 
+    /// The first eight by their numbers and then the last one, as in a browser.
+    pub(super) fn number_key(&mut self, win: &Window, key: VIRTUAL_KEY) {
+        let last = self.tabs.len() - 1;
+        let index = match key {
+            VK_9 => last,
+            _ => usize::from(key.0 - VK_1.0),
+        };
+        if index <= last && index != self.active {
+            self.leave_tab(win);
+            self.active = index;
+            self.show_tab(win);
+        }
+    }
+
     /// For another window. One without a folder has nothing to come back to.
     pub(super) fn keep_tabs(&self) {
         let pane = |pane: &Pane| pane.location.folder().map_or_default(Path::to_owned);
