@@ -322,6 +322,7 @@ impl View {
         let place = usize::from(id - KIND).checked_sub(1);
         self.kind = place.and_then(|n| self.kinds.get(n).copied());
         self.first = 0;
+        self.panel.turns = true;
     }
 
     fn kinds(&self, win: &Window, v: &mut Vec<Item>) {
@@ -398,6 +399,7 @@ impl View {
         self.typing = false;
         self.eye = None;
         self.panel.part(None);
+        self.panel.turns = true;
         let _ = unsafe { ShowWindow(self.edit, SW_HIDE) };
         self.render(win, list, whole::PASTE, keyboard)?;
         self.panel.activate();
@@ -409,6 +411,7 @@ impl View {
         let Some(page) = self.whole.take() else {
             return Ok(());
         };
+        self.panel.turns = true;
         let _ = unsafe { ShowWindow(self.edit, SW_SHOWNA) };
         // It may be gone by now.
         let row = self.search(list).iter().position(|one| one.id == page.id);

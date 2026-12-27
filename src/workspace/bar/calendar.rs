@@ -241,6 +241,8 @@ pub struct View {
     pub panel: flyout::Panel,
     state: Calendar,
     page: Page,
+    /// The page that the panel shows now, by the name above it.
+    shown: String,
     wheel: i32,
 }
 
@@ -255,6 +257,10 @@ impl View {
     }
     pub fn render(&mut self, win: &Window, focus: u16, keyboard: bool) -> Result<()> {
         let v = items(win, &self.state, self.page);
+        if self.shown != v[0].label {
+            self.shown.clone_from(&v[0].label);
+            self.panel.turns = true;
+        }
         let own = matches!(focus, PREV | NEXT | TODAY | HEAD | TIMERS);
         let focus = if own && self.available(focus) {
             focus
@@ -394,6 +400,7 @@ impl Bar {
             panel,
             state: Calendar::new(today, clock::week_start()),
             page: Page::Days,
+            shown: String::new(),
             wheel: 0,
         };
         view.render(win, view.selected(), false)?;
