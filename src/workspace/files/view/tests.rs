@@ -71,6 +71,60 @@ fn no_control_is_missing_in_the_picture_of_a_page() {
         .unwrap();
 }
 
+/// A control with round corners shows those below it beside its edge, whether
+/// it is painted alone, together with the page or after them.
+#[test]
+fn round_controls_have_the_same_edge_however_they_are_painted() {
+    let work = || {
+        use crate::workspace::chrome::Offer;
+        let root = std::env::temp_dir().join(format!("nw-edge-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for n in 0..40 {
+            std::fs::write(root.join(format!("{n:03}.txt")), "row").unwrap();
+        }
+        let mut win = Window::isolated(Surface::Files).unwrap();
+        let mut f = Files::new(&mut win, root.clone(), Vec::new()).unwrap();
+        f.layout(&win);
+        f.initial_read(&win, None, None);
+        let mut wrong = Vec::new();
+        // In the narrow one the details lie over the list too.
+        for (w, h) in [(1584, 700), (1000, 640)] {
+            win.conceal();
+            win.resize_hidden(w, h).unwrap();
+            win.unhide();
+            f.layout(&win);
+            for _ in 0..20 {
+                f.ready(&win);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            f.offer(&win, Offer::Recycled, "a.txt", "moved".into());
+            win.finish_page();
+            let [_, y, _, high] = win.placed(OFFER).unwrap();
+            // The rows that reach below the notice, then none of them.
+            let below = (0..40).filter(|&row| {
+                let list = win.child(LIST);
+                let at = win.placed(LIST).unwrap()[1];
+                let r = crate::workspace::controls::row_bounds(list, row);
+                r.is_some_and(|r| at + r.bottom > y && at + r.top < y + high)
+            });
+            let below: Vec<_> = below.collect();
+            assert!(!below.is_empty(), "{w}");
+            for row in below.into_iter().chain([0]) {
+                win.rows(LIST, f.pane().view.clone(), Some(row), true);
+                let stale = win.stale();
+                if !stale.is_empty() {
+                    wrong.push(format!("{w}, row {row}: {stale:?}"));
+                }
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    };
+    std::thread::spawn(move || crate::message::tests::unseen(work))
+        .join()
+        .unwrap();
+}
+
 /// Only what has changed is drawn for a new page.
 #[test]
 fn nothing_of_the_page_before_stays_on_the_display() {

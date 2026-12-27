@@ -2,7 +2,6 @@
 //! in the lower right corner of the files.
 use super::*;
 use crate::{
-    surface::halo,
     theme::corner,
     workspace::{
         chrome::{self, Face, Offer as Look, Text},
@@ -170,14 +169,7 @@ impl Files {
             button,
             HEIGHT - 2 * INNER,
         );
-        // The rows go on around its round corners.
-        if win.placed(OFFER).is_none_or(|old| old[2] != w) {
-            win.hide(OFFER);
-            let size = (win.px(x + w) - win.px(x), win.px(y + HEIGHT) - win.px(y));
-            let shape = halo::Shape::all(size, win.px(corner::CARD));
-            halo::clip(win.child(OFFER), &[shape]);
-        }
-        win.place(OFFER, x, y, w, HEIGHT);
+        win.place_over(OFFER, [x, y, w, HEIGHT], corner::CARD);
         win.repaint(OFFER);
     }
 

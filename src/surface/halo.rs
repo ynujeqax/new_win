@@ -106,6 +106,18 @@ pub fn clip(hwnd: HWND, shapes: &[Shape]) {
     cut(hwnd, unsafe { region(shapes) });
 }
 
+/// Cut a control inside of a window to a round shape. It draws its own edge, so
+/// it also keeps the pixels that the edge covers only partly.
+pub fn round(hwnd: HWND, size: (i32, i32), diameter: i32) {
+    unsafe {
+        let region = touched(&[Shape::all(size, diameter)], 0.0);
+        // What it leaves is painted again by those below it.
+        if SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
+    }
+}
+
 fn cut(hwnd: HWND, region: HRGN) {
     unsafe {
         if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), false) == 0 {
@@ -773,15 +785,24 @@ fn coverage(s: &Shape, x: i32, y: i32) -> f32 {
     (radius - dx.hypot(dy) + 0.5).clamp(0.0, 1.0)
 }
 
-/// Fully covered columns at both ends of a row are symmetrical.
-fn indent(s: &Shape, y: i32) -> i32 {
+/// No part of a pixel is left out.
+const WHOLE: f32 = 1.0 - f32::EPSILON;
+
+/// The columns at both ends of a row that are not covered by more than `least`
+/// are symmetrical.
+fn indent(s: &Shape, y: i32, least: f32) -> i32 {
     let half = (s.area.right - s.area.left) / 2;
     (0..half)
-        .find(|n| coverage(s, s.area.left + n, y) >= 1.0)
+        .find(|n| coverage(s, s.area.left + n, y) > least)
         .unwrap_or(half)
 }
 
+/// Fully covered pixels. The halo draws the others.
 unsafe fn region(shapes: &[Shape]) -> HRGN {
+    unsafe { touched(shapes, WHOLE) }
+}
+
+unsafe fn touched(shapes: &[Shape], least: f32) -> HRGN {
     unsafe {
         let all = CreateRectRgn(0, 0, 0, 0);
         for s in shapes {
@@ -794,7 +815,7 @@ unsafe fn region(shapes: &[Shape]) -> HRGN {
             };
             add(r.top + curve, r.bottom - curve, 0);
             for n in 0..curve {
-                let indent = indent(s, r.top + n);
+                let indent = indent(s, r.top + n, least);
                 add(r.top + n, r.top + n + 1, indent);
                 add(r.bottom - n - 1, r.bottom - n, indent);
             }
@@ -894,7 +915,7 @@ fn paint(
                 let c = coverage(s, px, py);
                 if c >= 1.0 {
                     // The window itself covers the rest of this row.
-                    skip = Some((s.area.right - indent(s, py)).max(px + 1) + left);
+                    skip = Some((s.area.right - indent(s, py, WHOLE)).max(px + 1) + left);
                     break;
                 }
                 cover = cover.max(c);
@@ -977,7 +998,7 @@ impl Drawn {
         let pixels = self.image.pixels_mut();
         for s in &self.shapes {
             for y in s.area.top..s.area.bottom {
-                let indent = indent(s, y);
+                let indent = indent(s, y, WHOLE);
                 let row = (y + top) as usize * width;
                 let [from, to] = [s.area.left + indent, s.area.right - indent]
                     .map(|x| row + (x + left) as usize);

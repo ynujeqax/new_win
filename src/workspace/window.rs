@@ -29,7 +29,7 @@ use new_win::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     io,
     os::windows::ffi::OsStringExt,
@@ -79,6 +79,8 @@ thread_local! {
     static AHEAD:Cell<Option<(i32, i32)>>=const {Cell::new(None)};
     // Where a page is printed, as soon as its ground is there.
     static GROUND:Cell<HDC>=const {Cell::new(HDC(std::ptr::null_mut()))};
+    // The controls that `over` draws, with the size of their round corners.
+    static OVER:RefCell<BTreeMap<isize, i32>>=const {RefCell::new(BTreeMap::new())};
     static NEXT:RefCell<Option<Picture>>=const {RefCell::new(None)};
     /// The page can have changed since `NEXT` was drawn.
     static LATE:Cell<bool>=const {Cell::new(false)};
@@ -495,6 +497,109 @@ pub(super) fn ahead() -> bool {
 /// The page is being printed there and has its ground below the controls.
 pub(super) fn grounded(dc: HDC) -> bool {
     GROUND.get() == dc
+}
+
+fn print_child(dc: HDC, child: HWND, r: RECT) {
+    let parts = PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT | PRF_CHILDREN;
+    unsafe {
+        let saved = SaveDC(dc);
+        let _ = OffsetViewportOrgEx(dc, r.left, r.top, None);
+        IntersectClipRect(dc, 0, 0, r.right - r.left, r.bottom - r.top);
+        send(child, WM_PRINT, dc.0 as usize, parts as isize);
+        let _ = RestoreDC(dc, saved);
+    }
+}
+
+/// `draw` for a control with round corners that lies on others: in a picture
+/// that has them below it already, as `grounded` tells. Windows does not let
+/// them paint there, and the edge would take the colour of the page instead.
+pub(super) fn over(child: HWND, dc: HDC, draw: impl Fn(HDC)) {
+    let place = |h| {
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(h, &mut r) };
+        r
+    };
+    let own = place(child);
+    let (w, h) = (own.right - own.left, own.bottom - own.top);
+    let Some(mut picture) = crate::surface::Surface::new(w, h).filter(|_| !grounded(dc)) else {
+        return draw(dc);
+    };
+    let next = |child: &HWND| unsafe { GetWindow(*child, GW_HWNDNEXT) }.ok();
+    let below: Vec<_> = std::iter::successors(next(&child), next)
+        .filter(|child| unsafe { IsWindowVisible(*child) }.as_bool())
+        .collect();
+    controls::themed(|t, _, _| {
+        let page = 0xff000000 | t.panel.0.swap_bytes() >> 8;
+        picture.pixels_mut().fill(page);
+    });
+    let aside = picture.destination();
+    unsafe {
+        let mut part = RECT::default();
+        GetClipBox(dc, &mut part);
+        IntersectClipRect(aside, part.left, part.top, part.right, part.bottom);
+    }
+    let before = GROUND.replace(aside);
+    for lower in below.into_iter().rev() {
+        let mut r = place(lower);
+        let _ = unsafe { OffsetRect(&mut r, -own.left, -own.top) };
+        if unsafe { RectVisible(aside, &r) }.as_bool() {
+            print_child(aside, lower, r);
+        }
+    }
+    draw(picture.destination());
+    GROUND.set(before);
+    // The glass of Windows shows through where the tools of GDI have drawn.
+    for pixel in picture.pixels_mut() {
+        *pixel |= 0xff000000;
+    }
+    unsafe {
+        let from = Some(picture.destination());
+        let _ = BitBlt(dc, 0, 0, w, h, from, 0, 0, SRCCOPY);
+    }
+}
+
+/// The round corners above a control that is about to be painted have some of
+/// its colour, see `over`. They are painted after it.
+pub(super) fn corners_above(child: HWND) -> Vec<(HWND, RECT)> {
+    let place = |h| {
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(h, &mut r) };
+        r
+    };
+    let mut parts = Vec::new();
+    OVER.with_borrow(|all| {
+        for (&over, &corner) in all {
+            let over = HWND(over as *mut _);
+            let mut waits = RECT::default();
+            unsafe {
+                if !IsWindowVisible(over).as_bool()
+                    || !GetUpdateRect(child, Some(&mut waits), false).as_bool()
+                {
+                    continue;
+                }
+                let (from, own) = (place(child), place(over));
+                let _ = OffsetRect(&mut waits, from.left - own.left, from.top - own.top);
+                let (w, h) = (own.right - own.left, own.bottom - own.top);
+                for (x, y) in [
+                    (0, 0),
+                    (w - corner, 0),
+                    (0, h - corner),
+                    (w - corner, h - corner),
+                ] {
+                    let part = RECT {
+                        left: x,
+                        top: y,
+                        right: x + corner,
+                        bottom: y + corner,
+                    };
+                    if IntersectRect(&mut RECT::default(), &part, &waits).as_bool() {
+                        parts.push((over, part));
+                    }
+                }
+            }
+        }
+    });
+    parts
 }
 
 /// Without the content Windows moves only an outline until the end.
@@ -1505,7 +1610,7 @@ impl Window {
 
     /// Every control and its place.
     #[cfg(test)]
-    pub fn places(&self) -> std::collections::BTreeMap<u16, Option<[i32; 4]>> {
+    pub fn places(&self) -> BTreeMap<u16, Option<[i32; 4]>> {
         let children = self.children.borrow();
         let later = self.later.borrow();
         let all = children.keys().chain(later.keys());
@@ -2071,6 +2176,18 @@ impl Window {
             self.repaint(id);
         }
     }
+    /// `place` for a control with round corners above others, which are seen
+    /// beside its corners.
+    pub fn place_over(&self, id: u16, [x, y, w, h]: [i32; 4], corner: i32) {
+        if self.placed(id).is_none_or(|old| old[2..] != [w, h]) {
+            let p = |v| self.px(v);
+            let size = (p(x + w) - p(x), p(y + h) - p(y));
+            crate::surface::halo::round(self.child(id), size, p(corner));
+            let child = self.child(id).0 as isize;
+            OVER.with_borrow_mut(|all| all.insert(child, p(corner) / 2 + 1));
+        }
+        self.place(id, x, y, w, h);
+    }
     pub(super) fn hide_matching(&self, predicate: impl Fn(u16) -> bool) {
         for &id in self.children.borrow().keys() {
             if predicate(id) {
@@ -2259,7 +2376,7 @@ impl Window {
         for child in self.stacked().into_iter().rev() {
             let r = self.place_of(child);
             if unsafe { RectVisible(dc, &r) }.as_bool() {
-                self.print_child(dc, child, r);
+                print_child(dc, child, r);
             }
         }
         GROUND.set(before);
@@ -2296,17 +2413,6 @@ impl Window {
             let _ = OffsetRect(&mut r, at[0].x - r.left, at[0].y - r.top);
         }
         r
-    }
-
-    fn print_child(&self, dc: HDC, child: HWND, r: RECT) {
-        let parts = PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT | PRF_CHILDREN;
-        unsafe {
-            let saved = SaveDC(dc);
-            let _ = OffsetViewportOrgEx(dc, r.left, r.top, None);
-            IntersectClipRect(dc, 0, 0, r.right - r.left, r.bottom - r.top);
-            send(child, WM_PRINT, dc.0 as usize, parts as isize);
-            let _ = RestoreDC(dc, saved);
-        }
     }
 
     /// What the display shows of the window.

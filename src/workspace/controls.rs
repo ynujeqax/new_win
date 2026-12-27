@@ -2342,8 +2342,10 @@ unsafe extern "system" fn header_proc(
         if msg == WM_SIZE {
             drift::stop(hwnd);
         }
+        let mut above = Vec::new();
         if msg == WM_PAINT {
             drift::painted(hwnd);
+            above = super::window::corners_above(hwnd);
         }
         // A row that comes into view is painted before the list counts anew.
         let moves = matches!(msg, WM_KEYDOWN | WM_CHAR | LVM_ENSUREVISIBLE);
@@ -2374,6 +2376,10 @@ unsafe extern "system" fn header_proc(
         }
         if moves || matches!(msg, WM_PAINT | WM_SIZE) {
             scroll::follow(hwnd, false);
+        }
+        for (over, part) in above {
+            let now = RDW_INVALIDATE | RDW_UPDATENOW;
+            let _ = RedrawWindow(Some(over), Some(&part), None, now);
         }
         result
     }

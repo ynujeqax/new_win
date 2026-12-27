@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    theme::{self, size},
+    theme::{self, corner, size},
     workspace::{
         chrome::{Area, Face, PARTS, Parts, Text},
         controls::{self, Button, gallery},
@@ -1198,7 +1198,7 @@ impl Files {
         let side = self.side_panel(win);
         let right = side.filter(|s| !s.overlay).map_or(0, |s| s.w);
         if let Some(s) = side.filter(|s| s.overlay) {
-            win.place(DETAIL_BACKING, s.x, s.y, s.w, s.h);
+            win.place_over(DETAIL_BACKING, [s.x, s.y, s.w, s.h], corner::CARD);
         } else {
             win.hide(DETAIL_BACKING);
         }

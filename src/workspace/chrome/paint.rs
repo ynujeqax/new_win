@@ -1070,6 +1070,16 @@ fn words(hwnd: HWND) -> String {
 
 pub fn static_text(info: &DRAWITEMSTRUCT) {
     let id = info.CtlID as u16;
+    let kind = FRAME.with_borrow(|f| f.labels.get(&id).copied());
+    if matches!(kind, Some(Text::Offer(..) | Text::SideOver)) {
+        window::over(info.hwndItem, info.hDC, |dc| lettered(info, dc));
+    } else {
+        lettered(info, info.hDC);
+    }
+}
+
+fn lettered(info: &DRAWITEMSTRUCT, dst: HDC) {
+    let id = info.CtlID as u16;
     let text = words(info.hwndItem);
     controls::themed(|t, dpi, _| {
         FRAME.with_borrow_mut(|f| {
@@ -1080,11 +1090,9 @@ pub fn static_text(info: &DRAWITEMSTRUCT) {
                 (Some(r), Some(a)) => {
                     let corner = corner_of(a, r, dpi);
                     let look = Some(Look::Text(kind, corner, text.clone()));
-                    control((info.hDC, id), r, rc, (t, dpi), f, look, |dc| {
-                        draw(dc, corner)
-                    })
+                    control((dst, id), r, rc, (t, dpi), f, look, |dc| draw(dc, corner))
                 }
-                _ => draw(info.hDC, None),
+                _ => draw(dst, None),
             }
         })
     });
@@ -1104,7 +1112,12 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
                 Text::SideState { free } => (state(free), corner::FIELD, [13, 39, 147]),
                 _ => return,
             };
-            block(dc, rc, 0, if note.side { t.side } else { t.panel });
+            if note.side {
+                block(dc, rc, 0, t.side);
+            } else {
+                // The rows below it are seen only beside its corners.
+                block(dc, rc, p(round), t.panel);
+            }
             let glyph = match kind {
                 Text::SideState { free: false } => "\u{e72e}",
                 Text::Offer(Offer::Recycled, _) => "\u{e74d}",
@@ -1130,7 +1143,6 @@ fn lettering(dc: HDC, rc: RECT, corner: Option<RECT>, kind: Text, text: &str, t:
             return block(dc, rc, 0, t.edge(shade));
         }
         Text::SideOver => {
-            block(dc, rc, 0, t.panel);
             let edge = t.edge(shade::DIALOG_EDGE);
             return crate::ink::framed(dc, rc, p(corner::CARD), t.side, edge);
         }
