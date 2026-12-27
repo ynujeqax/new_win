@@ -163,9 +163,7 @@ fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
         (false, false, false, false) if key == VK_SNAPSHOT && PRINT.load(Ordering::Relaxed) => {
             Some(Command::Area)
         }
-        (true, false, true, false) if key == VK_C && COPIES.load(Ordering::Relaxed) => {
-            Some(Command::Color)
-        }
+        (true, false, true, false) if key == VK_C => Some(Command::Color),
         (true, true, false, false) if key == VK_T => Some(Command::Above),
         (true, false, false, false) => match key {
             VK_E => Some(Command::Files),
@@ -781,6 +779,5 @@ mod tests {
         let shift = Held { shift: true, ..WIN };
         assert_eq!(command(VK_C, shift), Some(Command::Color));
         take_copies(false);
-        assert_eq!(command(VK_C, shift), None);
     }
 }

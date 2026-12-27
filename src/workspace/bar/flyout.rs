@@ -91,6 +91,8 @@ pub enum Style {
     Plate,
     /// A small button on a card.
     Push,
+    /// Keys to press together, each on a cap of its own, on the right.
+    Keys,
     /// How far a long list is scrolled.
     Thumb,
     Switch(bool),

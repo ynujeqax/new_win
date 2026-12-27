@@ -509,6 +509,23 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 block(dc, RECT { right, ..r }, round, color);
             }
         }
+        Style::Keys => {
+            let (mut right, high) = (r.right, p(22));
+            let top = (r.top + r.bottom - high) / 2;
+            for key in node.label.rsplit('+') {
+                let wide = crate::ink::measure(t.small, key).map_or(0, |(w, _)| w);
+                let cap = RECT {
+                    left: right - (wide + p(14)).max(high),
+                    top,
+                    right,
+                    bottom: top + high,
+                };
+                let (fill, edge) = (t.fill(0xffffff0f), t.edge(0xffffff24));
+                crate::ink::framed(dc, cap, p(corner::CELL), fill, edge);
+                label(dc, cap, key, t.small, tone(0xd6d6d6ff), DT_CENTER);
+                right = cap.left - p(size::APART);
+            }
+        }
         Style::Progress(now) => {
             let line = (r.left, r.top, r.right - r.left, r.bottom - r.top);
             super::super::paint::progress(dc, line, now, t, t.text, 0xffffff1e);
@@ -627,6 +644,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Search(_)
         | Style::Digits(_)
         | Style::Left(_)
+        | Style::Keys
         | Style::Progress(_)
         | Style::Meter(_)
         | Style::Bar(_)
