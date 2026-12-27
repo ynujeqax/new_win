@@ -68,7 +68,11 @@ impl Moment {
 
     /// The day as people say it: «Tomorrow, 10:00», «12 Jan, 10:00».
     pub fn written(self, now: Self, uk: bool) -> String {
-        let day = match (now.day.until(self.day), uk) {
+        format!("{}, {}", self.day_name(now, uk), self.clock())
+    }
+
+    pub fn day_name(self, now: Self, uk: bool) -> String {
+        match (now.day.until(self.day), uk) {
             (-1, true) => "Учора".into(),
             (-1, false) => "Yesterday".into(),
             (0, true) => "Сьогодні".into(),
@@ -78,8 +82,7 @@ impl Moment {
             // Nobody takes it for another year.
             (-300..=300, _) => clock::weekday_date(self.day, uk),
             _ => clock::full_date(self.day, uk),
-        };
-        format!("{day}, {}", self.clock())
+        }
     }
 }
 

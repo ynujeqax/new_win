@@ -162,10 +162,10 @@ impl Ui {
                 duplicate_group_message(export, uk)
             }
             (Some(io::ErrorKind::Unsupported), true) => {
-                "Непідтримувана версія налаштувань. Збережені параметри не змінено."
+                "Цей файл створила новіша new_win. Оновіть програму, щоб його відкрити. Збережені параметри не змінено."
             }
             (Some(io::ErrorKind::Unsupported), false) => {
-                "Unsupported version. Saved preferences were not changed."
+                "A newer new_win made this file. Update the program to open it. Saved preferences were not changed."
             }
             (Some(io::ErrorKind::NotFound), true) => "Файл або попередню копію не знайдено.",
             (Some(io::ErrorKind::NotFound), false) => {

@@ -207,11 +207,16 @@ impl Timer {
         let place = [26, y + 10, x - 26, 28];
         if let Some(one) = &self.due {
             let now = Moment::now().unwrap_or(one.at);
-            let when = match one.at.day == now.day {
-                true => one.at.clock(),
-                false => one.at.written(now, win.uk()),
-            };
-            v.push(Item::label(place, Style::Heading, when));
+            if one.at.day == now.day {
+                v.push(Item::label(place, Style::Heading, one.at.clock()));
+            } else {
+                // Both in one line would not fit beside the buttons.
+                let [left, _, wide, _] = place;
+                let day = one.at.day_name(now, win.uk());
+                v.push(Item::label([left, y + 7, wide, 20], Style::Heading, day));
+                let time = [left, y + 25, wide, 16];
+                v.push(Item::label(time, Style::Hint(false), one.at.clock()));
+            }
             let mut below = [26, y + 43, WIDTH - 52, 18];
             for line in lines {
                 v.push(Item::label(below, Style::Text, line));

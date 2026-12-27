@@ -121,6 +121,8 @@ pub fn open(settings: bool, ahead: bool) -> Result<bool> {
 const LEAVING: std::time::Duration = std::time::Duration::from_secs(3);
 const COPY_TIMER: usize = 11;
 const ARRIVE: usize = 12;
+/// Icons in memory, 4 KB each at 100 %.
+const MOST_ICONS: usize = 160;
 const MINUTE: usize = 13;
 /// How long the window waits for its programs and their icons.
 const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(120);
@@ -223,6 +225,8 @@ struct Ui {
     icons: HashMap<String, Rc<Icon>>,
     tried: HashSet<String>,
     icon_request: bool,
+    /// The request is for programs that nothing shows yet.
+    ahead: bool,
     /// The files of the programs that the search has found.
     sources: HashMap<String, Option<shell::Source>>,
     asked: HashSet<String>,
@@ -277,6 +281,7 @@ impl Ui {
             icons: HashMap::new(),
             tried: HashSet::new(),
             icon_request: false,
+            ahead: false,
             sources: HashMap::new(),
             asked: HashSet::new(),
             generation: 0,
@@ -362,7 +367,7 @@ impl Ui {
 
     /// Puts the window on the screen once everything in it is there.
     fn arrive(&mut self, late: bool) {
-        let ready = !(self.loading || self.icon_request);
+        let ready = !(self.loading || self.icon_request && !self.ahead);
         if self.waiting && ready && !std::mem::replace(&mut self.rehearsed, true) {
             self.window.rehearse();
         }
@@ -662,6 +667,19 @@ impl Ui {
         if let Some(panel) = &self.group {
             panel.visible(&self.menu).into_iter().for_each(queue);
         }
+        // A hidden Start gets the others too, so a search shows them at once.
+        // Never so many that others have to go, or this would not end.
+        const PART: usize = 16;
+        let room = self.icons.len() + PART <= MOST_ICONS;
+        self.ahead = ids.is_empty() && self.waiting && room;
+        if self.ahead {
+            let catalog = menu.catalog();
+            let missing = (0..MOST_ICONS)
+                .map_while(|n| catalog.get(n))
+                .filter(|app| app.command().is_none() && !self.icons.contains_key(&app.id))
+                .filter(|app| self.tried.insert(app.id.clone()));
+            ids.extend(missing.take(PART).map(|app| app.id.clone()));
+        }
         if !ids.is_empty() {
             let n = pixels(menu.settings.appearance.icon(), self.window.dpi);
             let current = self.generation;
@@ -754,9 +772,21 @@ impl Ui {
             Reply::Icons(generation, icons) => {
                 self.icon_request = false;
                 if generation == self.generation {
-                    if self.icons.len() + icons.len() > 96 {
-                        self.icons.clear();
-                        self.tried.clear();
+                    let new = icons.iter().filter(|i| !self.icons.contains_key(&i.0));
+                    if self.icons.len() + new.count() > MOST_ICONS {
+                        // Those on the page stay, or they would go for a moment.
+                        let shown: HashSet<_> = (0..self.menu.visible())
+                            .filter_map(|i| match self.menu.slot(i)? {
+                                Slot::App { app, .. } => Some(vec![app.id.clone()]),
+                                Slot::Group(g) => {
+                                    Some(g.members.iter().map(|a| a.id.clone()).collect())
+                                }
+                                _ => None,
+                            })
+                            .flatten()
+                            .collect();
+                        self.icons.retain(|id, _| shown.contains(id));
+                        self.tried.retain(|id| shown.contains(id));
                     }
                     for (id, icon) in icons {
                         self.tried.insert(id.clone());
@@ -2056,6 +2086,66 @@ fn start_appears_with_its_icons_or_after_a_short_wait() -> Result<()> {
     (ui.arriving, ui.loading) = (true, true);
     ui.arrive(true);
     assert!(!ui.arriving);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_waiting_start_gets_the_icons_of_all_programs() -> Result<()> {
+    let mut ui = Ui::new()?;
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let program = system.join(r"System32\cmd.exe");
+    let icon = || {
+        shell::file_icons(std::slice::from_ref(&program), 16)
+            .remove(0)
+            .1
+            .unwrap()
+    };
+    let apps = (0..200).map(|n| App {
+        id: format!("app {n:03}"),
+        name: format!("App {n:03}"),
+    });
+    let all = Index::new(apps.collect());
+    ui.menu.replace_catalog(all);
+    let known = |ui: &mut Ui| {
+        for id in ui.tried.clone() {
+            ui.icon_request = false;
+            let icon = icon();
+            ui.receive(Reply::Icons(ui.generation, vec![(id, icon)]));
+        }
+    };
+    // Only what is on the page while somebody looks.
+    ui.request_icons();
+    assert!(!ui.ahead && ui.tried.is_empty());
+    ui.waiting = true;
+    for n in 1..=3 {
+        ui.request_icons();
+        assert!(ui.ahead && ui.tried.len() == 16 * n);
+        // They do not hold the window back.
+        ui.arriving = true;
+        ui.arrive(false);
+        assert!(!ui.arriving);
+        known(&mut ui);
+    }
+    for _ in 0..20 {
+        ui.request_icons();
+        known(&mut ui);
+    }
+    assert_eq!(ui.icons.len(), MOST_ICONS);
+    ui.request_icons();
+    assert!(!ui.icon_request && ui.tried.len() == MOST_ICONS);
+    // A page that needs more loses nothing that it shows.
+    ui.menu.set_query("App 00".into());
+    let page = (0..ui.menu.visible()).filter_map(|i| match ui.menu.slot(i)? {
+        Slot::App { app, .. } => Some(app.id.clone()),
+        _ => None,
+    });
+    let shown: Vec<_> = page.filter(|id| ui.icons.contains_key(id)).collect();
+    assert!(shown.len() > 3, "{shown:?}");
+    let icon = icon();
+    ui.receive(Reply::Icons(ui.generation, vec![("new".into(), icon)]));
+    assert_eq!(ui.icons.len(), shown.len() + 1);
+    assert!(shown.iter().all(|id| ui.icons.contains_key(id)));
     Ok(())
 }
 
