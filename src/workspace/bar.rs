@@ -18,6 +18,7 @@ mod loads;
 #[cfg(test)]
 mod look;
 mod loud;
+mod marks;
 mod monitors;
 mod options;
 pub(super) mod paint;
@@ -223,6 +224,9 @@ enum Reply {
         Option<new_win::native::local::image::Bitmap>,
         String,
     ),
+    /// A picture that somebody wants to draw on, and the finished one.
+    Sheet(Box<marks::Opened>),
+    Marked(marks::Way, Option<crate::clipboard::list::Picture>),
     /// A colour of the screen, and whether the clipboard has it.
     Color([u8; 3], bool),
     /// The volume of a program after the wheel over its button.
@@ -288,6 +292,9 @@ struct Bar {
     hint: Option<hint::Hint>,
     overlay: Option<Overlay>,
     loud: Option<loud::View>,
+    /// The page for drawing on a picture, and what was chosen there.
+    marks: Option<Box<marks::View>>,
+    drawing: marks::Look,
     mixed: loud::Mixed,
     /// The desktops panel waits for its first answer.
     opening: bool,
@@ -417,6 +424,8 @@ impl Bar {
             hint: None,
             overlay: None,
             loud: None,
+            marks: None,
+            drawing: marks::Look::default(),
             mixed: Default::default(),
             opening: false,
             pictures: HashMap::new(),
@@ -589,6 +598,8 @@ impl Bar {
                 Reply::Copied(content, taken) => self.copied(win, content, taken),
                 Reply::ShotSaved(done) => self.shot_saved(win, done),
                 Reply::Above(picture, image, name) => self.above_ready(win, picture, image, name),
+                Reply::Sheet(opened) => self.sheet_ready(win, *opened),
+                Reply::Marked(way, picture) => self.marked(win, way, picture),
                 Reply::Written(done) => self.written(win, done),
                 Reply::Color(colour, done) => self.color_copied(win, colour, done),
                 Reply::Mixed(app, now) => self.mixed_ready(win, app, now),
@@ -1230,6 +1241,9 @@ impl Screen for Bar {
                 if let Some(panel) = self.panel_mut() {
                     panel.renew_hint(win);
                 }
+                if let Some(view) = &mut self.marks {
+                    view.panel.renew_hint(win);
+                }
                 self.settle_start(win);
                 self.ready(win);
                 self.sync_sound(win, true);
@@ -1322,6 +1336,13 @@ impl Screen for Bar {
                 }
             }
             // A press beside all buttons.
+            // Another window in front of it changes nothing, Alt + F4 does.
+            Event::Dismiss(hwnd) if self.marks.as_ref().is_some_and(|v| v.panel.hwnd == hwnd) => {
+                if unsafe { GetForegroundWindow() } == hwnd {
+                    self.marks_click(win, marks::CLOSE);
+                }
+            }
+            Event::Typed(unit) => self.marks_typed(unit),
             Event::Dismiss(hwnd) if hwnd == win.handle => {
                 self.hide_panel(win);
                 if keys::start().is_some() {
@@ -1400,6 +1421,7 @@ impl Screen for Bar {
                 self.poll_icons(win);
                 self.sync_sound(win, false)
             }
+            Event::Button(id) if id >= marks::FIRST => self.marks_click(win, id),
             Event::Button(id) if id >= above::COPY => self.above_click(win, id),
             Event::Button(dropper::TAKE) => self.color_taken(win),
             Event::Button(id) => self.click(win, id)?,
@@ -1538,6 +1560,9 @@ impl Screen for Bar {
             _ => {}
         }
     }
+    fn filter_pointer(&mut self, win: &Window, id: u16, msg: &MSG) -> bool {
+        self.marks_pointer(win, id, msg)
+    }
     fn key_with_modifiers(
         &mut self,
         win: &Window,
@@ -1547,6 +1572,9 @@ impl Screen for Bar {
     ) -> bool {
         if above::key(key, mods) || dropper::key(key, mods) || self.move_key(win, key) {
             return true;
+        }
+        if id >= marks::FIRST || self.marks.as_ref().is_some_and(|v| v.has_keyboard()) {
+            return self.marks_key(win, key, mods);
         }
         if let Some(Overlay::Desktops(_)) = &self.overlay {
             return self.desktops_key(win, key, mods.shift).unwrap_or_else(|_| {

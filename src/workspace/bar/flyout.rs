@@ -143,6 +143,14 @@ pub enum Style {
     Search(bool),
     /// The picture of a screenshot, which fills its place.
     Shot,
+    /// The picture that somebody draws on.
+    Sheet,
+    /// A colour or a thickness to draw with, as a dot with its side.
+    Paint {
+        color: u32,
+        side: i32,
+        on: bool,
+    },
     /// The card of a window: its icon, its title and a number above the place
     /// of its picture. The second is true for the chosen one.
     Window(super::paint::Mark, bool),
@@ -200,6 +208,7 @@ pub struct Item {
     /// The end of a row that has its detail below the name.
     pub value: String,
     pub art: Option<Art>,
+    pub(super) sheet: Option<super::marks::Page>,
     pub(super) rect: [i32; 4],
     style: Style,
 }
@@ -263,6 +272,7 @@ impl Item {
             detail: String::new(),
             value: String::new(),
             art: None,
+            sheet: None,
         }
     }
     pub fn button(mut self, id: u16, name: impl Into<String>) -> Self {
@@ -326,6 +336,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             WM_CTLCOLOREDIT => return controls::colors(HDC(w.0 as *mut _), |t| t.field),
+            WM_SETCURSOR if super::marks::aims(HWND(w.0 as *mut _)) => return LRESULT(1),
+            WM_CHAR => emit(Event::Typed(w.0 as u16)),
             WM_ERASEBKGND => return LRESULT(1),
             WM_PAINT => return surface::whole::paint(hwnd),
             surface::glass::CHANGED => surface::whole::refresh(hwnd),
@@ -421,6 +433,8 @@ pub struct Panel {
     /// The next update is another page of the same size: it comes through the
     /// one before, as the pages of a window do.
     pub turns: bool,
+    /// How far somebody has moved it from its place.
+    pub shift: (i32, i32),
     /// The buttons that have only a sign or a part of their name.
     signs: Vec<u16>,
     /// Since when the pointer rests on a button that was not pressed.
@@ -485,6 +499,7 @@ impl Panel {
                 max_scroll: 0,
                 passive: false,
                 turns: false,
+                shift: (0, 0),
                 signs: Vec::new(),
                 rest: None,
                 told: 0,
@@ -504,7 +519,8 @@ impl Panel {
     ) -> Result<()> {
         #[cfg(test)]
         check_grounds(&items, size);
-        let loc = location(win, self.from, size.0, size.1)?;
+        let mut loc = location(win, self.from, size.0, size.1)?;
+        let _ = unsafe { OffsetRect(&mut loc, self.shift.0, self.shift.1) };
         let (width, height) = (loc.right - loc.left, loc.bottom - loc.top);
         self.max_scroll = (win.px(size.1) - height).max(0);
         let sign = |c| ('\u{e000}'..='\u{f8ff}').contains(&c);
@@ -741,6 +757,22 @@ impl Panel {
     }
     pub fn keyboard(&self) -> bool {
         framed(self.hwnd, |f| f.keyboard)
+    }
+    /// Follows the pointer that holds its ground.
+    pub fn carry(&mut self, to: (i32, i32)) {
+        let (dx, dy) = (to.0 - self.shift.0, to.1 - self.shift.1);
+        self.shift = to;
+        self.hint = None;
+        let at = framed(self.hwnd, |f| {
+            f.at = (f.at.0 + dx, f.at.1 + dy);
+            f.at
+        });
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = unsafe { SetWindowPos(self.hwnd, None, at.0, at.1, 0, 0, flags) };
+    }
+    /// The glass below it is another one now.
+    pub fn carried(&self) {
+        surface::whole::refresh(self.hwnd);
     }
     pub fn child(&self, id: u16) -> Option<HWND> {
         self.children.get(&id).copied()

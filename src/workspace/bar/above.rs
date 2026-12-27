@@ -27,6 +27,7 @@ pub(super) const COPY: u16 = 61_000;
 pub(super) const SAVE: u16 = COPY + 1;
 const ACTUAL: u16 = COPY + 2;
 const REMOVE: u16 = COPY + 3;
+const DRAW: u16 = COPY + 4;
 /// The longer side for a worker that reads it.
 pub(super) const EDGE: u32 = 4096;
 /// The corners take nothing away that matters.
@@ -58,7 +59,7 @@ struct Above {
 thread_local! {
     static ALL: RefCell<HashMap<isize, Rc<Above>>> = RefCell::default();
     /// The one whose menu or key was used last.
-    static ASKED: RefCell<Option<Rc<Above>>> = const { RefCell::new(None) };
+    static ASKED: RefCell<Option<(isize, Rc<Above>)>> = const { RefCell::new(None) };
 }
 
 fn above(hwnd: HWND) -> Option<Rc<Above>> {
@@ -102,6 +103,27 @@ fn halves(art: Pixels) -> Vec<Pixels> {
         all.push(next);
     }
     all
+}
+
+/// The picture once more in this size.
+pub(super) fn shown(full: &Pixels, (w, h): (i32, i32)) -> Option<Pixels> {
+    let mut small = None;
+    loop {
+        let from = small.as_ref().unwrap_or(full);
+        if from.size().0 / 2 < w || from.size().1 / 2 < h {
+            break;
+        }
+        small = Some(halved(from)?);
+    }
+    let to = Pixels::new(w, h)?;
+    let all = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    let from = small.as_ref().unwrap_or(full);
+    crate::ink::picture(to.destination(), all, 0, from, true).then_some(to)
 }
 
 /// The part of its own size, so that it is inside of both and not too small.
@@ -227,6 +249,11 @@ impl Above {
             row(COPY, tr("Copy\tCtrl+C", "Копіювати\tCtrl+C"), "\u{e8c8}"),
             row(SAVE, tr("Save\tCtrl+S", "Зберегти\tCtrl+S"), "\u{e896}"),
             row(
+                DRAW,
+                tr("Draw on it\tCtrl+E", "Малювати на ньому\tCtrl+E"),
+                marks::SIGN,
+            ),
+            row(
                 ACTUAL,
                 tr("Actual size\t0", "Справжній розмір\t0"),
                 "\u{e740}",
@@ -253,8 +280,8 @@ fn inside(r: RECT, area: RECT) -> RECT {
 
 fn act(hwnd: HWND, one: &Rc<Above>, id: u16) {
     match id {
-        COPY | SAVE => {
-            ASKED.set(Some(one.clone()));
+        COPY | SAVE | DRAW => {
+            ASKED.set(Some((hwnd.0 as isize, one.clone())));
             emit(Event::Button(id));
         }
         ACTUAL => one.scale(hwnd, |_| 1.0, None),
@@ -270,6 +297,13 @@ fn close(hwnd: HWND, one: &Above) {
             bring(one.front.get());
         }
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+/// The same picture comes back with marks on it.
+pub(super) fn leave(hwnd: HWND) {
+    if let Some(one) = above(hwnd) {
+        close(hwnd, &one);
     }
 }
 
@@ -413,6 +447,7 @@ pub(super) fn key(key: VIRTUAL_KEY, mods: Modifiers) -> bool {
         VK_ESCAPE | VK_DELETE => act(hwnd, &one, REMOVE),
         VK_C if mods.ctrl => act(hwnd, &one, COPY),
         VK_S if mods.ctrl => act(hwnd, &one, SAVE),
+        VK_E if mods.ctrl => act(hwnd, &one, DRAW),
         VK_0 | VK_NUMPAD0 => act(hwnd, &one, ACTUAL),
         VK_ADD | VK_OEM_PLUS => one.scale(hwnd, |now| now * NOTCH, None),
         VK_SUBTRACT | VK_OEM_MINUS => one.scale(hwnd, |now| now / NOTCH, None),
@@ -520,12 +555,16 @@ impl Bar {
 
     /// The menu or a key of such a picture.
     pub(super) fn above_click(&mut self, win: &Window, id: u16) {
-        let Some(one) = ASKED.take() else {
+        let Some((from, one)) = ASKED.take() else {
             return;
         };
         match id {
             COPY => {
                 self.copy_content(win, Content::Picture(one.picture.clone()));
+            }
+            DRAW => {
+                let (picture, name) = (one.picture.clone(), one.name.clone());
+                self.draw_on(win, picture, name, Some(HWND(from as *mut _)));
             }
             _ => {
                 let (name, png) = (one.name.clone(), one.picture.png.clone());

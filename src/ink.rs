@@ -5,6 +5,7 @@
 //! chart share one drawing, see `together`. Without Direct2D each call falls
 //! back to GDI and the window stays usable.
 pub mod icons;
+pub mod marks;
 
 use crate::surface::Surface;
 use std::{

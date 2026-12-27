@@ -973,11 +973,13 @@ impl Bar {
         let owner = win.handle.0 as usize;
         let write = move || list::write(HWND(owner as *mut _), &content, false).is_ok();
         if !self.jobs.submit(move || Reply::Written(write())) {
+            self.marks_kept(win, marks::Way::Copy, false);
             self.command_error(win);
         }
     }
 
     pub(super) fn written(&mut self, win: &Window, done: bool) {
+        self.marks_kept(win, marks::Way::Copy, done);
         match done {
             true => self.say(win, "\u{e73e}", win.tr("Copied", "Скопійовано")),
             false => self.command_error(win),

@@ -399,6 +399,29 @@ pub fn png(dib: &[u8]) -> io::Result<Vec<u8>> {
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
         fit(w, h, MAX_SIDE)?;
+        encoded(&frame)
+    }
+}
+
+/// A PNG file of a picture that was drawn. Without a transparent pixel the file
+/// knows no transparency.
+pub fn png_of(image: &Bitmap) -> io::Result<Vec<u8>> {
+    let solid = image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    let format = match solid {
+        true => GUID_WICPixelFormat32bppBGR,
+        false => GUID_WICPixelFormat32bppPBGRA,
+    };
+    let _apartment = Apartment::enter()?;
+    unsafe {
+        let factory = factory()?;
+        let (w, h) = (image.width, image.height);
+        let bitmap = factory.CreateBitmapFromMemory(w, h, &format, w * 4, &image.pixels)?;
+        encoded(&bitmap)
+    }
+}
+
+fn encoded(picture: &IWICBitmapSource) -> io::Result<Vec<u8>> {
+    unsafe {
         let out = SHCreateMemStream(None).ok_or(io::ErrorKind::OutOfMemory)?;
         let encoder: IWICBitmapEncoder =
             CoCreateInstance(&CLSID_WICPngEncoder, None, CLSCTX_INPROC_SERVER)?;
@@ -407,7 +430,7 @@ pub fn png(dib: &[u8]) -> io::Result<Vec<u8>> {
         encoder.CreateNewFrame(&mut page, std::ptr::null_mut())?;
         let page = page.ok_or(io::ErrorKind::Other)?;
         page.Initialize(None)?;
-        page.WriteSource(&frame, std::ptr::null())?;
+        page.WriteSource(picture, std::ptr::null())?;
         page.Commit()?;
         encoder.Commit()?;
         let mut about = STATSTG::default();

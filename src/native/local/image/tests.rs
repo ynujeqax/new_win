@@ -436,6 +436,21 @@ fn a_picture_of_the_clipboard_becomes_a_png_file() -> io::Result<()> {
 }
 
 #[test]
+fn a_drawn_picture_becomes_a_png_file_with_the_same_colours() -> io::Result<()> {
+    for alpha in [255, 51] {
+        let pixels = vec![7, 8, 9, 255, 10, 11, 12, alpha];
+        let image = Bitmap {
+            source: (2, 1),
+            width: 2,
+            height: 1,
+            pixels: pixels.clone(),
+        };
+        assert_eq!(decode(&png_of(&image)?, "png", 512)?.pixels, pixels);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_photo_fills_a_square_and_a_long_picture_stays_whole() {
     let longest = |w, h| Room::Cover(300).longest((w, h));
     assert_eq!((longest(4000, 3000), longest(2000, 3000)), (400, 450));

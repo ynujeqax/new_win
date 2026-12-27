@@ -354,7 +354,12 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             let edge = t.edge(shade::STATUS_LINE);
             crate::ink::framed(dc, r, p(corner::BUTTON), t.fill(shade::VIEW), edge);
         }
-        Style::Cell { on, dead, .. } => {
+        Style::Cell { .. } | Style::Paint { .. } => {
+            let (on, dead) = match node.style {
+                Style::Cell { on, dead, .. } => (on, dead),
+                Style::Paint { on, .. } => (on, false),
+                _ => return,
+            };
             let round = p(corner::CELL);
             // Under the pointer it must not look like the chosen one.
             let chosen = t.contrast && (on || state.down && !dead);
@@ -379,8 +384,36 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 let (gap, ring) = if chosen { (p(2), ink) } else { (0, t.accent) };
                 crate::ink::ring(dc, inset(r, gap), round - 2 * gap, p(2), ring);
             }
+            if let Style::Paint { color, side, .. } = node.style {
+                let side = p(side);
+                let (left, top) = ((r.left + r.right - side) / 2, (r.top + r.bottom - side) / 2);
+                let dot = RECT {
+                    left,
+                    top,
+                    right: left + side,
+                    bottom: top + side,
+                };
+                // Black and white have an edge too.
+                let edge = if t.contrast { ink } else { rgba(0xffffff3d) };
+                return crate::ink::framed(dc, dot, side, rgb(color), edge);
+            }
+            if node
+                .label
+                .starts_with(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
+            {
+                return sign(dc, r, &node.label, t, p(16), ink);
+            }
             let font = if on { t.caption } else { t.note };
             label(dc, r, &node.label, font, ink, DT_CENTER);
+        }
+        Style::Sheet => {
+            if let Some(sheet) = &node.sheet {
+                sheet.draw(dc, r);
+            }
+            crate::ink::ring(dc, r, 0, p(1), t.edge(0xffffff29));
+            if state.focus {
+                crate::ink::ring(dc, inset(r, p(1)), 0, p(2), t.accent);
+            }
         }
         Style::Land => {
             crate::ink::framed(dc, r, p(14), t.fill(0xffffff09), t.accent);
@@ -624,6 +657,8 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Push
         | Style::Field
         | Style::Shot
+        | Style::Sheet
+        | Style::Paint { .. }
         | Style::Window(..)
         | Style::Search(_)
         | Style::Digits(_)

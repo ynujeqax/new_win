@@ -126,6 +126,8 @@ pub enum Event {
     LocationsChanged,
     PinsChanged,
     RemindersChanged,
+    /// A letter for a panel of the bar without a field.
+    Typed(u16),
     Dismiss(HWND),
     Scroll(HWND, i16),
     Button(u16),

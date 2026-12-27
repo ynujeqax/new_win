@@ -22,6 +22,7 @@ const OPEN: u16 = flyout::FIRST_ID;
 const SAVE: u16 = OPEN + 1;
 const REMOVE: u16 = OPEN + 2;
 const ABOVE: u16 = OPEN + 3;
+const DRAW: u16 = OPEN + 4;
 const WIDTH: i32 = 300;
 /// How long it stays, and again after the pointer was on it.
 const STAY: u32 = 6000;
@@ -80,7 +81,7 @@ impl View {
         let save = win.tr("Save", "Зберегти");
         let first = match self.saved {
             true => Item::label(
-                [16, y, 202, 32],
+                [16, y, 168, 32],
                 Style::Label,
                 win.tr("Saved in Screenshots", "Збережено у «Знімки екрана»"),
             ),
@@ -94,9 +95,11 @@ impl View {
             Item::label(place, Style::Tool(16), mark)
         };
         let above = win.tr("Keep above all windows", "Тримати поверх усіх вікон");
+        let draw = win.tr("Draw on it", "Малювати на ньому");
         let items = vec![
             picture,
             first,
+            tool(2, marks::SIGN).button(DRAW, draw),
             tool(1, above::SIGN).button(ABOVE, above),
             tool(0, "\u{e74d}").button(REMOVE, remove),
         ];
@@ -215,6 +218,10 @@ impl Bar {
                 let picture = view.picture.clone();
                 self.keep_above(win, picture, name);
             }
+            DRAW => {
+                let picture = view.picture.clone();
+                self.draw_on(win, picture, name, None);
+            }
             REMOVE => {
                 if let Some(id) = listed {
                     self.copies.list.remove(id);
@@ -230,13 +237,17 @@ impl Bar {
     }
 
     pub(super) fn save_shot(&mut self, win: &Window, name: String, png: Arc<[u8]>) {
-        let save = move || cfg!(test) || shots::save(&name, &png).is_ok();
+        // No test and no trial writes into the folder of the user.
+        let save =
+            move || cfg!(any(test, feature = "test-profile")) || shots::save(&name, &png).is_ok();
         if !self.jobs.submit(move || Reply::ShotSaved(save())) {
+            self.marks_kept(win, marks::Way::Save, false);
             self.command_error(win);
         }
     }
 
     pub(super) fn shot_saved(&mut self, win: &Window, done: bool) {
+        self.marks_kept(win, marks::Way::Save, done);
         if !done {
             return win.error(win.tr(
                 "Could not save the screenshot.",
@@ -291,7 +302,7 @@ impl Bar {
         let Some(view) = self.shot() else {
             return;
         };
-        let mut order = vec![OPEN, SAVE, REMOVE];
+        let mut order = vec![OPEN, SAVE, DRAW, ABOVE, REMOVE];
         order.retain(|&id| view.panel.contains(id));
         match key {
             VK_ESCAPE => self.hide_panel(win),
