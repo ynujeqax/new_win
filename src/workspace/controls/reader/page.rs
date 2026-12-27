@@ -885,7 +885,9 @@ impl Page {
             let mut to = left;
             for width in &widths {
                 to += width;
-                self.cell(to, [GROUND, GROUND, LINE, GROUND]);
+                // Where two rows meet the field takes the line of the lower one.
+                let above = if n == 0 { GROUND } else { LINE };
+                self.cell(to, [above, GROUND, LINE, GROUND]);
             }
             for (runs, side) in row.iter().zip(sides) {
                 let _ = write!(

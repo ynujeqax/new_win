@@ -465,9 +465,10 @@ fn a_page_in_the_field_has_its_links_where_they_are_told() -> Result<()> {
     // The words of a link are exactly where the page says, after tables and
     // code too, whatever the width.
     let text = format!("{text}\n\n[after all](#end)\n");
-    for width in [320, 800] {
+    reader::show(field, &text, Look::Page);
+    for (width, zoom) in [(320, 100), (800, 100), (800, 200)] {
         win.place(PREVIEW, 0, 0, width, 600);
-        reader::show(field, &text, Look::Page);
+        reader::enlarge(field, zoom);
         let links = reader::links(field);
         assert!(links.len() == 6, "{links:?}");
         for (range, address) in links {

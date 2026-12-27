@@ -7,6 +7,7 @@ use code::{Kind, Open};
 use std::fmt::Write;
 use windows::Win32::UI::{
     Controls::RichEdit::*,
+    HiDpi::GetDpiForWindow,
     Input::KeyboardAndMouse::{GetKeyState, VK_C, VK_CONTROL, VK_INSERT},
     Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
 };
@@ -110,7 +111,8 @@ fn show_line(hwnd: HWND, at: isize) {
 fn width(hwnd: HWND, zoom: i32) -> i32 {
     let mut r = RECT::default();
     let _ = unsafe { GetClientRect(hwnd, &mut r) };
-    let dpi = crate::theme::dpi(hwnd).max(96) as i32;
+    // The size of the text is in the zoom already.
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
     (r.right * 1440 / dpi * 100 / zoom.max(1)).max(3000)
 }
 
