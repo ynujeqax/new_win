@@ -136,11 +136,24 @@ impl Bar {
 
     /// A sign and some words about something that shows itself nowhere else.
     pub(super) fn say(&mut self, win: &Window, mark: &'static str, text: &str) {
+        self.say_with(win, mark, text, None);
+    }
+
+    /// The same with a picture in the place of the sign.
+    pub(super) fn say_with(
+        &mut self,
+        win: &Window,
+        mark: &'static str,
+        text: &str,
+        art: Option<flyout::Art>,
+    ) {
         let words = controls::bare_width(text, false) - 32;
-        let items = vec![
-            Item::label([10, 6, 40, 40], Style::Glyph(20), mark),
-            Item::label([56, 16, words, 20], Style::Text, text),
-        ];
+        let mut sign = Item::label([10, 6, 40, 40], Style::Glyph(20), mark);
+        if art.is_some() {
+            sign = Item::label([20, 16, 20, 20], Style::Icon, "");
+            sign.art = art;
+        }
+        let items = vec![sign, Item::label([56, 16, words, 20], Style::Text, text)];
         self.notice(win, flyout::LOW, text, (56 + words + 20, 52), items);
     }
 

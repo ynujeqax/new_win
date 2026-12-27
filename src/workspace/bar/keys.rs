@@ -207,6 +207,7 @@ impl Bar {
                     self.command_error(win);
                 }
             }
+            Command::Color => self.pick_color(win),
             Command::Quick => {
                 if matches!(self.overlay, Some(Overlay::Quick(_))) {
                     self.hide_panel(win);

@@ -80,7 +80,7 @@ fn ways([r, g, b]: [u8; 3]) -> [(&'static str, String); 3] {
     };
     let (turn, full, light) = (turn * 60.0, full * 100.0, light * 100.0);
     [
-        ("HEX", format!("#{r:02x}{g:02x}{b:02x}")),
+        ("HEX", hex([r, g, b])),
         ("RGB", format!("rgb({r}, {g}, {b})")),
         ("HSL", format!("hsl({turn:.0}, {full:.0}%, {light:.0}%)")),
     ]

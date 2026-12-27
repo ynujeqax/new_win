@@ -7,6 +7,7 @@ mod below;
 mod calendar;
 mod copies;
 mod desktops;
+mod dropper;
 mod flyout;
 mod hint;
 mod incoming;
@@ -213,6 +214,8 @@ enum Reply {
         Option<new_win::native::local::image::Bitmap>,
         String,
     ),
+    /// A colour of the screen, and whether the clipboard has it.
+    Color([u8; 3], bool),
     /// The volume of a program after the wheel over its button.
     Mixed(AppKey, Option<new_win::taskbar::audio::Control>),
     /// Whether something from the list is in the clipboard now.
@@ -575,6 +578,7 @@ impl Bar {
                 Reply::ShotSaved(done) => self.shot_saved(win, done),
                 Reply::Above(picture, image, name) => self.above_ready(win, picture, image, name),
                 Reply::Written(done) => self.written(win, done),
+                Reply::Color(colour, done) => self.color_copied(win, colour, done),
                 Reply::Mixed(app, now) => self.mixed_ready(win, app, now),
                 Reply::Placed(done) => self.placed(win, done),
                 Reply::Place(false) => self.place_missing(win),
@@ -1194,6 +1198,7 @@ impl Screen for Bar {
             Event::Timer(shot::COME) => self.shot_comes(win),
             Event::Timer(switcher::SHOW) => self.open_windows(win),
             Event::Timer(loud::LEAVE) => self.volume_leaves(win),
+            Event::Timer(dropper::PICK) => self.color_picker(win),
             Event::Change(copies::SEARCH) => self.copies_typed(win),
             Event::CountDown(seconds, name) => self.count_down(win, seconds, name),
             Event::Timer(timers::COUNT) => self.renew_timers(win),
@@ -1379,6 +1384,7 @@ impl Screen for Bar {
                 self.sync_sound(win, false)
             }
             Event::Button(id) if id >= above::COPY => self.above_click(win, id),
+            Event::Button(dropper::TAKE) => self.color_taken(win),
             Event::Button(id) => self.click(win, id)?,
             Event::Context(id, point) if id >= tray::GRID || tray::on_bar(id).is_some() => {
                 self.icon_menu(win, id, point)
@@ -1522,7 +1528,7 @@ impl Screen for Bar {
         id: u16,
         mods: Modifiers,
     ) -> bool {
-        if above::key(key, mods) || self.move_key(win, key) {
+        if above::key(key, mods) || dropper::key(key, mods) || self.move_key(win, key) {
             return true;
         }
         if let Some(Overlay::Desktops(_)) = &self.overlay {

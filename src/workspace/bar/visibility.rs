@@ -192,7 +192,7 @@ impl Bar {
                     && (r.left..r.right).contains(&p.x)
                 {
                     // In coexistence mode use the last free pixel above the Windows bar.
-                    edge = p.y == r.bottom - 1;
+                    edge = p.y == r.bottom - 1 && !dropper::open();
                     stay = !self.visibility.hidden && (r.top..r.bottom).contains(&p.y);
                 }
                 stay |= self.held.is_some()

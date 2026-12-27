@@ -43,6 +43,8 @@ pub enum Command {
     Quick,
     /// The list of what was copied.
     Copies,
+    /// The colour of a point of the screen.
+    Color,
     /// Steps up or down.
     Volume(i16),
     Mute,
@@ -158,6 +160,9 @@ fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
         (false, true, true, false) if key == VK_ESCAPE => Some(Command::Processes),
         (false, false, false, false) if key == VK_SNAPSHOT && PRINT.load(Ordering::Relaxed) => {
             Some(Command::Area)
+        }
+        (true, false, true, false) if key == VK_C && COPIES.load(Ordering::Relaxed) => {
+            Some(Command::Color)
         }
         (true, false, false, false) => match key {
             VK_E => Some(Command::Files),
@@ -765,6 +770,9 @@ mod tests {
         take_copies(true);
         assert_eq!(command(VK_V, WIN), Some(Command::Copies));
         assert_eq!(command(VK_V, ctrl), None);
+        let shift = Held { shift: true, ..WIN };
+        assert_eq!(command(VK_C, shift), Some(Command::Color));
         take_copies(false);
+        assert_eq!(command(VK_C, shift), None);
     }
 }

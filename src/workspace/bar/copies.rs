@@ -28,6 +28,8 @@ pub(super) const SEARCH: u16 = CLEAR + 1;
 const WIPE: u16 = CLEAR + 2;
 /// All kinds, and then each of them.
 const KIND: u16 = CLEAR + 3;
+/// A colour from the screen.
+const PICK: u16 = CLEAR + 9;
 const ROW: u16 = CLEAR + 10;
 /// The page of one thing closes with the side button of the mouse.
 pub(super) const BACK: u16 = whole::BACK;
@@ -121,6 +123,10 @@ fn color(text: &str) -> Option<[u8; 3]> {
         _ => return None,
     };
     Some([r? as u8, g? as u8, b? as u8])
+}
+
+pub(super) fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 fn site(text: &str) -> Option<Site> {
@@ -439,15 +445,23 @@ impl View {
             let heights = (height, top + HIGH * VISIBLE as i32 + 8);
             return page.render(win, &mut self.panel, copied, heights, focus, keyboard);
         }
-        let mut v = vec![Item::label(
-            [20, 17, WIDTH - 80, 22],
-            Style::Heading,
-            win.tr("Copied", "Скопійоване"),
-        )];
+        let name = win.tr(
+            "Color from the screen · Win+Shift+C",
+            "Колір з екрана · Win+Shift+C",
+        );
+        let mut v = vec![
+            Item::label(
+                [20, 17, WIDTH - 114, 22],
+                Style::Heading,
+                win.tr("Copied", "Скопійоване"),
+            ),
+            Item::label([WIDTH - 46, 12, 32, 32], Style::Tool(16), dropper::SIGN)
+                .button(PICK, name),
+        ];
         if list.has_loose() {
             let name = win.tr("Clear all except pinned", "Очистити все, крім закріпленого");
             v.push(
-                Item::label([WIDTH - 46, 12, 32, 32], Style::Tool(16), "\u{e74d}")
+                Item::label([WIDTH - 80, 12, 32, 32], Style::Tool(16), "\u{e74d}")
                     .button(CLEAR, name),
             );
         }
@@ -516,6 +530,7 @@ impl View {
             _ if self.typing => SEARCH,
             Some(row) => self.id(row.clamp(self.first, self.first + VISIBLE - 1)),
             None if focus == CLEAR && list.has_loose() => CLEAR,
+            None if matches!(focus, CLEAR | PICK) => PICK,
             None if (KIND..ROW).contains(&focus) && !self.kinds.is_empty() => self.chosen(),
             None if self.found.is_empty() => SEARCH,
             None => self.id(self.first),
@@ -764,6 +779,10 @@ impl Bar {
         }
         if id == WIPE {
             return self.copies_wiped(win);
+        }
+        if id == PICK {
+            self.pick_color(win);
+            return Ok(());
         }
         let Some((view, list)) = self.copies_view() else {
             return Ok(());
@@ -1127,7 +1146,7 @@ impl Bar {
             return Ok(true);
         }
         let focus = view.focused();
-        let kinds = (KIND..ROW).contains(&focus);
+        let kinds = (KIND..PICK).contains(&focus);
         let row = view.row(focus);
         let last = view.found.len().checked_sub(1);
         let to = |row: usize| last.map_or(SEARCH, |last| ROW + row.min(last) as u16);
@@ -1140,8 +1159,8 @@ impl Bar {
                 self.copies_wiped(win)?;
                 return Ok(true);
             }
-            VK_RETURN if focus == CLEAR => {
-                self.copies_click(win, CLEAR)?;
+            VK_RETURN | VK_SPACE if matches!(focus, CLEAR | PICK) => {
+                self.copies_click(win, focus)?;
                 return Ok(true);
             }
             VK_RETURN if kinds => to(0),
@@ -1150,14 +1169,16 @@ impl Bar {
                 return Ok(true);
             }
             VK_TAB => {
-                // The field, the kinds, the list and the button.
+                // The field, the kinds, the list and the buttons.
                 let mut stops = vec![SEARCH];
                 let chosen = view.chosen();
                 stops.extend((!view.kinds.is_empty()).then_some(chosen));
                 stops.extend(last.map(|_| to(view.first)));
+                let row_at = stops.len() - 1;
                 stops.extend(list.has_loose().then_some(CLEAR));
+                stops.push(PICK);
                 let here = match row {
-                    Some(_) => stops.len() - 1 - usize::from(list.has_loose()),
+                    Some(_) => row_at,
                     None => stops.iter().position(|&id| id == focus).unwrap_or(0),
                 };
                 let step = if mods.shift { stops.len() - 1 } else { 1 };
@@ -1178,10 +1199,7 @@ impl Bar {
             }
             VK_HOME => to(0),
             VK_END => to(usize::MAX),
-            VK_SPACE if focus == CLEAR => {
-                self.copies_click(win, CLEAR)?;
-                return Ok(true);
-            }
+
             VK_SPACE => {
                 if let Some(id) = row.and_then(|row| view.found.get(row).copied()) {
                     self.look_at(win, id, true)?;
