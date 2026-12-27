@@ -307,7 +307,6 @@ fn region(parts: &[RECT]) -> Owned<HRGN> {
     }
 }
 
-/// A page that is drawn aside.
 /// What happens to a card with the next page.
 #[derive(Clone, Copy)]
 enum Card {
@@ -315,6 +314,7 @@ enum Card {
     Goes,
 }
 
+/// A page that is drawn aside.
 struct Picture {
     stage: Rc<Stage>,
     size: (i32, i32),

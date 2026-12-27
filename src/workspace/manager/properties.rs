@@ -1232,8 +1232,9 @@ impl Manager {
         }
         self.arriving = true;
         self.layout(win);
-        // The list and the line below the title are from before the page.
-        self.render(win, false);
+        // The list and the line below the title are from before the page. The
+        // row stays chosen even when nothing but its place is known of it.
+        self.render_at(win, win.selection(TABLE), false);
         self.refresh(win);
         if page.source_file.is_some() && self.file_page {
             self.user_detail(win);
