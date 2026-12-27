@@ -150,7 +150,7 @@ impl Bar {
         let words = controls::bare_width(text, false) - 32;
         let mut sign = Item::label([10, 6, 40, 40], Style::Glyph(20), mark);
         if art.is_some() {
-            sign = Item::label([20, 16, 20, 20], Style::Icon, "");
+            sign = Item::label([11, 7, 38, 38], Style::Icon, "");
             sign.art = art;
         }
         let items = vec![sign, Item::label([56, 16, words, 20], Style::Text, text)];

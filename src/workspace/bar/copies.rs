@@ -1311,8 +1311,9 @@ mod tests {
             (VK_UP, none, ROW + 11),
             (VK_PRIOR, none, ROW + 4),
             (VK_TAB, none, CLEAR),
+            (VK_TAB, none, PICK),
             (VK_TAB, none, SEARCH),
-            (VK_TAB, shift, CLEAR),
+            (VK_TAB, shift, PICK),
             (VK_HOME, none, ROW),
         ] {
             assert!(bar.copies_key(&win, key, mods)?);
