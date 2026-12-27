@@ -1072,8 +1072,9 @@ impl App<'_> {
                 let share = told.share / 100;
                 (
                     format!(
-                        "{} {state}: {task}{to}{more}, {share}%.",
-                        name(&Surface::Files)
+                        "{} {state}: {task}{to}{more}, {share}{}.",
+                        name(&Surface::Files),
+                        self.tr("%", "\u{a0}%")
                     ),
                     advice,
                 )
