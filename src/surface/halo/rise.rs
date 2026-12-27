@@ -109,7 +109,15 @@ pub(super) fn keep(hwnd: HWND, state: &State, page: Option<HDC>, card: Option<Sh
             shapes.push(Shape { area, diameter: 0 });
         }
         let _ = unsafe { OffsetRect(&mut area, at.x, at.y) };
-        lid = Lid::new(hwnd, page.unwrap_or(shown), area, &shapes);
+        // Windows counts from the corner of the frame in its own picture.
+        let from = page.map_or(
+            POINT {
+                x: at.x - window.left,
+                y: at.y - window.top,
+            },
+            |_| POINT::default(),
+        );
+        lid = Lid::part(hwnd, page.unwrap_or(shown), from, area, &shapes);
         if let (Some(lid), Some(card)) = (&lid, card) {
             unsafe {
                 let (all, hole) = (region(&shapes), region(&[card]));

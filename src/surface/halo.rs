@@ -316,6 +316,17 @@ pub struct Lid(pub(crate) HWND);
 impl Lid {
     /// `picture` is what the window will look like in its new `place`.
     pub fn new(owner: HWND, picture: HDC, place: RECT, shapes: &[Shape]) -> Option<Self> {
+        Self::part(owner, picture, POINT::default(), place, shapes)
+    }
+
+    /// The same for a picture in which the window begins at `from`.
+    pub fn part(
+        owner: HWND,
+        picture: HDC,
+        from: POINT,
+        place: RECT,
+        shapes: &[Shape],
+    ) -> Option<Self> {
         let (cx, cy) = (place.right - place.left, place.bottom - place.top);
         let lid = unsafe {
             CreateWindowExW(
@@ -340,7 +351,8 @@ impl Lid {
             SourceConstantAlpha: 255,
             ..Default::default()
         };
-        layer(lid.0, picture, (place.left, place.top), (cx, cy), opaque).then_some(lid)
+        let at = (place.left, place.top);
+        layer(lid.0, picture, from, at, (cx, cy), opaque).then_some(lid)
     }
 
     pub fn show(&self) {
@@ -356,6 +368,7 @@ impl Drop for Lid {
 fn layer(
     hwnd: HWND,
     image: HDC,
+    from: POINT,
     (x, y): (i32, i32),
     (cx, cy): (i32, i32),
     blend: BLENDFUNCTION,
@@ -367,7 +380,7 @@ fn layer(
             Some(&POINT { x, y }),
             Some(&SIZE { cx, cy }),
             Some(image),
-            Some(&POINT::default()),
+            Some(&from),
             COLORREF(0),
             Some(&blend),
             ULW_ALPHA,
@@ -1144,7 +1157,14 @@ impl Drawn {
             AlphaFormat: AC_SRC_ALPHA as u8,
             ..Default::default()
         };
-        layer(hwnd, self.image.dc, (at.x, at.y), self.size, blend)
+        layer(
+            hwnd,
+            self.image.dc,
+            POINT::default(),
+            (at.x, at.y),
+            self.size,
+            blend,
+        )
     }
 }
 
