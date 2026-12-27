@@ -46,7 +46,31 @@ impl Mark {
         (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
     }
 
-    pub fn radius(&self) -> f32 {
+    /// Nothing of the end of a mark is drawn outside of this: of all of it, or
+    /// only of its last points.
+    pub fn reach(&self, last: usize) -> (f32, f32, f32, f32) {
+        let around = match self.kind {
+            Kind::Arrow => self.size * 3.0 + 5.0 * self.unit,
+            Kind::Marker => self.size * 1.5 + 5.0 * self.unit,
+            Kind::Number => self.radius() + 2.0 * self.unit,
+            Kind::Words => self.letters() + 2.0 * self.unit,
+            _ => self.size + 3.0 * self.unit,
+        };
+        let points = &self.path[self.path.len().saturating_sub(last)..];
+        let start = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let (l, t, r, b) = points.iter().fold(start, |(l, t, r, b), &(x, y)| {
+            (l.min(x), t.min(y), r.max(x), b.max(y))
+        });
+        // Nobody knows how long the words are.
+        let right = if self.kind == Kind::Words {
+            f32::MAX
+        } else {
+            r + around
+        };
+        (l - around, t - around, right, b + around)
+    }
+
+    fn radius(&self) -> f32 {
         self.size * 1.5 + 8.0 * self.unit
     }
 
@@ -316,20 +340,31 @@ unsafe fn ink(
     }
 }
 
-/// Draws the marks on a picture that fills `r`. One pixel of the picture is
-/// `scale` pixels here. The last one is being typed when `caret` is set.
-pub fn draw(dc: HDC, r: RECT, scale: f32, marks: &[Mark], caret: bool) -> bool {
-    if marks.is_empty() || empty(&r) {
+/// Draws the marks on a picture whose corner is `at`, and only inside of `part`.
+/// One pixel of the picture is `scale` pixels here. The last one is being typed
+/// when `caret` is set.
+pub fn draw(dc: HDC, at: (i32, i32), part: RECT, scale: f32, marks: &[Mark], caret: bool) -> bool {
+    let (x, y) = ((at.0 - part.left) as f32, (at.1 - part.top) as f32);
+    let (w, h) = (part.right - part.left, part.bottom - part.top);
+    let seen = |mark: &Mark| {
+        let (l, t, r, b) = mark.reach(usize::MAX);
+        r * scale + x > 0.0
+            && b * scale + y > 0.0
+            && l * scale + x < w as f32
+            && t * scale + y < h as f32
+    };
+    let all: Vec<_> = marks.iter().filter(|mark| seen(mark)).collect();
+    if all.is_empty() || empty(&part) {
         return true;
     }
     with(|e| {
-        let shapes: Result<Vec<_>> = marks.iter().map(|mark| e.shaped(mark)).collect();
+        let shapes: Result<Vec<_>> = all.iter().map(|mark| e.shaped(mark)).collect();
         let shapes = shapes?;
         let round = e.round.clone();
-        e.paint(dc, r, |target, brush| {
-            place(target, scale, 0.0, 0.0);
-            for (n, (mark, shape)) in marks.iter().zip(&shapes).enumerate() {
-                let caret = caret && n + 1 == marks.len();
+        e.paint(dc, part, |target, brush| {
+            place(target, scale, x, y);
+            for (mark, shape) in all.iter().zip(&shapes) {
+                let caret = caret && std::ptr::eq(*mark, &marks[marks.len() - 1]);
                 unsafe { ink(target, brush, &round, mark, shape, caret) };
             }
             Ok(())
@@ -363,8 +398,64 @@ mod tests {
             bottom: 120,
             ..Default::default()
         };
-        assert!(draw(picture.destination(), whole, 1.0, marks, false));
+        assert!(draw(
+            picture.destination(),
+            (0, 0),
+            whole,
+            1.0,
+            marks,
+            false
+        ));
         picture
+    }
+
+    #[test]
+    fn a_part_that_is_drawn_again_is_the_same_as_before() {
+        let two = [(40.0, 30.0), (90.0, 80.0), (140.0, 90.0)];
+        for kind in [
+            Kind::Arrow,
+            Kind::Frame,
+            Kind::Pen,
+            Kind::Marker,
+            Kind::Number,
+            Kind::Words,
+            Kind::Cover,
+        ] {
+            let marks = [mark(kind, &two)];
+            let picture = drawn(|_, _| 0xffff_ffff, &marks);
+            let mut again = drawn(|_, _| 0xffff_ffff, &marks);
+            // Outside of its reach there is nothing of it.
+            let (l, t, r, b) = marks[0].reach(usize::MAX);
+            for y in 0..120 {
+                for x in 0..200 {
+                    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let inside = (l..=r).contains(&cx) && (t..=b).contains(&cy);
+                    assert!(
+                        inside || picture.sample(x, y) & 0xffffff == 0xffffff,
+                        "{kind:?}"
+                    );
+                }
+            }
+            let part = RECT {
+                left: 35,
+                top: 21,
+                right: 97,
+                bottom: 84,
+            };
+            for (n, pixel) in (0..).zip(again.pixels_mut()) {
+                if (35..97).contains(&(n % 200)) && (21..84).contains(&(n / 200)) {
+                    *pixel = 0xffff_ffff;
+                }
+            }
+            assert!(draw(again.destination(), (0, 0), part, 1.0, &marks, false));
+            for y in 21..84 {
+                for x in 35..97 {
+                    let (a, b) = (picture.sample(x, y), again.sample(x, y));
+                    let far = |by: u32| (a >> by & 255).abs_diff(b >> by & 255);
+                    assert!(far(0).max(far(8)).max(far(16)) < 3, "{kind:?} {x} {y}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -105,8 +105,8 @@ fn halves(art: Pixels) -> Vec<Pixels> {
     all
 }
 
-/// The picture once more in this size.
-pub(super) fn shown(full: &Pixels, (w, h): (i32, i32)) -> Option<Pixels> {
+/// The picture once more in this size, with nothing that lets light through.
+pub(super) fn shown(full: &Pixels, (w, h): (i32, i32), ground: COLORREF) -> Option<Pixels> {
     let mut small = None;
     loop {
         let from = small.as_ref().unwrap_or(full);
@@ -123,6 +123,7 @@ pub(super) fn shown(full: &Pixels, (w, h): (i32, i32)) -> Option<Pixels> {
         bottom: h,
     };
     let from = small.as_ref().unwrap_or(full);
+    crate::ink::rounded(to.destination(), all, 0, ground);
     crate::ink::picture(to.destination(), all, 0, from, true).then_some(to)
 }
 

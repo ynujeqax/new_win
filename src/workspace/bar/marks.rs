@@ -14,7 +14,10 @@ use crate::{
 };
 use new_win::native::local::image::{self, Bitmap};
 use std::cell::RefCell;
-use windows::{Win32::UI::Controls::WM_MOUSELEAVE, core::Error};
+use windows::{
+    Win32::{Graphics::Gdi::*, UI::Controls::WM_MOUSELEAVE},
+    core::Error,
+};
 
 /// The sign for it on the buttons that open it.
 pub(super) const SIGN: &str = "\u{e70f}";
@@ -124,13 +127,24 @@ impl PartialEq for Page {
 }
 
 impl Page {
-    pub fn draw(&self, dc: windows::Win32::Graphics::Gdi::HDC, r: RECT) {
+    /// Often only a small part of it has changed.
+    pub fn draw(&self, dc: HDC, r: RECT) {
         let sheet = self.0.borrow();
-        if !crate::ink::picture(dc, r, 0, &sheet.shown, true) {
-            sheet.shown.blend_fit(dc, r);
-        }
         let scale = (r.right - r.left) as f32 / sheet.full.size().0 as f32;
-        crate::ink::marks::draw(dc, r, scale, &sheet.marks, sheet.types);
+        crate::ink::settle(dc);
+        let mut part = r;
+        unsafe {
+            let mut clip = RECT::default();
+            if GetClipBox(dc, &mut clip) != RGN_ERROR {
+                let _ = IntersectRect(&mut part, &r, &clip);
+            }
+            let (w, h) = (part.right - part.left, part.bottom - part.top);
+            let (x, y) = (part.left - r.left, part.top - r.top);
+            let from = Some(sheet.shown.destination());
+            let _ = BitBlt(dc, part.left, part.top, w, h, from, x, y, SRCCOPY);
+        }
+        let at = (r.left, r.top);
+        crate::ink::marks::draw(dc, at, part, scale, &sheet.marks, sheet.types);
     }
 }
 
@@ -170,7 +184,8 @@ impl Sheet {
             right: w,
             bottom: h,
         };
-        if !crate::ink::marks::draw(whole.destination(), area, 1.0, &self.marks, false) {
+        let dc = whole.destination();
+        if !crate::ink::marks::draw(dc, (0, 0), area, 1.0, &self.marks, false) {
             return None;
         }
         let solid = source.iter().all(|pixel| pixel >> 24 == 255);
@@ -272,7 +287,20 @@ impl View {
         let most = (win.px(room.0.max(64)), win.px(room.1.max(64)));
         let (w, h) = fit(own, most);
         let shown = (scale(w).max(1), scale(h).max(1));
-        let small = above::shown(&full, (win.px(shown.0), win.px(shown.1)));
+        let (w, h) = (win.px(shown.0), win.px(shown.1));
+        let small = controls::themed(|t, _, _| {
+            let small = above::shown(&full, (w, h), t.panel)?;
+            // On the screen it has an edge, in the file it has none.
+            let all = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            let edge = t.edge(0xffffff29);
+            crate::ink::ring(small.destination(), all, 0, win.px(1), edge);
+            Some(small)
+        });
         let sheet = Sheet {
             shown: small.ok_or_else(Error::empty)?,
             full,
@@ -425,10 +453,31 @@ impl View {
     }
 
     fn repaint(&self) {
-        use windows::Win32::Graphics::Gdi::InvalidateRect;
         if let Some(sheet) = self.panel.child(SHEET) {
             let _ = unsafe { InvalidateRect(Some(sheet), None, false) };
         }
+    }
+
+    /// Only the end of the last mark. A line of a thousand points gets its next
+    /// one as quickly as the first.
+    fn repaint_end(&self, win: &Window) {
+        let sheet = self.page.0.borrow();
+        let (Some(mark), Some(child)) = (sheet.marks.last(), self.panel.child(SHEET)) else {
+            return;
+        };
+        let last = match mark.kind {
+            Kind::Pen | Kind::Marker => 4,
+            _ => usize::MAX,
+        };
+        let (left, top, right, bottom) = mark.reach(last);
+        let scale = win.px(self.shown.0) as f32 / sheet.full.size().0 as f32;
+        let part = RECT {
+            left: (left * scale).floor() as i32 - 1,
+            top: (top * scale).floor() as i32 - 1,
+            right: ((right * scale).ceil() as i32).saturating_add(1),
+            bottom: ((bottom * scale).ceil() as i32).saturating_add(1),
+        };
+        let _ = unsafe { InvalidateRect(Some(child), Some(&part), false) };
     }
 
     fn unit(&self, win: &Window) -> f32 {
@@ -476,10 +525,12 @@ impl View {
         sheet.types = types;
         drop(sheet);
         self.draws = !types;
-        self.repaint();
+        self.repaint_end(win);
     }
 
-    fn go(&mut self, at: (f32, f32), shift: bool) {
+    fn go(&mut self, win: &Window, at: (f32, f32), shift: bool) {
+        // Where it was, and where it is then.
+        self.repaint_end(win);
         let mut sheet = self.page.0.borrow_mut();
         let Some(mut mark) = sheet.marks.pop() else {
             return;
@@ -489,6 +540,7 @@ impl View {
             Kind::Number => mark.path = vec![at],
             Kind::Pen | Kind::Marker if shift => {
                 mark.path = vec![from, straight(from, at, mark.kind)];
+                self.repaint();
             }
             Kind::Pen | Kind::Marker => {
                 let last = mark.path[mark.path.len() - 1];
@@ -505,7 +557,7 @@ impl View {
         }
         sheet.marks.push(mark);
         drop(sheet);
-        self.repaint();
+        self.repaint_end(win);
     }
 
     /// The pointer or the keyboard has finished the last mark.
@@ -515,6 +567,9 @@ impl View {
         if !std::mem::take(&mut self.draws) && !typed {
             return;
         }
+        drop(sheet);
+        self.repaint_end(win);
+        let mut sheet = self.page.0.borrow_mut();
         let empty = sheet.marks.last().is_some_and(|mark| {
             let (left, top, right, bottom) = mark.area();
             match mark.kind {
@@ -532,7 +587,6 @@ impl View {
             self.undone.clear();
             self.fresh = true;
         }
-        self.repaint();
         self.renew(win);
     }
 
@@ -762,7 +816,7 @@ impl Bar {
         }
     }
 
-    pub(super) fn marks_typed(&mut self, unit: u16) {
+    pub(super) fn marks_typed(&mut self, win: &Window, unit: u16) {
         let Some(view) = &self.marks else {
             return;
         };
@@ -778,7 +832,7 @@ impl Bar {
             _ => return,
         }
         drop(sheet);
-        view.repaint();
+        view.repaint_end(win);
     }
 
     /// Everything that the mouse does on this page. True when nothing else may
@@ -830,7 +884,7 @@ impl Bar {
                 view.listen();
             }
             WM_MOUSEMOVE if view.draws && left => {
-                view.go(at, msg.wParam.0 & 4 != 0);
+                view.go(win, at, msg.wParam.0 & 4 != 0);
             }
             // Another window can have taken the pointer before it was let go.
             WM_LBUTTONUP | WM_MOUSEMOVE => {
@@ -860,7 +914,7 @@ impl Bar {
                     if let Some(mark) = view.page.0.borrow_mut().marks.last_mut() {
                         mark.text.pop();
                     }
-                    view.repaint();
+                    view.repaint_end(win);
                 }
                 // The letters come from Windows, in the language of the keyboard.
                 _ => return false,

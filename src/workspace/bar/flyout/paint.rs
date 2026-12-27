@@ -410,7 +410,6 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             if let Some(sheet) = &node.sheet {
                 sheet.draw(dc, r);
             }
-            crate::ink::ring(dc, r, 0, p(1), t.edge(0xffffff29));
             if state.focus {
                 crate::ink::ring(dc, inset(r, p(1)), 0, p(2), t.accent);
             }
@@ -1195,6 +1194,18 @@ fn render(dst: HDC, scope: Scope, frame: &mut Frame, t: &Theme, dpi: u32, hover:
         focus: frame.keyboard && pressed.0 & ODS_FOCUS.0 != 0,
         down: pressed.0 & ODS_SELECTED.0 != 0,
     };
+    // It covers all of its place, and somebody draws on it right now.
+    if let Some((v, ctrl)) = node.filter(|(v, _)| v.style == Style::Sheet) {
+        item(
+            dst,
+            area,
+            v,
+            t,
+            dpi,
+            state(v, ctrl.hwndItem, ctrl.itemState),
+        );
+        return true;
+    }
     let complete = Cell::new(matches!(scope, Scope::Page(_)));
     let paint = |dc| {
         let quiet = |v: &Item, r| item(dc, r, v, t, dpi, State::default());

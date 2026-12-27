@@ -1342,7 +1342,7 @@ impl Screen for Bar {
                     self.marks_click(win, marks::CLOSE);
                 }
             }
-            Event::Typed(unit) => self.marks_typed(unit),
+            Event::Typed(unit) => self.marks_typed(win, unit),
             Event::Dismiss(hwnd) if hwnd == win.handle => {
                 self.hide_panel(win);
                 if keys::start().is_some() {
