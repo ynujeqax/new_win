@@ -22,9 +22,9 @@
 </p>
 
 <p align="center">
-<a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Version 2.4.1" src="https://img.shields.io/badge/version-2.4.1-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
-<a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
-<a href="#install"><img alt="For 64-bit Windows 11" src="https://img.shields.io/badge/Windows%2011-64--bit-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
+<a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Version 2.4.1" src="docs/media/en/badge-version.svg" height="20"></a>
+<a href="LICENSE"><img alt="MIT license" src="docs/media/en/badge-license.svg" height="20"></a>
+<a href="#install"><img alt="For 64-bit Windows 11" src="docs/media/en/badge-windows.svg" height="20"></a>
 </p>
 
 <p align="center">The files are not signed, so Windows warns about an unknown publisher. <a href="#install">What to do about it</a> &nbsp; <a href="#found-a-bug">Found a bug?</a></p>

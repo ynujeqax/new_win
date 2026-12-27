@@ -22,9 +22,9 @@
 </p>
 
 <p align="center">
-<a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Версія 2.4.1" src="https://img.shields.io/badge/%D0%B2%D0%B5%D1%80%D1%81%D1%96%D1%8F-2.4.1-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
-<a href="LICENSE"><img alt="Ліцензія MIT" src="https://img.shields.io/badge/%D0%BB%D1%96%D1%86%D0%B5%D0%BD%D0%B7%D1%96%D1%8F-MIT-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
-<a href="#встановлення"><img alt="Для 64-бітної Windows 11" src="https://img.shields.io/badge/Windows%2011-64--%D0%B1%D1%96%D1%82%D0%BD%D0%B0-7c68e8?style=flat-square&labelColor=1f1f1f"></a>
+<a href="https://github.com/ynujeqax/new_win/releases/latest"><img alt="Версія 2.4.1" src="docs/media/uk/badge-version.svg" height="20"></a>
+<a href="LICENSE"><img alt="Ліцензія MIT" src="docs/media/uk/badge-license.svg" height="20"></a>
+<a href="#встановлення"><img alt="Для 64-бітної Windows 11" src="docs/media/uk/badge-windows.svg" height="20"></a>
 </p>
 
 <p align="center">Файли не підписані, тому Windows попереджає про невідомого видавця. <a href="#встановлення">Що з цим робити</a> &nbsp; <a href="#знайшли-ваду">Знайшли ваду?</a></p>
