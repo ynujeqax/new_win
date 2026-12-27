@@ -743,7 +743,7 @@ impl App<'_> {
             (
                 [
                     "Memory and network on the taskbar",
-                    "Пам'ять і мережа на панелі",
+                    "Пам’ять і мережа на панелі",
                 ],
                 [
                     "Rest the mouse on one to see its last minute",
