@@ -592,48 +592,54 @@ mod tests {
         use std::process::{Command, Stdio};
         const CHILD: &str = "NEW_WIN_HANGS_CHILD";
         const NAME: windows::core::PCWSTR = windows::core::w!("new_win hangs for a test");
-        let class = windows::core::w!("STATIC");
+        const CLASS: windows::core::PCWSTR = windows::core::w!("STATIC");
         if std::env::var_os(CHILD).is_some() {
             let style = WS_OVERLAPPEDWINDOW;
             let ex = WINDOW_EX_STYLE(0);
-            unsafe { CreateWindowExW(ex, class, NAME, style, 0, 0, 9, 9, None, None, None, None) }?;
+            unsafe { CreateWindowExW(ex, CLASS, NAME, style, 0, 0, 9, 9, None, None, None, None) }?;
             // Nobody reads the messages of the window. It is never shown.
             std::thread::sleep(Duration::from_secs(40));
             return Ok(());
         }
         let test =
             "workspace::bar::jump::tests::a_program_that_does_not_answer_is_ended_from_its_menu";
-        let mut child = Command::new(std::env::current_exe()?)
-            .args(["--exact", test])
-            .env(CHILD, "1")
-            .stdout(Stdio::null())
-            .spawn()?;
-        let start = Instant::now();
-        let target = loop {
-            assert!(start.elapsed() < Duration::from_secs(30));
-            let window = unsafe { FindWindowW(class, NAME) };
-            let target = window.ok().and_then(Target::capture);
-            if let Some(target) = target.filter(|t| t.pid() == child.id()) {
-                break target;
+        let start = || -> Result<_> {
+            let child = Command::new(std::env::current_exe()?)
+                .args(["--exact", test])
+                .env(CHILD, "1")
+                .stdout(Stdio::null())
+                .spawn()?;
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(30));
+                let window = unsafe { FindWindowW(CLASS, NAME) };
+                let target = window.ok().and_then(Target::capture);
+                if let Some(target) = target.filter(|t| t.pid() == child.id()) {
+                    return Ok((child, target, start));
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let task = Task {
-            target,
-            app: AppKey::Image(r"C:\new_win-test\one.exe".into()),
-            title: "Document".into(),
-            active: false,
-        };
-        let open = |bar: &mut Bar, win: &Window| -> Result<bool> {
-            let at = bar.buttons.iter().position(|g| g.app == task.app);
-            bar.jump_panel(win, FIRST + at.unwrap() as u16, true)?;
-            Ok(view(bar).order.contains(&END))
         };
         crate::message::tests::unseen(|| {
             let mut win = Window::isolated(Surface::Bar)?;
             let mut bar = Bar::build(&mut win, None, Writers::new())?;
             win.resize_hidden(1440, 48)?;
             let _ = unsafe { ShowWindow(win.handle, SW_SHOWNOACTIVATE) };
+            // After some seconds Windows says that it hangs, so everything else
+            // is ready before. Only another thread sees its window.
+            let started = std::thread::scope(|s| s.spawn(start).join().unwrap());
+            let (mut child, target, start) = started?;
+            let task = Task {
+                target,
+                app: AppKey::Image(r"C:\new_win-test\one.exe".into()),
+                title: "Document".into(),
+                active: false,
+            };
+            let open = |bar: &mut Bar, win: &Window| -> Result<bool> {
+                let at = bar.buttons.iter().position(|g| g.app == task.app);
+                bar.jump_panel(win, FIRST + at.unwrap() as u16, true)?;
+                Ok(view(bar).order.contains(&END))
+            };
             bar.inventory.update(vec![task.clone()]);
             bar.layout(&win);
             assert!(!open(&mut bar, &win)?, "it was busy only for a moment");
