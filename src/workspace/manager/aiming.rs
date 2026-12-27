@@ -242,10 +242,11 @@ mod tests {
         let (inside, button) = unsafe {
             let stay = SWP_NOACTIVATE | SWP_SHOWWINDOW;
             SetWindowPos(win.handle, None, 0, 0, 0, 0, stay | SWP_NOSIZE)?;
-            SetWindowPos(other.handle, Some(HWND_TOP), 60, 400, 500, 300, stay)?;
+            // Beside the list: the words at the mouse bring it to the front.
+            SetWindowPos(other.handle, Some(HWND_TOP), 1260, 400, 500, 300, stay)?;
             GetWindowRect(win.child(FIND), &mut r)?;
             (
-                POINT { x: 300, y: 550 },
+                POINT { x: 1500, y: 550 },
                 POINT {
                     x: r.left + 5,
                     y: r.top + 5,
