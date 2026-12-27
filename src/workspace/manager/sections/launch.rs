@@ -503,7 +503,14 @@ impl Manager {
         let page = &self.sections.pages[Startup as usize];
         let mut facts = Vec::new();
         let chosen = page.index().map(|n| &page.lines[n]);
-        if let Some(line) = chosen.or(page.lines.first())
+        if chosen.is_none() && !page.lines.is_empty() {
+            let note = win.tr(
+                "Choose an app to see what starts it",
+                "Виберіть програму, щоб побачити, що її запускає",
+            );
+            facts.push(("", note.to_owned()));
+        }
+        if let Some(line) = chosen
             && let Subject::Startup(entry) = &line.subject
         {
             let command = win.tr("Command", "Команда");
@@ -544,7 +551,10 @@ impl Manager {
         }
         let title = win.tr(TITLE.0, TITLE.1);
         let title = win.placed(LIST).map(|_| title);
-        let words = facts.iter().map(|(name, value)| format!("{name}: {value}"));
+        let words = facts.iter().map(|(name, value)| match name.is_empty() {
+            true => value.clone(),
+            false => format!("{name}: {value}"),
+        });
         let words: Vec<_> = words.chain(title.map(str::to_owned)).collect();
         let area = win.area(640);
         // Below the words of the third column.
@@ -871,6 +881,10 @@ mod tests {
         };
         m.section_read(&win, Startup, Ok(Data::Startup(vec![app], 0)));
         assert_eq!(m.page(Startup).lines[0].cells[0].shown(), "Demo");
+        // Nobody has chosen it yet.
+        assert_eq!(win.value(BELOW), "Choose an app to see what starts it");
+        assert!(m.page(Startup).selected.is_none() && win.switched_off(ACTION + 1));
+        m.choose_first(&win, Startup);
         assert_eq!(
             win.value(BELOW),
             "Command: C:\\Demo.exe\nPackage: Demo_1234"
@@ -887,6 +901,7 @@ mod tests {
             ..entry(r"\Demo\Update", r"C:\Demo.exe", None)
         };
         m.section_read(&win, Startup, Ok(Data::Startup(vec![task], 0)));
+        m.choose_first(&win, Startup);
         let said = "Scheduled task: \\Demo\\Update   ·   also starts at other times";
         assert!(win.value(BELOW).ends_with(said), "{}", win.value(BELOW));
         Ok(())
@@ -951,6 +966,7 @@ mod tests {
         let [_, second, _, _] = win.placed(LIST).unwrap();
         assert!(top + high < below && below + words <= second && high < 200);
         assert!(win.tab_stop(LIST));
+        m.choose_first(&win, Startup);
         let text = win.value(BELOW);
         assert!(text.contains(r"Command: C:\Gone.exe") && text.contains("CurrentVersion\\Run"));
         assert!(text.ends_with("Services of other publishers"));

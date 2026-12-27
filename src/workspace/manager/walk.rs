@@ -189,12 +189,13 @@ fn walk() {
     // Parts that F6 did not reach before.
     let (periods, folders) = (*performance::PERIODS.start(), volumes::FOLDER);
     let disks = [activity::LIST, list(Section::Storage), folders];
-    let startup = [list(Section::Startup), launch::LIST];
+    // Its commands wait for a chosen program.
+    let startup = list(Section::Startup);
     let users = [chart, list(Section::Users), link];
     let ways: [(&str, u16, &[u16]); 4] = [
         ("Performance 1840", periods, &[chart, side::ROWS, link]),
         ("Storage 1840", ACTION, &[&[chart], &disks[..]].concat()),
-        ("Startup 1840", ACTION, &startup),
+        ("Startup 1840", startup, &[launch::LIST]),
         ("two sessions 1840", ACTION, &users),
     ];
     let (mut wrong, mut seen) = (Vec::new(), 0);

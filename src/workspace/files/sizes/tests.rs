@@ -245,3 +245,29 @@ fn several_folders_show_a_strip_until_they_are_done_or_stopped() -> Result<()> {
     assert_eq!(win.placed(LIST).unwrap()[1], list[1]);
     Ok(())
 }
+
+#[test]
+fn the_same_folder_in_another_pane_gets_the_size_too() -> Result<()> {
+    let (_sample, win, mut f) = window("beside")?;
+    f.sizes.mode = Mode::Manual;
+    f.tab_mut().split();
+    f.layout(&win);
+    let row = f.pane().folder_row(OsStr::new("beta")).unwrap();
+    f.measure_rows(&win, vec![row]);
+    until(&mut f, &win, |f| f.scan.is_none() && f.batch().is_none());
+    let sizes = |f: &Files| {
+        let view = |pane: &Pane| {
+            (0..3)
+                .map(|row| pane.view.value(row, 2))
+                .collect::<Vec<_>>()
+        };
+        f.tab().panes.iter().map(view).collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(&f), [["—", "4 B", "—"]; 2]);
+    // Another folder has nothing to do with it.
+    f.tab_mut().panes[1].location.path.push("elsewhere");
+    f.measure_rows(&win, vec![0]);
+    until(&mut f, &win, |f| f.scan.is_none() && f.batch().is_none());
+    assert_eq!(sizes(&f), [["5 B", "4 B", "—"], ["—", "4 B", "—"]]);
+    Ok(())
+}

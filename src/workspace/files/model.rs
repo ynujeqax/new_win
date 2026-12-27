@@ -15,7 +15,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -828,6 +828,18 @@ impl Pane {
                 let sizes = self.view.sizes.borrow();
                 matches!(sizes.get(&index), None | Some(Measurement::Old(..)))
             })
+    }
+    /// The name of the folder that is measured now.
+    pub(super) fn scanned(&self) -> Option<OsString> {
+        let entry = self.view.entries.entries.get(self.view.scan.get()?)?;
+        entry.known_as().cloned()
+    }
+    /// The folder with this name in the list.
+    pub(super) fn folder_row(&self, name: &OsStr) -> Option<usize> {
+        (0..self.view.len()).find(|&row| {
+            let known = self.view.entry(row).and_then(|e| e.known_as());
+            self.is_folder(row) && known.is_some_and(|known| known == name)
+        })
     }
     pub fn cancel_size(&self) {
         self.view.scan.set(None);

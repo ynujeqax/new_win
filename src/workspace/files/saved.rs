@@ -548,9 +548,7 @@ impl Files {
         let list = data.map_or(&[][..], |(data, group)| data.items(group));
         // A recent file on Home is in no list.
         let chosen = |link: &&Link| same_group && list.contains(link);
-        let selected = self.page_pin().filter(chosen);
-        // The buttons are about a line from the start.
-        let selected = selected.or_else(|| list.first()).cloned();
+        let selected = self.page_pin().filter(chosen).cloned();
         self.saved_rows(win, selected.as_ref());
         self.layout(win);
         // The rows came before the list had its height.

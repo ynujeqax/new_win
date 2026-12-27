@@ -157,7 +157,7 @@ fn current_details_and_copyable_properties_share_original_fields() -> Result<()>
     );
     win.test_language(Language::Ukrainian);
     f.event(&win, Event::Preferences)?;
-    assert_eq!(win.value(DETAIL_DEPTH), "8 біт/канал, альфа-канал");
+    assert_eq!(win.value(DETAIL_DEPTH), "8 біт/канал, альфа");
     assert_eq!(win.value(DETAIL_ALL), "Усі відомості");
     f.event(&win, Event::Button(DETAIL_ALL))?;
     assert!(win.placed(DETAIL_THUMB).is_none());
