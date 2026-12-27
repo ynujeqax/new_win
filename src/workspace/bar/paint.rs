@@ -841,8 +841,12 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
                 mark(px(side), glyph, px(LOAD + 8), tone(color));
                 // In the middle of what is left, so that one digit and three
                 // look as even as two.
-                let left = px(LOAD + 16);
-                text(left, 0, w - left, h, &b.label, theme.small, ink, DT_CENTER);
+                // A speed can be much shorter, and it stays beside its picture.
+                let (left, align) = match item.role {
+                    Role::Traffic => (px(2 * LOAD + 16), DT_LEFT),
+                    _ => (px(LOAD + 16), DT_CENTER),
+                };
+                text(left, 0, w - left, h, &b.label, theme.small, ink, align);
             }
             Role::Clock => text(0, 0, w, h, &b.label, theme.caption, ink, DT_CENTER),
             Role::Language => text(0, 0, w, h, &b.label, theme.badge, plain, DT_CENTER),
