@@ -77,6 +77,8 @@ Draw on a new screenshot: arrows, frames, numbers, words and a cover for what is
 </picture>
 </p>
 
+**2.4.1** gives every Wi-Fi network a page of its own. Panels and pages appear at once and complete, and *Back* stays where it is.
+
 <p align="center"><a href="CHANGELOG.md"><b>Everything that is new, better and fixed since 2.1</b></a></p>
 
 ## Start
@@ -282,7 +284,7 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 </picture>
 <picture>
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-wifi-still.webp">
-<img alt="Quick settings, the list of Wi-Fi networks and the page of one network with its speed and address" src="docs/media/en/new-wifi.webp" width="408">
+<img alt="Quick settings, the list of Wi-Fi networks and the page of the network in use with its speed and address" src="docs/media/en/new-wifi.webp" width="408">
 </picture>
 <picture>
 <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/new-signs-still.webp">
@@ -311,7 +313,7 @@ Open windows, pinned apps, tray icons, language, network, sound and the calendar
 - **Timers:** several at once, with names, a pause and more minutes.
 - **The calendar** goes to any month or year at once and shows the time in up to three other cities.
 - **Sound** has the cover, the time and a line to go to any place of a song, for players that tell Windows about them.
-- **Wi-Fi:** every network has a page with its speed, band and address. **A light** runs below a program until it opens.
+- **Wi-Fi:** every network has a page of its own. The one in use shows its speed, band and address there. **A light** runs below a program until it opens.
 - **Hiding:** always, or only when a window needs the place. While the bar is hidden, the name of a new keyboard layout is shown for a moment.
 - **All keys** are on one page of *Taskbar settings*.
 
