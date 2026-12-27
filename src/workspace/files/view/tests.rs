@@ -125,6 +125,64 @@ fn round_controls_have_the_same_edge_however_they_are_painted() {
         .unwrap();
 }
 
+/// The folder under a card is copied from the display, where a control can
+/// still wait for its turn.
+#[test]
+fn no_blank_control_gets_into_the_picture_under_a_card() {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::InvalidateRect,
+        Graphics::Gdi::{FillRect, GetDC, GetStockObject, HBRUSH, ReleaseDC, WHITE_BRUSH},
+    };
+    let work = || {
+        let root = std::env::temp_dir().join(format!("nw-blank-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut win = Window::isolated(Surface::Files).unwrap();
+        let mut f = Files::new(&mut win, root.clone(), Vec::new()).unwrap();
+        win.resize_hidden(1000, 640).unwrap();
+        win.unhide();
+        f.layout(&win);
+        f.initial_read(&win, None, None);
+        for _ in 0..20 {
+            f.ready(&win);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        win.finish_page();
+        assert!(win.stale().is_empty());
+        let picture = || {
+            crate::workspace::chrome::still(&win, true)
+                .unwrap()
+                .pixels()
+                .0
+                .to_vec()
+        };
+        let before = picture();
+        let button = win.child(REFRESH);
+        let [.., right, bottom] = win.placed(REFRESH).unwrap();
+        let all = RECT {
+            right,
+            bottom,
+            ..Default::default()
+        };
+        unsafe {
+            let dc = GetDC(Some(button));
+            FillRect(dc, &all, HBRUSH(GetStockObject(WHITE_BRUSH).0));
+            ReleaseDC(Some(button), dc);
+            let _ = InvalidateRect(Some(button), None, false);
+        }
+        let differ = picture()
+            .iter()
+            .zip(&before)
+            .filter(|(a, b)| a != b)
+            .count();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(differ, 0);
+    };
+    std::thread::spawn(move || crate::message::tests::unseen(work))
+        .join()
+        .unwrap();
+}
+
 /// Only what has changed is drawn for a new page.
 #[test]
 fn nothing_of_the_page_before_stays_on_the_display() {

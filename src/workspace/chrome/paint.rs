@@ -247,6 +247,9 @@ pub(in crate::workspace) fn still(win: &Window, shown: bool) -> Option<surface::
     let mut image = surface::Surface::new(size.0, size.1)?;
     if shown {
         unsafe {
+            // A control that still waits for its turn is blank there.
+            let now = RDW_UPDATENOW | RDW_ALLCHILDREN;
+            let _ = RedrawWindow(Some(hwnd), None, None, now);
             let from = GetDCEx(Some(hwnd), None, DCX_CACHE);
             let dc = image.destination();
             let copied = BitBlt(dc, 0, 0, size.0, size.1, Some(from), 0, 0, SRCCOPY);
