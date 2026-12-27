@@ -80,6 +80,10 @@ pub(super) struct Behind {
 }
 
 impl Behind {
+    fn card(&self) -> Option<RECT> {
+        self.image.borrow().as_ref().map(|(card, _)| *card)
+    }
+
     fn under(&self, card: RECT, dpi: u32) -> Option<Rc<Surface>> {
         let mut image = self.image.borrow_mut();
         if let Some(bare) = &self.bare
@@ -220,7 +224,7 @@ impl Files {
             None => self.pane().search_item().cloned(),
         };
         self.look_behind(win, true, None);
-        win.turn_softly();
+        win.turn_page();
         self.facts = View::default();
         self.preview = Some(match link {
             Some(item) => Preview::Link(Box::new(LinkProperties::new(item))),
@@ -236,6 +240,9 @@ impl Files {
             self.settle(win, READING, |f, _| {
                 matches!(f.preview, Some(Preview::Link(_))) && f.preview_job.is_some()
             });
+            if let Some(card) = self.behind.as_ref().and_then(Behind::card) {
+                win.card_comes(card);
+            }
         }
     }
 
@@ -397,11 +404,15 @@ impl Files {
     fn begin_preview(&mut self, win: &Window, remark: Option<Caption>, pair: Option<[One; 2]>) {
         self.cancel_picture_drag(win);
         self.set_full(win, false);
-        if self.preview.is_none() {
+        let first = self.preview.is_none();
+        if first {
             let card = Layout::new(win.size(), win.dpi(), false).outline();
             self.look_behind(win, true, Some(card));
         }
-        win.turn_softly();
+        match self.behind.as_ref().and_then(Behind::card) {
+            Some(card) if first => win.card_comes(card),
+            _ => win.turn_page(),
+        }
         win.text(PREVIEW, "");
         // Whoever looked for a file by its contents looks for the place in it.
         let words = self
@@ -589,8 +600,11 @@ impl Files {
         // A sum that nobody waits for is not read to the end.
         self.facts.sum = None;
         (self.watch.follow, self.watch.back) = (false, None);
-        self.behind = None;
-        win.turn_softly();
+        if self.behind.take().is_some() {
+            win.card_goes();
+        } else {
+            win.turn_page();
+        }
         let saved = matches!(preview, Preview::Saved(_));
         if saved {
             self.cancel_saved_drag(win);

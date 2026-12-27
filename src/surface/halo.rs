@@ -547,11 +547,26 @@ pub fn soften(hwnd: HWND) {
 
 /// Whatever the window shows next comes through a picture of what it shows now.
 pub fn dissolve(hwnd: HWND) {
+    fade_from(hwnd, None, None);
+}
+
+/// The same for a card that comes over what the window shows. It is there at
+/// once, and the rest of the window changes around it.
+pub fn dissolve_around(hwnd: HWND, card: Shape) {
+    fade_from(hwnd, None, Some(card));
+}
+
+/// Whatever the window shows next comes through this picture of its page.
+pub fn dissolve_from(hwnd: HWND, page: HDC) {
+    fade_from(hwnd, Some(page), None);
+}
+
+fn fade_from(hwnd: HWND, page: Option<HDC>, card: Option<Shape>) {
     if let Some(state) = state(hwnd, false)
         && crate::surface::clock::moves()
         && !away(hwnd, false)
     {
-        rise::keep(hwnd, state);
+        rise::keep(hwnd, state, page, card);
     }
 }
 

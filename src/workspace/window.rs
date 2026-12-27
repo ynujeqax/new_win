@@ -308,6 +308,13 @@ fn region(parts: &[RECT]) -> Owned<HRGN> {
 }
 
 /// A page that is drawn aside.
+/// What happens to a card with the next page.
+#[derive(Clone, Copy)]
+enum Card {
+    Comes(RECT),
+    Goes,
+}
+
 struct Picture {
     stage: Rc<Stage>,
     size: (i32, i32),
@@ -1073,8 +1080,8 @@ pub struct Window {
     edge: Cell<Edge>,
     maximized: Cell<bool>,
     turned: Cell<bool>,
-    /// The next page comes through the last one.
-    soft: Cell<bool>,
+    /// The next page has a card over it, or has one no more.
+    soft: Cell<Option<Card>>,
     display: RefCell<Option<Display>>,
     /// Nothing reaches the display until the new page is complete.
     pub bounds: Cell<RECT>,
@@ -1269,7 +1276,7 @@ impl Window {
                 edge: Cell::default(),
                 maximized: Cell::new(false),
                 turned: Cell::new(false),
-                soft: Cell::new(false),
+                soft: Cell::default(),
                 display: RefCell::default(),
                 bounds: Cell::new(area),
                 navigation: Cell::new(true),
@@ -2333,11 +2340,18 @@ impl Window {
         }
     }
 
-    /// `turn_page` for a page that a person has asked for: it comes through
-    /// the last one. A folder is there at once.
-    pub fn turn_softly(&self) {
+    /// `turn_page` for a card in this place over the same page, which gets
+    /// darker softly around it. No other page fades: two texts would lie one
+    /// over the other for a moment.
+    pub fn card_comes(&self, card: RECT) {
         self.turn_page();
-        self.soft.set(true);
+        self.soft.set(Some(Card::Comes(card)));
+    }
+
+    /// `turn_page` for whatever was under the card. It gets lighter softly.
+    pub fn card_goes(&self) {
+        self.turn_page();
+        self.soft.set(Some(Card::Goes));
     }
 
     #[cfg(test)]
@@ -2646,19 +2660,30 @@ impl Window {
                 LATE.set(false);
                 return;
             }
+            // A picture for the way needs all of it.
+            let display = display.filter(|_| soft.is_none());
             let part = display.and_then(|before| self.changed(before));
             let part = part.map(|parts| region(&parts));
             let part = part.as_deref().copied();
             unsafe { SelectClipRgn(page.dc(), part) };
             self.print(page.dc());
-            if soft {
-                crate::surface::halo::dissolve(self.handle);
+            match soft {
+                Some(Card::Comes(area)) => {
+                    let diameter = pixels(crate::theme::corner::SHEET, self.dpi());
+                    halo::dissolve_around(self.handle, halo::Shape { area, diameter });
+                }
+                Some(Card::Goes) => {
+                    if let Some(dark) = chrome::dimmed(page.dc(), page.size) {
+                        halo::dissolve_from(self.handle, dark.destination());
+                    }
+                }
+                None => {}
             }
             if page.show(self.handle, part) {
                 next = RDW_VALIDATE | RDW_ALLCHILDREN;
             }
-            if soft {
-                crate::surface::halo::dissolved(self.handle);
+            if soft.is_some() {
+                halo::dissolved(self.handle);
             }
         }
         let _ = unsafe { RedrawWindow(Some(self.handle), None, None, next) };

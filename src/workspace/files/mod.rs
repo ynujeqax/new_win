@@ -981,9 +981,6 @@ impl Files {
             }
             _ => return,
         }
-        if matches!(id, SPLIT | MERGE) {
-            win.turn_softly();
-        }
         self.show_tab(win);
         // The pane can be half as high now.
         if let Some(row) = chosen.filter(|_| id == SPLIT && win.tab_stop(self.list())) {

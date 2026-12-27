@@ -480,7 +480,7 @@ impl Manager {
     /// Forgets the page that was open. Nothing is laid out yet, or the list of
     /// processes would flash between two other pages.
     fn leave(&mut self, win: &Window, file: bool) {
-        win.turn_softly();
+        win.turn_page();
         self.arriving = true;
         self.first_click = None;
         self.sections.shown = None;

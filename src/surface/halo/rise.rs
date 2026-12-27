@@ -90,25 +90,34 @@ pub(super) fn coming(hwnd: HWND, state: &State) -> bool {
     way.as_ref().is_some_and(|w| place(hwnd) == Some(w.window))
 }
 
-/// From now on the window can change below a picture of what it shows.
-pub(super) fn keep(hwnd: HWND, state: &State) {
+/// From now on the window can change below a picture of what it shows, or below
+/// this one of its `page`. The picture leaves out the `card`.
+pub(super) fn keep(hwnd: HWND, state: &State, page: Option<HDC>, card: Option<Shape>) {
     state.old.replace(None);
     let Some(window) = place(hwnd) else { return };
     let mut lid = None;
-    with_dc(hwnd, |page| {
+    with_dc(hwnd, |shown| {
         let mut shapes = state.shapes.borrow().clone();
-        // A maximized window has none. Its frame reaches past its display, to
-        // the one beside it, where only Windows knows not to show it.
+        // The frame of a maximized window reaches past its display, to the one
+        // beside it. The page does not, and only the page is in the picture.
+        let (mut area, mut at) = (RECT::default(), POINT::default());
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut area);
+            let _ = ClientToScreen(hwnd, &mut at);
+        }
         if shapes.is_empty() {
-            let (mut area, mut at) = (RECT::default(), POINT::default());
-            unsafe {
-                let _ = GetClientRect(hwnd, &mut area);
-                let _ = ClientToScreen(hwnd, &mut at);
-                let _ = OffsetRect(&mut area, at.x - window.left, at.y - window.top);
-            }
             shapes.push(Shape { area, diameter: 0 });
         }
-        lid = Lid::new(hwnd, page, window, &shapes);
+        let _ = unsafe { OffsetRect(&mut area, at.x, at.y) };
+        lid = Lid::new(hwnd, page.unwrap_or(shown), area, &shapes);
+        if let (Some(lid), Some(card)) = (&lid, card) {
+            unsafe {
+                let (all, hole) = (region(&shapes), region(&[card]));
+                CombineRgn(Some(all), Some(all), Some(hole), RGN_DIFF);
+                let _ = DeleteObject(hole.into());
+                cut(lid.0, all);
+            }
+        }
     });
     if let Some(lid) = lid
         && let Some(clock) = Clock::new(hwnd, STEP, LATE)

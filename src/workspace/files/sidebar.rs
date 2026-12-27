@@ -378,7 +378,7 @@ impl Files {
     fn toggle_group(&mut self, win: &Window, group: Group) {
         let closed = &mut self.sidebar.closed[group as usize];
         *closed = !*closed;
-        win.turn_softly();
+        win.turn_page();
         self.layout(win);
     }
 

@@ -259,9 +259,21 @@ pub(in crate::workspace) fn still(win: &Window, shown: bool) -> Option<surface::
     } else {
         win.print_aside(image.destination());
     }
+    darken(&mut image);
+    Some(image)
+}
+
+fn darken(image: &mut surface::Surface) {
     for cell in image.pixels_mut() {
         *cell = dim(*cell | 0xff000000);
     }
+}
+
+/// A finished page, as dark as it is around a card.
+pub(in crate::workspace) fn dimmed(page: HDC, (w, h): (i32, i32)) -> Option<surface::Surface> {
+    let mut image = surface::Surface::new(w, h)?;
+    unsafe { BitBlt(image.destination(), 0, 0, w, h, Some(page), 0, 0, SRCCOPY) }.ok()?;
+    darken(&mut image);
     Some(image)
 }
 
