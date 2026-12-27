@@ -556,11 +556,18 @@ impl Map {
                         } else {
                             crate::ink::rounded(dc, r, round, tint(node));
                         }
-                        if width < p(46) || height < top + p(18) {
+                        let room = width - 2 * side;
+                        // Two letters of a name say nothing, and a part of a
+                        // number says something wrong.
+                        let fits = |font, text, least| {
+                            room >= least
+                                || crate::ink::measure(font, text).is_some_and(|(w, _)| w <= room)
+                        };
+                        if height < top + p(18) || !fits(t.small, &name, p(52)) {
                             continue;
                         }
                         label(dc, line(top, side), &name, t.small, t.text, DT_LEFT);
-                        if height >= top + p(38) {
+                        if height >= top + p(38) && fits(t.note, &size, p(80)) {
                             label(dc, line(top + p(17), side), &size, t.note, t.soft, DT_LEFT);
                         }
                     }

@@ -3067,7 +3067,7 @@ pub fn draw_table(info: &NMCUSTOMDRAW, list: HWND, header: bool) -> LRESULT {
                         + px(match n {
                             0 => lead,
                             // It ends at the right edge, so a long one may begin earlier.
-                            _ if *numeric && !header && grid.is_some() => 0,
+                            _ if *numeric && !header => 0,
                             _ => 9,
                         }),
                     right: start + rect.right

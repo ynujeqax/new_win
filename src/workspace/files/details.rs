@@ -705,13 +705,15 @@ impl Files {
         self.panel.pictured.set(pictured);
         let (shown, thumbnail) = self.sign(cover, folder || !chosen);
         let (glyph, tint) = p.entry().map_or(("\u{f413}", 0xdfdfdf), model::entry_icon);
-        let preview = self.can_preview_selection() && !self.maps_selection();
+        let preview = self.can_preview_selection();
+        let map = self.maps_selection();
         let name = if preview {
-            format!(
-                "{} · {}",
-                win.tr("Quick preview", "Швидкий перегляд"),
-                lines[0]
-            )
+            let look = if map {
+                win.tr("What takes the room", "Що займає місце")
+            } else {
+                win.tr("Quick preview", "Швидкий перегляд")
+            };
+            format!("{look} · {}", lines[0])
         } else {
             lines[0].clone()
         };
@@ -763,7 +765,9 @@ impl Files {
             win.text(id, text);
         }
         let picture = p.entry().map(KindFilter::of) == Some(KindFilter::Images);
-        let (glyph, view) = if picture {
+        let (glyph, view) = if map {
+            (MAP_MARK, win.tr("What takes the room", "Що займає місце"))
+        } else if picture {
             ("\u{eb9f}", win.tr("View image", "Переглянути зображення"))
         } else {
             ("\u{e890}", win.tr("Quick preview", "Швидкий перегляд"))
