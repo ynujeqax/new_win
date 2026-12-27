@@ -2,6 +2,27 @@
 
 # What is new
 
+## 2.4.0
+
+Everything is compared with 2.3.0. The installer updates an installed new_win and keeps your settings.
+
+### New on the taskbar
+
+| New | How to use it |
+|---|---|
+| **Crop a screenshot,** and change what is drawn on it: move an arrow or a frame, give it another colour, write the words again, take it away | The pencil on the card of a screenshot, then *Crop* or *Move and change* |
+| **The cover of what plays, and a line with the time.** Press any place of the line to go there | *Sound*, for players that tell Windows about them |
+| **The time in up to three other cities** below the calendar | The globe in the calendar |
+| **Memory in use and the speed of the network** beside the CPU and the GPU. Each one has its own switch, and a click opens its chart | *Taskbar settings*, *Resource widgets* |
+
+### Better
+
+| Where | How it was in 2.3.0 | How it is now |
+|---|---|---|
+| The history in *Task Manager* that records only what the taskbar shows | CPU and GPU | Memory and the network too, when they are on |
+| A narrow taskbar without room for all widgets | None of them was shown | Only the last ones leave |
+| A button under the mouse in high contrast | Its words could be hard to read | They have the colour that Windows gives for it |
+
 ## 2.3.0
 
 Everything is compared with 2.2.1. The installer updates an installed new_win and keeps your settings.
