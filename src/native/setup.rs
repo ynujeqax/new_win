@@ -168,12 +168,28 @@ const ROOT: HKEY = if TEST {
     HKEY_LOCAL_MACHINE
 };
 
-/// The folder where new_win was installed, if it is still there.
-pub fn installed() -> Option<PathBuf> {
+fn known_as(what: &str) -> Option<String> {
     let key = startup::open(ROOT, &entry()).ok()??;
     let mut all = startup::values(&key).ok()?.into_iter();
-    let (.., data) = all.find(|(name, ..)| name == "InstallLocation")?;
-    Some(PathBuf::from(startup::string(&data))).filter(|folder| folder.is_dir())
+    let (.., data) = all.find(|(name, ..)| name == what)?;
+    Some(startup::string(&data))
+}
+
+/// The folder where new_win was installed, if it is still there.
+pub fn installed() -> Option<PathBuf> {
+    let folder = PathBuf::from(known_as("InstallLocation")?);
+    Some(folder).filter(|folder| folder.is_dir())
+}
+
+/// The version that is there, with its three numbers.
+pub fn version() -> Option<[u16; 3]> {
+    numbers(&known_as("DisplayVersion")?)
+}
+
+/// The numbers of a version such as 2.3.0.
+pub fn numbers(version: &str) -> Option<[u16; 3]> {
+    let all = version.split('.').map(|part| part.parse().ok());
+    all.collect::<Option<Vec<_>>>()?.try_into().ok()
 }
 
 pub fn same(one: &Path, other: &Path) -> bool {
@@ -888,7 +904,10 @@ mod tests {
             let key = startup::open(ROOT, &entry())?.unwrap();
             let listed = startup::values(&key)?;
             let value = |name: &str| listed.iter().find(|(n, ..)| n == name).unwrap().2.clone();
-            assert!(startup::string(&value("DisplayVersion")).starts_with("10.0"));
+            let listed = startup::string(&value("DisplayVersion"));
+            assert!(listed.starts_with("10.0"));
+            assert_eq!(numbers("2.3.0"), Some([2, 3, 0]));
+            assert_eq!([numbers("2.3"), numbers("2.3.x")], [None; 2]);
             let command = format!("\"{}\"", folder.join(REMOVER).display());
             assert_eq!(startup::string(&value("UninstallString")), command);
             drop(key);

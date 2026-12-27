@@ -522,6 +522,12 @@ pub fn rise(hwnd: HWND, from: i32) {
     }
 }
 
+/// A window with the frame of Windows gets what `dissolve` needs.
+#[allow(dead_code)] // only the installer has such a window
+pub fn soften(hwnd: HWND) {
+    state(hwnd, true);
+}
+
 /// Whatever the window shows next comes through a picture of what it shows now.
 pub fn dissolve(hwnd: HWND) {
     if let Some(state) = state(hwnd, false)
