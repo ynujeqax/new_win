@@ -526,6 +526,12 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             };
             label(dc, head, &node.label, t.small, ink, DT_LEFT);
         }
+        Style::Cover => {
+            if let Some(art) = &node.art {
+                crate::ink::picture(dc, r, p(12), &art.0, true);
+            }
+            crate::ink::ring(dc, r, p(12), p(1), t.edge(0xffffff29));
+        }
         Style::Shot => {
             if let Some(art) = &node.art {
                 crate::ink::picture(dc, r, p(20), &art.0, true);
@@ -677,6 +683,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Insert
         | Style::Thumb
         | Style::Icon
+        | Style::Cover
         | Style::Card
         | Style::Plate
         | Style::Track

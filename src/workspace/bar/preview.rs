@@ -512,7 +512,7 @@ impl Popup {
             Command::Previous => 0,
             Command::Play | Command::Pause if alone => 2,
             Command::Play | Command::Pause => 1,
-            Command::Next => 2,
+            Command::Next | Command::To(_) => 2,
         };
         let right = width - 11;
         let left = |command| right - 96 + 32 * i32::from(place(command));

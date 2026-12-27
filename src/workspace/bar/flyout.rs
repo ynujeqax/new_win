@@ -136,6 +136,8 @@ pub enum Style {
     },
     /// The picture of a program icon.
     Icon,
+    /// The small picture of what plays.
+    Cover,
     /// The place where a dragged item would land.
     Insert,
     /// The frame behind a text field.

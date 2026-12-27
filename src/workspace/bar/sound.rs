@@ -5,12 +5,12 @@ mod view;
 pub(super) use view::{speaker, tap};
 mod worker;
 use super::{
-    flyout::{Item, Panel, Style},
+    flyout::{Art, Item, Panel, Style},
     *,
 };
 use new_win::{
     native::{
-        media::{self, Playing},
+        media::{self, Cover, Playing},
         shell::Icon,
     },
     start::commands::Command,
@@ -36,6 +36,13 @@ const MUTE: u16 = 409;
 const MIC: u16 = 410;
 /// The first of three buttons for what plays now.
 const TAP: u16 = 411;
+/// The line with the place in what plays, right after them.
+const PLACE: u16 = TAP + 3;
+/// The seconds of one press of an arrow and of Page Up.
+const STEP: i64 = 5;
+const LEAP: i64 = 30;
+/// A program needs a moment before it tells the place that it was sent to.
+const SETTLES: Duration = Duration::from_millis(1500);
 const DEVICE: u16 = 500;
 const ROW: u16 = 2000;
 
@@ -70,6 +77,7 @@ fn tap_id(command: media::Command) -> u16 {
         media::Command::Previous => 0,
         media::Command::Play | media::Command::Pause => 1,
         media::Command::Next => 2,
+        media::Command::To(_) => PLACE - TAP,
     }
 }
 
@@ -111,7 +119,12 @@ pub(super) struct View {
     choice: Option<Choice>,
     chosen: Option<Choice>,
     playing: Option<Playing>,
+    cover: Option<(Cover, Art)>,
     taps: Vec<Tap>,
+    /// The second under the pointer that holds the line.
+    place: Option<u32>,
+    /// The second that was asked for last, and when.
+    sought: Option<(Instant, u32)>,
     order: Vec<u16>,
 
     pressed: Option<u16>,
@@ -164,8 +177,11 @@ impl View {
             sending: Vec::new(),
             choice: None,
             chosen: None,
-            playing: PLAYED.with_borrow(Clone::clone),
+            playing: None,
+            cover: None,
             taps: Vec::new(),
+            place: None,
+            sought: None,
             order: Vec::new(),
 
             pressed: None,
@@ -173,9 +189,64 @@ impl View {
             wheel: None,
             reset: Vec::new(),
         };
+        view.play(PLAYED.with_borrow(Clone::clone));
         view.refresh(win);
         view.first(win, OPENING)?;
         Ok(view)
+    }
+
+    /// Whether anything of what plays is new.
+    fn play(&mut self, mut playing: Option<Playing>) -> bool {
+        if let Some(now) = &mut playing
+            && let Some((since, at)) = self.sought.filter(|sought| sought.0.elapsed() < SETTLES)
+            && let Some(time) = &mut now.time
+        {
+            let goes = now.commands.contains(&media::Command::Pause);
+            let on = if goes { since.elapsed().as_secs() } else { 0 };
+            time.at = (at + on as u32).min(time.whole);
+        }
+        if self.playing == playing {
+            return false;
+        }
+        let cover = playing.as_ref().and_then(|now| now.cover.clone());
+        if self.cover.as_ref().map(|(known, _)| known) != cover.as_ref() {
+            self.cover = cover.and_then(|cover| {
+                let art = crate::surface::Surface::from_image(&cover.0)?;
+                Some((cover, Art(std::rc::Rc::new(art))))
+            });
+        }
+        self.playing = playing;
+        true
+    }
+
+    /// Sends what plays to this second. It is shown there at once.
+    fn seek(&mut self, win: &Window, at: i64, keyboard: bool) -> Result<()> {
+        let Some(playing) = &mut self.playing else {
+            return Ok(());
+        };
+        let Some(time) = playing.time.as_mut().filter(|time| time.moves) else {
+            return Ok(());
+        };
+        time.at = at.clamp(0, time.whole.into()) as u32;
+        let at = time.at;
+        // Of many steps only the last one is worth the way.
+        self.taps
+            .retain(|(_, command)| !matches!(command, media::Command::To(_)));
+        self.taps.push((playing.clone(), media::Command::To(at)));
+        self.sought = Some((Instant::now(), at));
+        self.failed.clear();
+        self.refresh(win);
+        self.render(win, PLACE, keyboard)
+    }
+
+    /// The second of the line that is under the pointer.
+    fn pointed(&self, win: &Window) -> Option<u32> {
+        let time = self.playing.as_ref()?.time?;
+        let (x, w) = self.panel.position(PLACE)?;
+        let radius = win.px(7);
+        let length = (w - 2 * radius).max(1);
+        let x = (x - radius).clamp(0, length);
+        Some((i64::from(time.whole) * i64::from(x) / i64::from(length)) as u32)
     }
 
     /// Music may have begun or ended since the last time, and its row changes
@@ -308,8 +379,7 @@ impl View {
         changed |= self.keep_icons(reading.icons);
         if let Some(playing) = reading.playing {
             PLAYED.set(playing.clone());
-            changed |= self.playing != playing;
-            self.playing = playing;
+            changed |= self.play(playing);
         }
         let arrived = self.next.take_if(|next| next.0 == reading.page);
         if let Some(mut data) = reading.data {
@@ -331,7 +401,7 @@ impl View {
             }
         } else {
             self.data = Snapshot::default();
-            self.playing = None;
+            self.play(None);
             self.loaded = false;
             self.failed = vec![win.tr("Sound unavailable", "Звук недоступний").into()];
             self.queue.clear();
@@ -437,6 +507,7 @@ impl View {
             }
             self.pressed = None;
             self.gesture = None;
+            self.place = None;
             self.render(win, id, false)?;
         }
         if self.page == Page::Reset {
@@ -603,6 +674,13 @@ impl View {
     }
     pub fn key(&mut self, win: &Window, key: VIRTUAL_KEY, shift: bool) -> Result<Action> {
         let id = self.panel.focused();
+        if self.place.is_some() {
+            if key == VK_ESCAPE {
+                self.place = None;
+                self.render(win, id, true)?;
+            }
+            return Ok(Action::Stay);
+        }
         if self.gesture.is_some() {
             if key == VK_ESCAPE
                 && let Some((held, g)) = self.gesture.take()
@@ -618,6 +696,23 @@ impl View {
             VK_ESCAPE => return self.back(win, true),
             VK_TAB => self.panel.tab(win, &self.order, shift),
             VK_RETURN | VK_SPACE => return self.click(win, id, true),
+            _ if id == PLACE => {
+                let time = self.playing.as_ref().and_then(|now| now.time);
+                let Some(time) = time else {
+                    return Ok(Action::Stay);
+                };
+                let at = i64::from(time.at);
+                let to = match key {
+                    VK_LEFT | VK_DOWN => at - STEP,
+                    VK_RIGHT | VK_UP => at + STEP,
+                    VK_PRIOR => at + LEAP,
+                    VK_NEXT => at - LEAP,
+                    VK_HOME => 0,
+                    VK_END => time.whole.into(),
+                    _ => return Ok(Action::Stay),
+                };
+                self.seek(win, to, true)?;
+            }
             _ if Self::is_slider(id) => {
                 let amount = match key {
                     VK_LEFT | VK_DOWN => -1,
@@ -674,6 +769,9 @@ impl View {
     }
     pub fn pointer(&mut self, win: &Window, id: u16, msg: u32) -> Result<()> {
         self.panel.pointer(id, msg);
+        if id == PLACE && self.panel.contains(id) {
+            return self.hold_place(win, msg);
+        }
         if msg == WM_LBUTTONDOWN && self.panel.contains(id) {
             self.pressed = Some(id);
             if Self::is_slider(id)
@@ -707,6 +805,33 @@ impl View {
             }
         }
         Ok(())
+    }
+
+    /// The sound goes to the new place only when the button is let go: on the
+    /// way there it would stammer.
+    fn hold_place(&mut self, win: &Window, msg: u32) -> Result<()> {
+        match msg {
+            WM_LBUTTONDOWN => {
+                self.pressed = Some(PLACE);
+                self.place = self.pointed(win);
+            }
+            WM_MOUSEMOVE if self.place.is_some() && self.panel.captured(PLACE) => {
+                let place = self.pointed(win);
+                if std::mem::replace(&mut self.place, place) == place {
+                    return Ok(());
+                }
+            }
+            WM_MOUSEMOVE if self.place.is_some() => self.place = None,
+            WM_LBUTTONUP => {
+                self.pressed = None;
+                return match self.place.take() {
+                    Some(at) => self.seek(win, at.into(), false),
+                    None => Ok(()),
+                };
+            }
+            _ => return Ok(()),
+        }
+        self.render(win, PLACE, false)
     }
 }
 
@@ -1167,6 +1292,7 @@ mod tests {
             artist: "Singer".into(),
             program: "Player".into(),
             commands: commands.to_vec(),
+            ..Default::default()
         }
     }
     fn heard(playing: Option<Playing>) -> Reading {
@@ -1256,6 +1382,89 @@ mod tests {
         assert!(v.panel.contains(TAP + 2));
         v.accept(&win, heard(None))?;
         assert_eq!((v.order.clone(), height(v), v.items(&win).1.len()), quiet);
+        Ok(())
+    }
+
+    #[test]
+    fn the_line_of_the_time_takes_to_another_place() -> Result<()> {
+        use media::Command::*;
+        let (mut bar, win) = test_panel()?;
+        let v = view(&mut bar);
+        let long = |at, moves| {
+            let mut now = song(&[Pause]);
+            let whole = 3725;
+            now.time = Some(media::Time { at, whole, moves });
+            now
+        };
+        v.accept(&win, heard(Some(song(&[Pause]))))?;
+        let (low, words) = (height(v), v.items(&win).1.len());
+        v.accept(&win, heard(Some(long(65, false))))?;
+        assert!((height(v) - low - win.px(28)).abs() <= 1);
+        assert!(!v.panel.contains(PLACE) && v.items(&win).1.len() == words + 3);
+        v.accept(&win, heard(Some(long(65, true))))?;
+        assert!(said(v, PLACE).ends_with(" · 1:05 з 1:02:05") || !win.uk());
+        assert!(said(v, PLACE).contains("1:05") && said(v, PLACE).ends_with("1:02:05"));
+        let (worker, jobs, reply) = Worker::channels();
+        v.worker = Some(worker);
+        let sent = || match jobs.try_recv() {
+            Ok(Job::Refresh { taps, .. }) => taps.iter().map(|tap| tap.1).collect::<Vec<_>>(),
+            _ => panic!("nothing was asked"),
+        };
+        v.render(&win, PLACE, true)?;
+        v.key(&win, VK_RIGHT, false)?;
+        assert_eq!(sent(), [To(70)]);
+        // While that is on its way only the last of the others waits.
+        for key in [VK_HOME, VK_LEFT, VK_PRIOR, VK_UP] {
+            v.key(&win, key, false)?;
+        }
+        assert!(said(v, PLACE).contains(" 0:35 "));
+        // The program still tells the old place.
+        reply.send(heard(Some(long(66, true)))).unwrap();
+        v.poll(&win, false)?;
+        assert!(said(v, PLACE).contains(" 0:35 "));
+        assert_eq!(sent(), [To(35)]);
+        v.sought = Some((Instant::now() - SETTLES, 35));
+        reply.send(heard(Some(long(36, true)))).unwrap();
+        v.poll(&win, false)?;
+        assert!(said(v, PLACE).contains(" 0:36 "));
+        // The pointer: only the place where it lets go counts, and Esc none.
+        v.pointer(&win, PLACE, WM_LBUTTONDOWN)?;
+        assert!(v.place.is_some());
+        v.key(&win, VK_ESCAPE, false)?;
+        v.pointer(&win, PLACE, WM_LBUTTONUP)?;
+        assert!(jobs.try_recv().is_err() && v.pressed.is_none());
+        v.pointer(&win, PLACE, WM_LBUTTONDOWN)?;
+        v.place = Some(3000);
+        v.pointer(&win, PLACE, WM_LBUTTONUP)?;
+        assert_eq!(sent(), [To(3000)]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_picture_of_what_plays_stands_before_its_words() -> Result<()> {
+        let (mut bar, win) = test_panel()?;
+        let v = view(&mut bar);
+        let mut now = song(&[media::Command::Pause]);
+        v.accept(&win, heard(Some(now.clone())))?;
+        let title = |v: &View| {
+            let items = v.items(&win).1;
+            items.iter().find(|i| i.label == "Song").unwrap().rect
+        };
+        let ([x, _, w, _], tall) = (title(v), height(v));
+        now.cover = Some(Cover(std::sync::Arc::new(
+            new_win::native::local::image::Bitmap {
+                source: (1, 1),
+                width: 1,
+                height: 1,
+                pixels: vec![9, 9, 9, 255],
+            },
+        )));
+        v.accept(&win, heard(Some(now)))?;
+        assert_eq!(title(v)[0] + title(v)[2], x + w);
+        assert_eq!((title(v)[0], height(v)), (x + 50, tall));
+        assert!(v.items(&win).1.iter().any(|item| item.art.is_some()));
+        v.accept(&win, heard(None))?;
+        assert!(v.cover.is_none());
         Ok(())
     }
 

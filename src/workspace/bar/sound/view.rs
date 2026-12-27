@@ -2,7 +2,7 @@ use super::*;
 use crate::theme::size::FRAMES;
 use crate::workspace::controls::button_width;
 use new_win::{
-    native::media::{Command, Playing},
+    native::media::{Command, Playing, Time},
     taskbar::audio::Kind,
 };
 
@@ -14,8 +14,11 @@ fn rule(v: &mut Vec<Item>, y: i32, width: i32) {
     v.push(Item::label([20, y, width - 40, 1], Style::Rule, ""));
 }
 
-/// What the row of the music adds to the first page.
+/// What the row of the music adds to the first page, and its time below it.
 const MEDIA_ROW: i32 = 56;
+const TIME_ROW: i32 = 28;
+/// The side of the picture of what plays.
+pub(super) const COVER: i32 = 38;
 
 /// The sign and the name of a button for the player.
 pub(in crate::workspace::bar) fn tap(
@@ -27,11 +30,54 @@ pub(in crate::workspace::bar) fn tap(
         Command::Play => ("\u{e768}", win.tr("Play", "Відтворити")),
         Command::Pause => ("\u{e769}", win.tr("Pause", "Пауза")),
         Command::Next => ("\u{e893}", win.tr("Next", "Наступний")),
+        // Not a button but a line.
+        Command::To(_) => ("", win.tr("Place in the recording", "Місце в записі")),
     }
 }
 
+/// As players write it: 3:05, 1:02:09.
+fn clock(seconds: u32) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match h {
+        0 => format!("{m}:{s:02}"),
+        _ => format!("{h}:{m:02}:{s:02}"),
+    }
+}
+
+/// Where it is now, on a line that takes to another place.
+fn time_row(win: &Window, v: &mut Vec<Item>, time: Time, at: u32) {
+    let y = 110 + MEDIA_ROW;
+    let (now, whole) = (clock(at), clock(time.whole));
+    let part = (100 * u64::from(at) + u64::from(time.whole) / 2) / u64::from(time.whole.max(1));
+    let part = part.min(100) as u8;
+    v.push(Item::label([20, y - 10, 48, 20], Style::Hint(false), &*now));
+    v.push(Item::label(
+        [298, y - 10, 48, 20],
+        Style::Hint(true),
+        &*whole,
+    ));
+    if time.moves {
+        let name = tap(win, Command::To(0)).1;
+        let of = win.tr("of", "з");
+        let line = Item::label(
+            [LINE.0 - 7, y - 16, LINE.1 + 14, 32],
+            Style::Slider(part),
+            "",
+        );
+        v.push(line.button(PLACE, format!("{name} · {now} {of} {whole}")));
+    } else {
+        v.push(Item::label(
+            [LINE.0, y - 2, LINE.1, 4],
+            Style::Bar(part),
+            "",
+        ));
+    }
+}
+/// Its left end and its length.
+const LINE: (i32, i32) = (72, 218);
+
 /// What plays now, and the buttons that its program answers to.
-fn now_playing(win: &Window, v: &mut Vec<Item>, now: &Playing) {
+fn now_playing(win: &Window, v: &mut Vec<Item>, now: &Playing, cover: Option<&Art>) {
     let known = [&now.title, &now.artist, &now.program];
     let mut known = known.into_iter().filter(|words| !words.is_empty());
     let nameless = win.tr("Playback", "Відтворення");
@@ -44,12 +90,19 @@ fn now_playing(win: &Window, v: &mut Vec<Item>, now: &Playing) {
         _ if alone => 323,
         n => 259 + 32 * i32::from(n),
     };
-    let width = now.commands.first().map_or(348, |&c| left(c)) - 8 - 20;
+    let mut start = 20;
+    if let Some(cover) = cover {
+        let mut item = Item::label([20, 111, COVER, COVER], Style::Cover, "");
+        item.art = Some(cover.clone());
+        v.push(item);
+        start += COVER + 12;
+    }
+    let width = now.commands.first().map_or(348, |&c| left(c)) - 8 - start;
     // The word under a volume that is off ends at 106.
     let top = if detail.is_empty() { 120 } else { 111 };
-    v.push(Item::label([20, top, width, 20], Style::Text, title));
+    v.push(Item::label([start, top, width, 20], Style::Text, title));
     if !detail.is_empty() {
-        v.push(Item::label([20, 130, width, 18], Style::Muted, &*detail));
+        v.push(Item::label([start, 130, width, 18], Style::Muted, &*detail));
     }
     // The words are only drawn, so one of the buttons also says them.
     let telling = now.commands.iter().position(middle).unwrap_or(0);
@@ -177,7 +230,10 @@ impl View {
             };
             v.push(Item::label([20, y - 10, 324, 20], Style::Notice, status));
         }
-        let media = self.playing.as_ref().map_or(0, |_| MEDIA_ROW);
+        let media = self
+            .playing
+            .as_ref()
+            .map_or(0, |now| MEDIA_ROW + now.time.map_or(0, |_| TIME_ROW));
         let (top, n, title, footer) = if mic {
             if let Some(peak) = self.data.peak {
                 v.push(Item::label(
@@ -200,7 +256,11 @@ impl View {
             (194, 2, win.tr("Input device", "Пристрій введення"), 308)
         } else {
             if let Some(now) = &self.playing {
-                now_playing(win, v, now);
+                let cover = self.cover.as_ref().map(|(_, art)| art);
+                now_playing(win, v, now, cover);
+                if let Some(time) = now.time {
+                    time_row(win, v, time, self.place.unwrap_or(time.at));
+                }
             }
             rule(v, 110 + media, WIDTH);
             let title = win.tr("Output device", "Пристрій виведення");

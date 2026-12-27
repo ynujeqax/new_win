@@ -455,7 +455,7 @@ fn encoded(picture: &IWICBitmapSource) -> io::Result<Vec<u8>> {
 
 /// A picture that another file carries. Its name is unknown, only its beginning
 /// tells what it is.
-pub(super) fn carried(file: &[u8], edge: u32) -> io::Result<Bitmap> {
+pub(crate) fn carried(file: &[u8], edge: u32) -> io::Result<Bitmap> {
     let is = |ext: &&str| {
         decoder(ext).is_some_and(|(_, signatures)| signatures.iter().any(|s| file.starts_with(s)))
     };
