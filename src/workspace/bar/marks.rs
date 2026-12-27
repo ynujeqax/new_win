@@ -6,7 +6,10 @@ use super::{
     *,
 };
 use crate::{
-    clipboard::list::{Content, Picture},
+    clipboard::{
+        self, Loose,
+        list::{Content, Picture},
+    },
     ink::marks::{Kind, Mark},
     surface::Surface as Pixels,
     theme::size,
@@ -237,6 +240,8 @@ pub(super) struct View {
     busy: Option<Way>,
     /// The pointer and the shift of the panel when its ground was pressed.
     grip: Option<(POINT, (i32, i32))>,
+    /// The first of two units of a letter such as an emoji.
+    half: u16,
 }
 
 /// As large as it is, or smaller so that all of it is on the screen.
@@ -325,6 +330,7 @@ impl View {
             asks: false,
             busy: None,
             grip: None,
+            half: 0,
         };
         view.render(win, SHEET)?;
         Ok(view)
@@ -821,22 +827,33 @@ impl Bar {
     }
 
     pub(super) fn marks_typed(&mut self, win: &Window, unit: u16) {
-        let Some(view) = &self.marks else {
+        let Some(view) = &mut self.marks else {
             return;
         };
-        let mut sheet = view.page.0.borrow_mut();
-        if !sheet.types || view.busy.is_some() {
-            return;
+        let half = std::mem::replace(&mut view.half, unit);
+        let two = String::from_utf16(&[half, unit]).ok();
+        let one = || char::from_u32(unit.into()).filter(|c| !c.is_control());
+        match two.filter(|two| two.chars().count() == 1) {
+            Some(letter) => view.write(win, &letter),
+            None => _ = one().map(|c| view.write(win, c.encode_utf8(&mut [0; 4]))),
         }
-        let Some(mark) = sheet.marks.last_mut() else {
+    }
+
+    fn marks_paste(&mut self, win: &Window) {
+        let Some(view) = self.marks.as_mut().filter(|view| view.types()) else {
             return;
         };
-        match char::from_u32(unit.into()) {
-            Some(c) if !c.is_control() && mark.text.chars().count() < 200 => mark.text.push(c),
-            _ => return,
+        if !clipboard::has_loose() {
+            return;
         }
-        drop(sheet);
-        view.repaint_end(win);
+        match clipboard::read_loose(win.handle) {
+            Ok(Loose::Text(text)) => view.write(win, &text),
+            Ok(_) => {}
+            Err(_) => win.error(win.tr(
+                "Another program is using the clipboard. Try again.",
+                "Буфер обміну зайнятий іншою програмою. Спробуйте ще раз.",
+            )),
+        }
     }
 
     /// Everything that the mouse does on this page. True when nothing else may
@@ -943,6 +960,10 @@ impl Bar {
             _ if view.asks => return true,
             VK_Z if mods.ctrl && !mods.shift => UNDO,
             VK_Y | VK_Z if mods.ctrl => REDO,
+            VK_V if mods.ctrl => {
+                self.marks_paste(win);
+                return true;
+            }
             VK_C if mods.ctrl => COPY,
             VK_S if mods.ctrl => SAVE,
             _ => match digit.filter(|&n| !mods.ctrl && !mods.alt && usize::from(n) < TOOLS.len()) {
@@ -957,6 +978,23 @@ impl Bar {
 }
 
 impl View {
+    /// More of the words that somebody types, all in one line.
+    fn write(&mut self, win: &Window, text: &str) {
+        let mut sheet = self.page.0.borrow_mut();
+        if !sheet.types || self.busy.is_some() {
+            return;
+        }
+        let Some(mark) = sheet.marks.last_mut() else {
+            return;
+        };
+        let room = 200usize.saturating_sub(mark.text.chars().count());
+        let line = text.trim_end_matches(['\r', '\n']).replace("\r\n", " ");
+        let line = line.chars().map(|c| if c.is_control() { ' ' } else { c });
+        mark.text.extend(line.take(room));
+        drop(sheet);
+        self.repaint_end(win);
+    }
+
     /// Only what the pointer draws. Words wait for the keyboard.
     fn settle_drawn(&mut self, win: &Window) {
         if self.draws {
@@ -1050,12 +1088,18 @@ mod tests {
         key(&mut bar, VK_6, plain);
         drag(&win, &mut bar, (30, 30), (30, 30), 0);
         assert!(!bar.marks_key(&win, VK_A, plain));
-        for unit in "Тут".encode_utf16() {
+        for unit in "Ту😀т".encode_utf16() {
             bar.event(&win, Event::Typed(unit))?;
         }
         key(&mut bar, VK_BACK, plain);
+        let view = bar.marks.as_mut().unwrap();
+        view.write(&win, " два\r\nрядки\r\n");
         key(&mut bar, VK_RETURN, plain);
-        assert_eq!(marks(&bar)[4].text, "Ту");
+        assert_eq!(marks(&bar)[4].text, "Ту😀 два рядки");
+        // Nothing is added to words that are finished.
+        let view = bar.marks.as_mut().unwrap();
+        view.write(&win, "!");
+        assert_eq!(marks(&bar)[4].text, "Ту😀 два рядки");
         drag(&win, &mut bar, (30, 90), (30, 90), 0);
         bar.event(&win, Event::Typed(65))?;
         key(&mut bar, VK_ESCAPE, plain);
