@@ -5,10 +5,7 @@ use crate::{
     clipboard::list::{Content, Picture},
     surface::Surface as Image,
 };
-use new_win::{
-    native::local::image,
-    taskbar::audio::{Control, Level, Snapshot, Target as Output},
-};
+use new_win::native::local::image;
 
 /// A picture with a window on a colourful ground, as a PNG file.
 fn screen() -> Picture {
@@ -103,19 +100,11 @@ fn panels() -> Result<()> {
     show(&bar, "shot-saved");
     bar.hide_panel(&win);
 
-    let mut sound = Snapshot::default();
     for (name, percent, muted) in [("volume", 62, false), ("volume-muted", 30, true)] {
-        sound.output.master = Some(Control {
-            target: Output::Output("speakers".into()),
-            name: "Динаміки (Realtek)".into(),
-            image: None,
-            level: Level { percent, muted },
-            silent: false,
-        });
-        bar.show_volume(&win, &sound);
-        show(&bar, name);
+        bar.show_volume(&win, &loud::tests::speakers(percent, muted));
+        keep(&bar.loud.as_ref().unwrap().panel, &folder, name);
     }
-    bar.hide_panel(&win);
+    bar.volume_leaves(&win);
 
     bar.settings_panel(&win)?;
     show(&bar, "settings");

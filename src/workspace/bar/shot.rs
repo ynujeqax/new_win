@@ -322,6 +322,13 @@ pub(super) mod tests {
         assert_eq!(shown(&mut bar), Some(true));
         bar.shot_saved(&win, true);
         assert_eq!(shown(&mut bar), Some(false));
+        // The volume comes beside it, and nothing stays over an open panel.
+        bar.show_volume(&win, &loud::tests::speakers(40, false));
+        assert!(shown(&mut bar).is_some() && bar.loud.is_some());
+        bar.settings_panel(&win)?;
+        bar.event(&win, Event::Timer(LEAVE))?;
+        assert!(shown(&mut bar).is_none() && bar.loud.is_none());
+        bar.hide_panel(&win);
         // The next one takes its place, however long or wide it is.
         for size in [(1, 9000), (9000, 1)] {
             bar.shot_panel(&win, taken(size), Some(id));

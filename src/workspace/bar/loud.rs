@@ -33,25 +33,24 @@ fn items(win: &Window, sound: &Snapshot) -> Option<Vec<Item>> {
 
 impl Bar {
     /// Nothing while a panel is open: that one shows the volume itself, or
-    /// somebody works in it.
+    /// somebody works in it. The card of a screenshot has its own place.
     pub(super) fn show_volume(&mut self, win: &Window, sound: &Snapshot) {
-        let ours = matches!(self.overlay, Some(Overlay::Volume(_)));
-        if self.overlay.is_some() && !ours || self.turn.is_some() {
+        if self.busy() || self.turn.is_some() {
             return;
         }
         let Some(items) = items(win, sound) else {
             return;
         };
-        if !ours {
+        if self.loud.is_none() {
             let title = win.tr("Volume", "Гучність");
             let Ok(mut panel) = Panel::new(win, flyout::LOW, title) else {
                 return;
             };
             panel.passive = true;
             self.dismiss(win);
-            self.overlay = Some(Overlay::Volume(View { panel }));
+            self.loud = Some(View { panel });
         }
-        let Some(Overlay::Volume(view)) = &mut self.overlay else {
+        let Some(view) = &mut self.loud else {
             return;
         };
         if view
@@ -59,15 +58,32 @@ impl Bar {
             .update(win, (WIDTH, 64), items, 0, false)
             .is_err()
         {
-            return self.hide_panel(win);
+            self.loud = None;
+            return;
         }
         win.timer(LEAVE, STAY);
     }
 
     pub(super) fn volume_leaves(&mut self, win: &Window) {
         win.stop_timer(LEAVE);
-        if matches!(self.overlay, Some(Overlay::Volume(_))) {
-            self.hide_panel(win);
-        }
+        self.loud = None;
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use new_win::taskbar::audio::{Control, Level, Target};
+
+    pub fn speakers(percent: u8, muted: bool) -> Snapshot {
+        let mut sound = Snapshot::default();
+        sound.output.master = Some(Control {
+            target: Target::Output("speakers".into()),
+            name: "Динаміки (Realtek)".into(),
+            image: None,
+            level: Level { percent, muted },
+            silent: false,
+        });
+        sound
     }
 }

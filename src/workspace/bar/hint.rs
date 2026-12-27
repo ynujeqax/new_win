@@ -114,8 +114,8 @@ impl Hint {
 impl Bar {
     /// What the pointer rests on. A program with windows has its preview.
     fn hint_text(&self, win: &Window, id: u16) -> Option<String> {
-        let busy = self.panel().is_some() || self.popup.is_some() || self.held.is_some();
-        if id == 0 || busy {
+        let busy = self.busy() || self.popup.is_some() || self.held.is_some();
+        if id == 0 || busy || self.below_card(win.child(id)) {
             return None;
         }
         if id == START && keys::start().is_some() {
@@ -130,6 +130,17 @@ impl Bar {
         };
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         (!text.is_empty()).then_some(text)
+    }
+
+    /// A name would lie on the card of a screenshot.
+    fn below_card(&self, button: HWND) -> bool {
+        let (mut button_at, mut card) = (RECT::default(), RECT::default());
+        self.panel().is_some_and(|panel| unsafe {
+            GetWindowRect(button, &mut button_at).is_ok()
+                && GetWindowRect(panel.hwnd, &mut card).is_ok()
+                && button_at.right > card.left
+                && button_at.left < card.right
+        })
     }
 
     pub(super) fn show_hint(&mut self, win: &Window, id: u16) {
@@ -187,6 +198,11 @@ mod tests {
         let files = win.tr("Files", "Провідник");
         assert_eq!(text(&bar, FILES).as_deref(), Some(files));
         assert_eq!(text(&bar, 0), None);
+        // The card of a screenshot stands only over the end of the bar.
+        bar.shot_panel(&win, shot::tests::taken((1920, 1080)), None);
+        assert!(bar.panel().is_some());
+        assert_eq!(text(&bar, FILES).as_deref(), Some(files));
+        assert_eq!(text(&bar, CLOCK), None);
         bar.click(&win, CLOCK)?;
         assert_eq!(text(&bar, AUDIO), None);
         Ok(())

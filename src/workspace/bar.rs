@@ -222,7 +222,6 @@ enum Overlay {
     Copies(Box<copies::View>),
     Shot(Box<shot::View>),
     Windows(Box<switcher::View>),
-    Volume(loud::View),
 }
 struct Bar {
     inventory: Buttons,
@@ -259,6 +258,7 @@ struct Bar {
     player: Option<(AppKey, Playing)>,
     hint: Option<hint::Hint>,
     overlay: Option<Overlay>,
+    loud: Option<loud::View>,
     /// The desktops panel waits for its first answer.
     opening: bool,
     pictures: desktops::Pictures,
@@ -384,6 +384,7 @@ impl Bar {
             player: None,
             hint: None,
             overlay: None,
+            loud: None,
             opening: false,
             pictures: HashMap::new(),
             known: Default::default(),
@@ -742,7 +743,6 @@ impl Bar {
             Overlay::Copies(v) => Some(&v.panel),
             Overlay::Shot(v) => Some(&v.panel),
             Overlay::Windows(v) => Some(&v.panel),
-            Overlay::Volume(v) => Some(&v.panel),
         }
     }
     fn panel_mut(&mut self) -> Option<&mut flyout::Panel> {
@@ -759,7 +759,6 @@ impl Bar {
             Overlay::Copies(v) => Some(&mut v.panel),
             Overlay::Shot(v) => Some(&mut v.panel),
             Overlay::Windows(v) => Some(&mut v.panel),
-            Overlay::Volume(v) => Some(&mut v.panel),
         }
     }
     /// The button that closes the open panel again.
@@ -776,13 +775,12 @@ impl Bar {
             | Overlay::Jump(_)
             | Overlay::Copies(_)
             | Overlay::Shot(_)
-            | Overlay::Windows(_)
-            | Overlay::Volume(_) => None,
+            | Overlay::Windows(_) => None,
         }
     }
     /// A panel that somebody has opened, not the card of a screenshot.
     fn busy(&self) -> bool {
-        let passing = |v: &Overlay| matches!(v, Overlay::Shot(_) | Overlay::Volume(_));
+        let passing = |v: &Overlay| matches!(v, Overlay::Shot(_));
         self.overlay.as_ref().is_some_and(|v| !passing(v))
     }
     fn hide_panel(&mut self, win: &Window) {
@@ -1129,6 +1127,9 @@ impl Bar {
 
 impl Screen for Bar {
     fn event(&mut self, win: &Window, event: Event) -> Result<()> {
+        if self.busy() {
+            self.loud = None;
+        }
         match event {
             Event::Reveal if win.primary() => {
                 self.visibility.request(Instant::now());
@@ -1273,7 +1274,7 @@ impl Screen for Bar {
                     Some(Overlay::Language(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Jump(v)) => v.panel.scroll(win, delta),
                     Some(Overlay::Transfers(v)) => v.panel.scroll(win, delta),
-                    Some(Overlay::Shot(_) | Overlay::Windows(_) | Overlay::Volume(_)) => {}
+                    Some(Overlay::Shot(_) | Overlay::Windows(_)) => {}
                     Some(Overlay::Copies(_)) => {
                         if self.copies_scroll(win, delta).is_err() {
                             self.hide_panel(win)
@@ -1371,7 +1372,6 @@ impl Screen for Bar {
             Some(Overlay::Transfers(v)) => v.panel.pointer(id, msg),
             Some(Overlay::Shot(_)) => self.shot_pointer(win, id, msg),
             Some(Overlay::Windows(v)) => v.panel.pointer(id, msg),
-            Some(Overlay::Volume(_)) => {}
             Some(Overlay::Copies(_)) => {
                 if self.copies_pointer(win, id, msg).is_err() {
                     self.hide_panel(win)

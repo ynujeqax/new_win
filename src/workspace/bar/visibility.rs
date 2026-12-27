@@ -214,6 +214,7 @@ impl Bar {
             // A screenshot and the volume stay without the bar.
             if self.busy() || self.visibility.fullscreen {
                 self.hide_panel(win);
+                self.loud = None;
             }
             self.dismiss(win);
         }
