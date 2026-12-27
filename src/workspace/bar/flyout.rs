@@ -446,6 +446,9 @@ pub struct Panel {
     /// The next update is another page: it comes through the one
     /// before, as the pages of a window do.
     pub turns: bool,
+    /// The panel gets no lower than this, the largest height so far. It stands
+    /// on the bar, so a lower page would take its way back from the pointer.
+    pub least: Option<i32>,
     /// Windows draws live pictures over it, which are in no picture of it.
     pub live: bool,
     /// How far below its place it starts to appear. None is there at once.
@@ -516,6 +519,7 @@ impl Panel {
                 max_scroll: 0,
                 passive: false,
                 turns: false,
+                least: None,
                 live: false,
                 rises: match from {
                     // Windows waits for nothing after Alt + Tab.
@@ -543,11 +547,15 @@ impl Panel {
     pub fn update(
         &mut self,
         win: &Window,
-        size: (i32, i32),
+        mut size: (i32, i32),
         items: Vec<Item>,
         focus: u16,
         keyboard: bool,
     ) -> Result<()> {
+        if let Some(least) = &mut self.least {
+            *least = size.1.max(*least);
+            size.1 = *least;
+        }
         #[cfg(test)]
         check_grounds(&items, size);
         let mut loc = location(win, self.from, size.0, size.1)?;

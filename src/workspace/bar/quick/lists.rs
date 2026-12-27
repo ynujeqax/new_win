@@ -59,8 +59,7 @@ pub(super) struct Pages {
     work: Option<Work>,
     /// The work is over, and the next look at the networks shows it.
     done: bool,
-    /// The lowest place that the last row of the page has had.
-    foot: i32,
+
     searching: bool,
     /// When the page asked for its first list.
     pub asked: Option<Instant>,
@@ -272,20 +271,11 @@ impl View {
             self.panel.turns = true;
         }
         let mut v = self.head(win, known, width);
-        let mut height = match self.pages.now {
+        let height = match self.pages.now {
             Page::Bluetooth => self.bluetooth(win, known, width, &mut v),
             Page::Network => self.network(win, known, width, &mut v),
             _ => self.wifi(win, known, width, &mut v),
         };
-        if let Some(notice) = self
-            .notice
-            .as_ref()
-            .filter(|_| self.pages.now != Page::Network)
-        {
-            let rect = [20, height - 12, width - 40, 20];
-            v.push(Item::label(rect, Style::Notice, notice));
-            height += 20;
-        }
         self.order = v.iter().map(|item| item.id).filter(|&id| id != 0).collect();
         let row = self.order.iter().find(|&&id| id >= ROW);
         let focus = match row {
@@ -519,21 +509,19 @@ impl View {
             v.push(Item::label([x, y, wide, 32], Style::Push, text).button(id, name));
             x += wide + FRAMES;
         }
-        y += 44;
-        // In the free place, so the page keeps its size.
+        self.foot(win, width, y + 44, v)
+    }
+
+    /// The way to the settings of Windows. It stays where it is while the page
+    /// is open, so nothing jumps when a list gets shorter or another page comes.
+    fn foot(&self, win: &Window, width: i32, mut y: i32, v: &mut Vec<Item>) -> i32 {
+        const HEIGHT: i32 = 68;
         if let Some(notice) = &self.notice {
             let rect = [20, y, width - 40, 20];
             v.push(Item::label(rect, Style::Notice, notice));
             y += 28;
         }
-        self.foot(win, width, y, v)
-    }
-
-    /// The way to the settings of Windows. It stays where it is while the page
-    /// is open, so nothing jumps when a list gets shorter or another page comes.
-    fn foot(&mut self, win: &Window, width: i32, y: i32, v: &mut Vec<Item>) -> i32 {
-        let y = y.max(self.pages.foot);
-        self.pages.foot = y;
+        let y = y.max(self.panel.least.unwrap_or_default() - HEIGHT);
         let (mark, text) = match self.pages.now {
             Page::Bluetooth => ("\u{e710}", win.tr("Add a device", "Додати пристрій")),
             _ => ("\u{e713}", win.tr("Network settings", "Параметри мережі")),
@@ -541,7 +529,7 @@ impl View {
         v.push(Item::label([18, y + 8, width - 36, 1], Style::Rule, ""));
         let row = Item::label([12, y + 20, width - 24, 32], Style::Entry(mark), text);
         v.push(row.button(FOOT, text));
-        y + 68
+        y + HEIGHT
     }
 
     fn bluetooth(&mut self, win: &Window, known: &Known, width: i32, v: &mut Vec<Item>) -> i32 {

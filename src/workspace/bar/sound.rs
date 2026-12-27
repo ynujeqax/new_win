@@ -150,6 +150,7 @@ impl View {
     /// `nested` when quick settings opened the panel and wait behind it.
     pub fn open(win: &Window, from: u16, nested: bool) -> Result<Self> {
         let mut panel = Panel::new(win, from, win.tr("Sound", "Звук"))?;
+        panel.least = Some(0);
         if nested {
             panel.rises = None;
         }
@@ -1338,10 +1339,12 @@ mod tests {
         use media::Command::*;
         let (mut bar, win) = test_panel()?;
         let v = view(&mut bar);
-        let quiet = (v.order.clone(), height(v), v.items(&win).1.len());
+        // What the page needs. The panel itself gets no lower while it is open.
+        let needs = |v: &View| v.items(&win).0.1;
+        let quiet = (v.order.clone(), needs(v), v.items(&win).1.len());
         let near = |size: i32, design| (size - win.px(design)).abs() <= 1;
         v.accept(&win, heard(Some(song(&[Previous, Pause, Next]))))?;
-        assert!(near(height(v) - quiet.1, 56));
+        assert_eq!(needs(v) - quiet.1, 56);
         let buttons = [TAP, TAP + 1, TAP + 2];
         let after = v.order.iter().skip_while(|&&id| id != VOLUME).skip(1);
         assert!(after.clone().take(3).eq(&buttons));
@@ -1386,7 +1389,8 @@ mod tests {
         v.click(&win, BACK, false)?;
         assert!(v.panel.contains(TAP + 2));
         v.accept(&win, heard(None))?;
-        assert_eq!((v.order.clone(), height(v), v.items(&win).1.len()), quiet);
+        assert_eq!((v.order.clone(), needs(v), v.items(&win).1.len()), quiet);
+        assert_eq!(height(v), tall);
         Ok(())
     }
 

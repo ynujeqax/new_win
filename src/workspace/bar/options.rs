@@ -296,7 +296,8 @@ fn page(id: u16, name: &str, now: &str, y: &mut i32, v: &mut Vec<Item>) {
 
 impl View {
     pub fn open(win: &Window, from: u16) -> Result<Self> {
-        let panel = flyout::Panel::new(win, from, title(win, 0))?;
+        let mut panel = flyout::Panel::new(win, from, title(win, 0))?;
+        panel.least = Some(0);
         let mut view = Self {
             panel,
             page: 0,

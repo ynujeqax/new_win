@@ -540,6 +540,8 @@ impl View {
         } else {
             TILE
         };
+        // The pages start with the height of this one.
+        self.panel.least = Some(0);
         self.panel.update(win, (width, height), v, focus, keyboard)
     }
 }
