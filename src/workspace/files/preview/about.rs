@@ -105,8 +105,8 @@ pub(in crate::workspace::files) fn usual(path: &Path, size: Option<u64>) -> &'st
         ("Artist", "Виконавець"),
         ("Album", "Альбом"),
     ];
-    // MP3 and its like do not keep whole samples, so they have no depth.
-    const SHRUNK: [Caption; 6] = [SOUND[0], SOUND[1], SOUND[3], SOUND[4], SOUND[5], SOUND[6]];
+    // An MP3 has no depth, and Windows tells none.
+    const MP3: [Caption; 6] = [SOUND[0], SOUND[1], SOUND[3], SOUND[4], SOUND[5], SOUND[6]];
     let is = |ending: &str| {
         path.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(ending))
@@ -131,8 +131,8 @@ pub(in crate::workspace::files) fn usual(path: &Path, size: Option<u64>) -> &'st
         ],
         // Only a recording has no names.
         Some(Kind::Media) if is("wav") => &SOUND[..4],
-        Some(Kind::Media) if is("flac") => &SOUND,
-        Some(Kind::Media) => &SHRUNK,
+        Some(Kind::Media) if is("mp3") => &MP3,
+        Some(Kind::Media) => &SOUND,
     }
 }
 
