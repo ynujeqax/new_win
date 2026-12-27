@@ -378,6 +378,7 @@ impl Ui {
             }
             if !self.closing {
                 self.window.uncover();
+                self.request_icons();
             }
         }
     }
@@ -667,11 +668,12 @@ impl Ui {
         if let Some(panel) = &self.group {
             panel.visible(&self.menu).into_iter().for_each(queue);
         }
-        // A hidden Start gets the others too, so a search shows them at once.
-        // Never so many that others have to go, or this would not end.
+        // An open Start gets the others too, before somebody has typed a
+        // letter. A waiting one takes no memory for them. Never so many that
+        // others have to go, or this would not end.
         const PART: usize = 16;
         let room = self.icons.len() + PART <= MOST_ICONS;
-        self.ahead = ids.is_empty() && self.waiting && room;
+        self.ahead = ids.is_empty() && !self.waiting && !self.arriving && room;
         if self.ahead {
             let catalog = menu.catalog();
             let missing = (0..MOST_ICONS)
@@ -2091,7 +2093,7 @@ fn start_appears_with_its_icons_or_after_a_short_wait() -> Result<()> {
 
 #[cfg(test)]
 #[test]
-fn a_waiting_start_gets_the_icons_of_all_programs() -> Result<()> {
+fn an_open_start_gets_the_icons_of_all_programs() -> Result<()> {
     let mut ui = Ui::new()?;
     let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
     let program = system.join(r"System32\cmd.exe");
@@ -2114,19 +2116,19 @@ fn a_waiting_start_gets_the_icons_of_all_programs() -> Result<()> {
             ui.receive(Reply::Icons(ui.generation, vec![(id, icon)]));
         }
     };
-    // Only what is on the page while somebody looks.
+    // Only what is on the page before it is on the screen.
+    (ui.waiting, ui.arriving) = (true, false);
+    ui.request_icons();
+    (ui.waiting, ui.arriving) = (false, true);
     ui.request_icons();
     assert!(!ui.ahead && ui.tried.is_empty());
-    ui.waiting = true;
-    for n in 1..=3 {
-        ui.request_icons();
-        assert!(ui.ahead && ui.tried.len() == 16 * n);
-        // They do not hold the window back.
-        ui.arriving = true;
-        ui.arrive(false);
-        assert!(!ui.arriving);
-        known(&mut ui);
-    }
+    (ui.loading, ui.icon_request) = (false, false);
+    ui.arrive(false);
+    assert!(!ui.arriving && ui.ahead && ui.tried.len() == 16);
+    known(&mut ui);
+    ui.request_icons();
+    assert!(ui.ahead && ui.tried.len() == 32);
+    known(&mut ui);
     for _ in 0..20 {
         ui.request_icons();
         known(&mut ui);
