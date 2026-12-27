@@ -773,7 +773,7 @@ impl Files {
     /// The rest of a folder that has just been read.
     fn await_folder(&mut self, win: &Window) {
         self.measure_restored(win);
-        self.read_restored(win);
+        self.read_restored(win, FRAME);
         self.settle(win, TURNING, Self::draws);
     }
 

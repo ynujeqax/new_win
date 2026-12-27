@@ -481,11 +481,11 @@ impl Files {
 
     /// The object was chosen before its page or the details came back, so
     /// nobody passes over it on the way to another one.
-    pub(in crate::workspace::files) fn read_restored(&mut self, win: &Window) {
+    pub(in crate::workspace::files) fn read_restored(&mut self, win: &Window, patience: Duration) {
         self.refresh_about(win);
         if self.reads_about(win) && !self.passing {
             self.read_about(win);
-            self.settle(win, FRAME, |f, win| f.reads_about(win));
+            self.settle(win, patience, |f, win| f.reads_about(win));
             self.panel.keep_places(self.reads_about(win));
         }
     }

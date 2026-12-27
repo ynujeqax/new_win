@@ -651,7 +651,7 @@ impl Files {
         self.end_preview(win);
         if tasks::held(win.handle) {
             self.settle(win, TURNING, Self::draws);
-            self.read_restored(win);
+            self.read_restored(win, READING);
         }
     }
 }
