@@ -581,7 +581,8 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
     let (cx, cy) = (w / 2, h / 2);
     let left = matches!(item.role, Role::App(_)) && !item.detail.is_empty();
     let center = if left { px(14 + item.side / 2) } else { cx };
-    let ink = if theme.contrast && (b.active || item.open) {
+    let lit = hot || pressed || b.active || item.open;
+    let ink = if theme.contrast && lit {
         theme.selected_text
     } else {
         theme.text
@@ -657,7 +658,7 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
             0
         };
         if theme.contrast {
-            if hot || pressed || b.active || item.open {
+            if lit {
                 crate::ink::rounded(dc, plate, px(round * 2), theme.selected);
             }
         } else if tint > 0 {
