@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     surface::Surface,
-    theme::{corner, rgb, shade, size},
+    theme::{corner, rgb, rgba, shade, size},
     workspace::chrome::{block, label},
 };
 use new_win::native::local::space::{Inside, Node, Shares, Space, Use, What};
@@ -715,7 +715,10 @@ impl Map {
             return;
         };
         let (r, round) = (tile.area, tile.round(dpi));
-        crate::ink::rounded(dc, r, round, t.fill(shade::PRESSED));
+        // A ground of high contrast would hide what is in the piece.
+        if !t.contrast {
+            crate::ink::rounded(dc, r, round, rgba(shade::PRESSED));
+        }
         let (color, width) = if self.keys.get() || t.contrast {
             (t.accent, pixels(2, dpi))
         } else {
