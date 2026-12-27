@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 pub(super) const BACK: u16 = flyout::FIRST_ID + 200;
 pub(super) const PASTE: u16 = BACK + 1;
-/// Opens the link, or pastes a text without its look.
+/// Opens the link, pastes a text without its look, or keeps a picture above
+/// all windows.
 pub(super) const OTHER: u16 = BACK + 2;
 pub(super) const PIN: u16 = BACK + 3;
 pub(super) const REMOVE: u16 = BACK + 4;
@@ -326,6 +327,7 @@ impl Whole {
             Content::Text(_, looks) if !looks.is_empty() => {
                 push(OTHER, "\u{e8d2}", win.tr("Only the text", "Лише текст"))
             }
+            Content::Picture(_) => push(OTHER, above::SIGN, win.tr("Keep above", "Поверх вікон")),
             _ => {}
         }
         let (mark, pin) = match copied.pinned {

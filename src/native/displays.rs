@@ -94,16 +94,24 @@ fn moved(place: RECT, from: RECT, to: RECT) -> RECT {
     }
 }
 
+fn area(monitor: HMONITOR) -> Result<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let known = unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool();
+    known
+        .then_some(info.rcWork)
+        .ok_or(Error::from_hresult(E_FAIL))
+}
+
+/// The part of the display with this window that programs can use.
+pub fn work_of(window: HWND) -> Result<RECT> {
+    area(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) })
+}
+
 /// Puts a window on the display with this point. A maximized one stays so.
 pub fn send(window: HWND, at: POINT) -> Result<()> {
-    let area = |monitor| {
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let known = unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool();
-        known.then_some(info.rcWork).ok_or(E_FAIL)
-    };
     unsafe {
         let from = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
         let to = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);

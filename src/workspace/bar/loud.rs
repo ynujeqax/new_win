@@ -1,9 +1,11 @@
 //! The volume for a moment above the bar, after its keys or the wheel over the
-//! speaker. It takes neither the keyboard nor the mouse from anybody.
+//! speaker, and some words about what has just happened. It takes neither the
+//! keyboard nor the mouse from anybody.
 use super::{
     flyout::{self, Item, Panel, Style},
     *,
 };
+use crate::workspace::controls;
 use new_win::taskbar::audio::Snapshot;
 
 pub(super) const LEAVE: usize = 22;
@@ -35,14 +37,26 @@ impl Bar {
     /// Nothing while a panel is open: that one shows the volume itself, or
     /// somebody works in it. The card of a screenshot has its own place.
     pub(super) fn show_volume(&mut self, win: &Window, sound: &Snapshot) {
+        if let Some(items) = items(win, sound) {
+            self.notice(win, win.tr("Volume", "Гучність"), (WIDTH, 64), items);
+        }
+    }
+
+    /// A sign and some words about something that shows itself nowhere else.
+    pub(super) fn say(&mut self, win: &Window, mark: &'static str, text: &str) {
+        let words = controls::bare_width(text, false) - 32;
+        let items = vec![
+            Item::label([10, 6, 40, 40], Style::Glyph(20), mark),
+            Item::label([56, 16, words, 20], Style::Text, text),
+        ];
+        self.notice(win, text, (56 + words + 20, 52), items);
+    }
+
+    fn notice(&mut self, win: &Window, title: &str, size: (i32, i32), items: Vec<Item>) {
         if self.busy() || self.turn.is_some() {
             return;
         }
-        let Some(items) = items(win, sound) else {
-            return;
-        };
         if self.loud.is_none() {
-            let title = win.tr("Volume", "Гучність");
             let Ok(mut panel) = Panel::new(win, flyout::LOW, title) else {
                 return;
             };
@@ -53,11 +67,8 @@ impl Bar {
         let Some(view) = &mut self.loud else {
             return;
         };
-        if view
-            .panel
-            .update(win, (WIDTH, 64), items, 0, false)
-            .is_err()
-        {
+        let _ = unsafe { SetWindowTextW(view.panel.hwnd, &HSTRING::from(title)) };
+        if view.panel.update(win, size, items, 0, false).is_err() {
             self.loud = None;
             return;
         }

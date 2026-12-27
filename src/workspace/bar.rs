@@ -1,5 +1,6 @@
 //! The main bar owns the window inventory. Secondary bars share the settings
 //! but expose system controls only.
+mod above;
 mod actions;
 mod arrival;
 mod below;
@@ -206,8 +207,16 @@ enum Reply {
     /// What was copied, and the same when it shows the screen.
     Copied(Option<crate::clipboard::list::Content>, Option<shot::Taken>),
     ShotSaved(bool),
+    /// A picture that stays above all windows, read in its full size.
+    Above(
+        crate::clipboard::list::Picture,
+        Option<new_win::native::local::image::Bitmap>,
+        String,
+    ),
     /// Whether something from the list is in the clipboard now.
     Placed(bool),
+    /// The same for something that is only copied.
+    Written(bool),
     /// The large picture for the page of one copied thing.
     Enlarged(u32, Option<new_win::native::local::image::Bitmap>),
 }
@@ -557,6 +566,8 @@ impl Bar {
                 Reply::Enlarged(id, picture) => self.enlarged(win, id, picture),
                 Reply::Copied(content, taken) => self.copied(win, content, taken),
                 Reply::ShotSaved(done) => self.shot_saved(win, done),
+                Reply::Above(picture, image, name) => self.above_ready(win, picture, image, name),
+                Reply::Written(done) => self.written(win, done),
                 Reply::Placed(done) => self.placed(win, done),
                 Reply::Place(false) => self.place_missing(win),
                 Reply::Command(true) | Reply::IconSaved(true) => {}
@@ -1351,6 +1362,7 @@ impl Screen for Bar {
                 self.poll_icons(win);
                 self.sync_sound(win, false)
             }
+            Event::Button(id) if id >= above::COPY => self.above_click(win, id),
             Event::Button(id) => self.click(win, id)?,
             Event::Context(id, point) if id >= tray::GRID || tray::on_bar(id).is_some() => {
                 self.icon_menu(win, id, point)
@@ -1494,7 +1506,7 @@ impl Screen for Bar {
         id: u16,
         mods: Modifiers,
     ) -> bool {
-        if self.move_key(win, key) {
+        if above::key(key, mods) || self.move_key(win, key) {
             return true;
         }
         if let Some(Overlay::Desktops(_)) = &self.overlay {

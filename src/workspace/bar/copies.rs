@@ -827,6 +827,7 @@ impl Bar {
             whole::PASTE => self.paste_copied(win, one, false),
             whole::OTHER => match &copied.content {
                 Content::Text(text, _) if let Some(link) = site(text) => self.open_link(win, link),
+                Content::Picture(_) => self.copied_above(win, one),
                 _ => self.paste_copied(win, one, true),
             },
             whole::PIN => self.pin_copied(win, one, !pinned),
@@ -842,6 +843,13 @@ impl Bar {
             _ => view.close_whole(win, list, view.panel.keyboard())?,
         }
         Ok(())
+    }
+
+    fn copied_above(&mut self, win: &Window, id: u32) {
+        let content = self.copies.list.get(id).map(|one| &one.content);
+        if let Some(Content::Picture(picture)) = content {
+            self.keep_above(win, picture.clone(), shot::name(win));
+        }
     }
 
     fn open_link(&mut self, win: &Window, link: Site) {
@@ -948,6 +956,25 @@ impl Bar {
         }
     }
 
+    /// Puts something into the clipboard and pastes it nowhere.
+    pub(super) fn copy_content(&mut self, win: &Window, content: Content) {
+        if cfg!(any(test, feature = "test-profile")) {
+            return self.written(win, true);
+        }
+        let owner = win.handle.0 as usize;
+        let write = move || list::write(HWND(owner as *mut _), &content, false).is_ok();
+        if !self.jobs.submit(move || Reply::Written(write())) {
+            self.command_error(win);
+        }
+    }
+
+    pub(super) fn written(&mut self, win: &Window, done: bool) {
+        match done {
+            true => self.say(win, "\u{e73e}", win.tr("Copied", "Скопійовано")),
+            false => self.command_error(win),
+        }
+    }
+
     /// The clipboard has it. The window in front gets it after its keyboard.
     pub(super) fn placed(&mut self, win: &Window, done: bool) {
         if !done {
@@ -1046,6 +1073,10 @@ impl Bar {
         }
         let all = win.tr("Show all of it\tSpace", "Показати повністю\tПробіл");
         menu.action(6, all).mark("\u{e890}");
+        if let Content::Picture(_) = copied.content {
+            let above = win.tr("Keep above all windows", "Тримати поверх усіх вікон");
+            menu.action(7, above).mark(above::SIGN);
+        }
         menu.separator();
         match copied.pinned {
             false => menu.action(4, win.tr("Pin", "Закріпити")).mark("\u{e718}"),
@@ -1073,6 +1104,7 @@ impl Bar {
             (2, _) => self.paste_row(win, id, true),
             (3, Some(link)) => self.open_link(win, link),
             (6, _) => self.look_at(win, copied.id, false)?,
+            (7, _) => self.copied_above(win, copied.id),
             (4, _) => self.pin_copied(win, copied.id, !copied.pinned),
             (5, _) => self.remove_copied(win, id)?,
             _ => {}
