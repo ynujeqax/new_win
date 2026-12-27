@@ -543,7 +543,8 @@ impl Dialog {
         }
     }
 
-    /// Changes the height and moves these controls with the lower edge.
+    /// Changes the height and moves these controls with the lower edge. What was
+    /// pressed stays below the mouse, so the upper edge keeps its place.
     pub(super) unsafe fn grow(&self, hwnd: HWND, by: i32, below: &[i32]) {
         unsafe {
             for &id in below {
@@ -563,7 +564,7 @@ impl Dialog {
             let mut r = RECT::default();
             let _ = GetWindowRect(hwnd, &mut r);
             let width = r.right - r.left;
-            let mut top = r.top - by / 2;
+            let mut top = r.top;
             if let Some(work) = work_area(hwnd) {
                 top = top.min(work.bottom - height).max(work.top);
             }
