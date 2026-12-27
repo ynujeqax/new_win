@@ -75,9 +75,12 @@ impl Source {
 fn code(win: &Window, link: &str) -> Option<(Art, i32)> {
     let code = qr::Code::new(link)?;
     let count = code.side as i32 + 8;
-    let side = *CODES.iter().find(|&&side| win.px(side) / count > 2)?;
+    let most = CODES.iter().map(|&side| win.px(side) / count);
+    let square = most.into_iter().find(|&square| square > 2)?;
+    // Only as large as its squares, with an edge of four of them.
+    let dpi = win.dpi() as i32;
+    let side = (square * count * 96 + dpi - 1) / dpi;
     let all = win.px(side);
-    let square = all / count;
     let from = (all - square * code.side as i32) / 2;
     let mut picture = crate::surface::Surface::new(all, all)?;
     for (n, pixel) in (0..).zip(picture.pixels_mut()) {
