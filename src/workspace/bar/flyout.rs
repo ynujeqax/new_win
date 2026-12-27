@@ -439,6 +439,8 @@ pub struct Panel {
     /// The next update is another page: it comes through the one
     /// before, as the pages of a window do.
     pub turns: bool,
+    /// Windows draws live pictures over it, which are in no picture of it.
+    pub live: bool,
     /// How far below its place it starts to appear. None is there at once.
     pub rises: Option<i32>,
     /// How far somebody has moved it from its place.
@@ -507,6 +509,7 @@ impl Panel {
                 max_scroll: 0,
                 passive: false,
                 turns: false,
+                live: false,
                 rises: match from {
                     // Windows waits for nothing after Alt + Tab.
                     MIDDLE => None,
@@ -591,8 +594,7 @@ impl Panel {
             return Ok(());
         }
         let shown = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
-        let page = turns && shown;
-        let turns = page && !resize;
+        let turns = turns && shown && !resize;
         if turns {
             surface::halo::dissolve(self.hwnd);
         }
@@ -663,7 +665,11 @@ impl Panel {
                 match parts {
                     _ if resize => {
                         let shape = surface::halo::Shape::all((width, height), win.px(32));
-                        surface::whole::turn(self.hwnd, loc, &[shape], page);
+                        let change = match self.live {
+                            true => surface::whole::resize,
+                            false => surface::whole::turn,
+                        };
+                        change(self.hwnd, loc, &[shape]);
                     }
                     None => surface::whole::refresh(self.hwnd),
                     Some(parts) => {

@@ -74,16 +74,18 @@ pub fn refresh(hwnd: HWND) {
     all(hwnd, size(hwnd), |_| {});
 }
 
-/// The same as `resize` for a panel, but softly. A new `page` that is larger
-/// comes over the old one.
-pub fn turn(hwnd: HWND, to: RECT, shapes: &[Shape], page: bool) {
+/// The same as `resize` for a panel, but softly. A larger page comes over the
+/// old one, a smaller one shows through it.
+pub fn turn(hwnd: HWND, to: RECT, shapes: &[Shape]) {
     let mut from = RECT::default();
     let _ = unsafe { GetWindowRect(hwnd, &mut from) };
     let within = |a: RECT, b: RECT| {
         a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom
     };
     let larger = within(from, to);
-    let soft = !halo::covered(hwnd) && if larger { page } else { within(to, from) };
+    // Whoever drags something in a panel does not lose it.
+    let free = unsafe { GetCapture() }.is_invalid();
+    let soft = !halo::covered(hwnd) && (larger && free || !larger && within(to, from));
     if !soft || !halo::swap(hwnd, larger, || set(hwnd, to, shapes)) {
         resize(hwnd, to, shapes);
     }

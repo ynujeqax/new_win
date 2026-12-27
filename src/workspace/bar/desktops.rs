@@ -635,7 +635,8 @@ impl Bar {
             self.dismiss(win);
             self.hide_panel(win);
             let from = self.desktops_source();
-            let panel = flyout::Panel::new(win, from, win.tr("Desktops", "Робочі столи"))?;
+            let mut panel = flyout::Panel::new(win, from, win.tr("Desktops", "Робочі столи"))?;
+            panel.live = true;
             let mut view = View {
                 panel,
                 first: 0,

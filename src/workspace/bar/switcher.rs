@@ -321,6 +321,7 @@ impl Bar {
             return;
         };
         panel.passive = true;
+        panel.live = true;
         let all = turn.windows.into_iter().map(|task| {
             let live = task
                 .target
