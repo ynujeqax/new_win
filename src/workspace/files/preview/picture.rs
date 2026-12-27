@@ -448,7 +448,11 @@ impl State {
         let guess = guess.is_some_and(|text| text.guessed.is_some())
             && (!looking || code >= at + room + 2 * size::MARKS);
         let some = !self.found.is_empty();
-        let map = self.canvas.map.get().filter(|_| l.image_visible() && self.canvas.mapped());
+        let map = self
+            .canvas
+            .map
+            .get()
+            .filter(|_| l.image_visible() && self.canvas.mapped());
         for (ids, here) in [
             (PIC_MINUS..PIC_DETAILS, shown || text),
             (PIC_LEFT..PIC_RIGHT, image || map.is_some()),

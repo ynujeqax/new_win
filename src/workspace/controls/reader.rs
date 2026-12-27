@@ -133,7 +133,11 @@ pub fn link_at(hwnd: HWND, point: POINT) -> Option<(RECT, String)> {
         let (here, next) = (place(near), place(near + 1));
         let (from, end) = (place(range.start), place(range.end));
         let left = if from.y == here.y { from.x } else { here.x };
-        let right = [end, next].iter().filter(|p| p.y == here.y).map(|p| p.x).max();
+        let right = [end, next]
+            .iter()
+            .filter(|p| p.y == here.y)
+            .map(|p| p.x)
+            .max();
         let size = pixels(20, crate::theme::dpi(hwnd));
         let mut area = RECT {
             left,
@@ -163,6 +167,14 @@ pub fn link_chosen(hwnd: HWND) -> Option<String> {
             link.0.start <= range.cpMin && range.cpMax <= link.0.end
         };
         page.links.iter().find(here).map(|link| link.1.clone())
+    })
+}
+
+#[cfg(test)]
+pub fn links(hwnd: HWND) -> Vec<(std::ops::Range<i32>, String)> {
+    SHOWN.with_borrow(|s| {
+        let page = s.get(&(hwnd.0 as isize)).and_then(|s| s.page.as_ref());
+        page.map(|page| page.0.links.clone()).unwrap_or_default()
     })
 }
 

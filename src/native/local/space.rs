@@ -144,11 +144,7 @@ fn lock(work: &Mutex<Work>) -> MutexGuard<'_, Work> {
 
 /// The whole tree, without a limit in time. `seen` counts its files on the way.
 /// Never follows junctions, offline items or links to folders, as `size`.
-pub fn space(
-    path: &Path,
-    seen: &AtomicU64,
-    cancel: impl Fn() -> bool + Sync,
-) -> io::Result<Space> {
+pub fn space(path: &Path, seen: &AtomicU64, cancel: impl Fn() -> bool + Sync) -> io::Result<Space> {
     validate(path, true)?;
     let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
     let root = Folder {

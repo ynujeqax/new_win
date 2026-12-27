@@ -3,7 +3,7 @@
 //! as text, so nothing of a file is lost silently. As everywhere in the field,
 //! every character of the file is escaped.
 use super::{Language, Open, escape};
-use std::{fmt::Write, iter::once, ops::Range};
+use std::{collections::HashMap, fmt::Write, iter::once, ops::Range};
 
 /// The numbers of the colours in the markup.
 pub const TEXT: usize = 1;
@@ -26,6 +26,14 @@ const INNER: i32 = 150;
 const STEP: i32 = 330;
 /// Deeper lists and quotes stay where the last step was.
 const DEEP: usize = 8;
+/// What is inside of so many blocks stays as it is written.
+const DEEPEST: usize = 24;
+/// The end of a link or of bold words is looked for only this far, so no file
+/// can keep the window waiting.
+const NEAR: usize = 1000;
+/// A larger table stays as it is written. The field takes no more columns.
+const COLUMNS: usize = 40;
+const CELLS: usize = 4000;
 
 #[derive(Default)]
 pub struct Page {
@@ -34,6 +42,8 @@ pub struct Page {
     pub links: Vec<(Range<i32>, String)>,
     /// Headings by the name that a link inside of the file has for them.
     heads: Vec<(String, i32)>,
+    /// How many headings have the same name.
+    same: HashMap<String, usize>,
     /// The width decides about something.
     pub rows: bool,
     at: i32,
@@ -44,6 +54,8 @@ pub struct Page {
     middle: Option<String>,
     /// Something is above, so the next block keeps its distance.
     begun: bool,
+    /// Blocks around this one.
+    around: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -115,7 +127,10 @@ fn name_of(line: &str) -> Option<(String, String)> {
 /// A line of three or more of the same marks.
 fn rule(line: &str) -> bool {
     let marks: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-    marks.len() >= 3 && ["-", "*", "_"].iter().any(|m| marks.replace(m, "").is_empty())
+    marks.len() >= 3
+        && ["-", "*", "_"]
+            .iter()
+            .any(|m| marks.replace(m, "").is_empty())
 }
 
 fn heading(line: &str) -> Option<(usize, &str)> {
@@ -243,7 +258,7 @@ fn tag(text: &str) -> Option<(String, bool, &str, usize)> {
         return None;
     }
     let mut quote = None;
-    for (at, c) in rest[length..].char_indices() {
+    for (at, c) in rest[length..].char_indices().take(NEAR) {
         match (quote, c) {
             (Some(q), _) if q == c => quote = None,
             (Some(_), _) => {}
@@ -283,8 +298,27 @@ fn value<'a>(inside: &'a str, name: &str) -> Option<&'a str> {
 }
 
 const LARGE: [&str; 21] = [
-    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "tr", "center",
-    "details", "summary", "blockquote", "section", "hr", "dl", "dt",
+    "p",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "ul",
+    "ol",
+    "li",
+    "table",
+    "tr",
+    "center",
+    "details",
+    "summary",
+    "blockquote",
+    "section",
+    "hr",
+    "dl",
+    "dt",
 ];
 
 fn entity(text: &str) -> Option<(char, usize)> {
@@ -325,7 +359,7 @@ fn entity(text: &str) -> Option<(char, usize)> {
 /// Where the text in brackets ends, seen from after the first one.
 fn closed(text: &str, open: char, close: char) -> Option<usize> {
     let (mut deep, mut skip) = (0, false);
-    for (at, c) in text.char_indices() {
+    for (at, c) in text.char_indices().take(NEAR) {
         if std::mem::take(&mut skip) {
             continue;
         }
@@ -346,7 +380,7 @@ fn closed(text: &str, open: char, close: char) -> Option<usize> {
 /// Where the marks that began a part of a line come again.
 fn end_of(text: &str, mark: &str) -> Option<usize> {
     let (mut at, sign) = (0, mark.chars().next()?);
-    while let Some(c) = text[at..].chars().next() {
+    while let Some(c) = text[at..].chars().next().filter(|_| at < NEAR) {
         let rest = &text[at..];
         if c == '\\' {
             at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
@@ -381,6 +415,16 @@ impl Page {
     }
 
     fn blocks(&mut self, lines: &[&str], place: Place) {
+        if self.around == DEEPEST {
+            let plain = vec![(Style::default(), lines.join("\u{b}"))];
+            return self.paragraph(&plain, &BODY, place, "");
+        }
+        self.around += 1;
+        self.parts(lines, place);
+        self.around -= 1;
+    }
+
+    fn parts(&mut self, lines: &[&str], place: Place) {
         let mut at = 0;
         while let Some(&line) = lines.get(at) {
             let rest = &lines[at..];
@@ -425,7 +469,11 @@ impl Page {
             {
                 let row = |l: &&&str| l.contains('|') && !l.trim().is_empty();
                 let count = rest[2..].iter().take_while(row).count();
-                self.table(&sides, line, &rest[2..2 + count], place);
+                if sides.len() > COLUMNS || sides.len() * (count + 1) > CELLS {
+                    self.code("", &rest[..2 + count], place);
+                } else {
+                    self.table(&sides, line, &rest[2..2 + count], place);
+                }
                 at += 2 + count;
             } else if name_of(line).is_some() {
                 at += 1;
@@ -476,33 +524,33 @@ impl Page {
         let good = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ');
         let name = name.trim().to_lowercase().replace(|c| !good(c), "");
         let name = name.replace(' ', "-");
-        let same = self.heads.iter().filter(|h| h.0 == name).count();
-        let name = if same > 0 { format!("{name}-{same}") } else { name };
+        let same = self.same.entry(name.clone()).or_default();
+        *same += 1;
+        let name = match *same {
+            1 => name,
+            n => format!("{name}-{}", n - 1),
+        };
         self.heads.push((name, self.at));
         self.paragraph(&runs, &look, place, "");
     }
 
     fn quote(&mut self, lines: &[&str], place: Place) {
-        if place.quoted || place.deep >= DEEP {
+        if place.quoted {
             return self.blocks(lines, place);
         }
         self.space(GAP);
         self.begun = false;
-        let (quoted, deep) = (true, place.deep + 1);
-        self.blocks(
-            lines,
-            Place {
-                quoted,
-                deep,
-                ..place
-            },
-        );
+        let quoted = true;
+        self.blocks(lines, Place { quoted, ..place });
         self.begun = true;
     }
 
     /// One list, and how many lines it takes.
     fn list(&mut self, lines: &[&str], place: Place) -> usize {
-        let (edge, ordered) = (depth(lines[0]), point(lines[0]).is_some_and(|p| p.1.is_some()));
+        let (edge, ordered) = (
+            depth(lines[0]),
+            point(lines[0]).is_some_and(|p| p.1.is_some()),
+        );
         // Where every point begins, and whether a line without text is between.
         let (mut starts, mut loose, mut at, mut inner) = (Vec::new(), false, 0, 0);
         while let Some(line) = lines.get(at) {
@@ -531,7 +579,9 @@ impl Page {
         }
         for (n, &(from, text)) in starts.iter().enumerate() {
             let to = starts.get(n + 1).map_or(end, |next| next.0);
-            let first = without(lines[from], text);
+            let bare = lines[from].trim_start();
+            let mark = bare.find(char::is_whitespace).unwrap_or(bare.len());
+            let first = without(&bare[mark..], text - depth(lines[from]) - mark);
             let mut inside = vec![first];
             inside.extend(lines[from + 1..to].iter().map(|l| spare(l, text)));
             let number = point(lines[from]).and_then(|p| p.1);
@@ -668,7 +718,11 @@ impl Page {
             out.push_str(r"\tab}");
             self.at += mark.encode_utf16().count() as i32 + 1;
         }
-        let ink = if place.quoted && look.ink == TEXT { FAINT } else { look.ink };
+        let ink = if place.quoted && look.ink == TEXT {
+            FAINT
+        } else {
+            look.ink
+        };
         self.runs(runs, look, ink);
         if place.quoted {
             self.end_cell();
@@ -859,7 +913,9 @@ impl Page {
         };
         while let Some(at) = rest[from..].find('<').map(|at| at + from) {
             if rest[at..].starts_with("<!--") {
-                let end = rest[at..].find("-->").map_or(rest.len(), |end| at + end + 3);
+                let end = rest[at..]
+                    .find("-->")
+                    .map_or(rest.len(), |end| at + end + 3);
                 tell(self, &rest[..at], &now, mark);
                 (rest, from) = (&rest[end..], 0);
                 continue;
@@ -988,11 +1044,17 @@ impl Page {
                             // The words that the picture has for those who do
                             // not see it.
                             let faint = now.link.is_none();
-                            let style = Style { faint, ..now.clone() };
+                            let style = Style {
+                                faint,
+                                ..now.clone()
+                            };
                             out.push((style, name.to_owned()));
                         } else {
                             let link = Some(link);
-                            let style = Style { link, ..now.clone() };
+                            let style = Style {
+                                link,
+                                ..now.clone()
+                            };
                             self.spans(name, style, out, deep + 1);
                         }
                         at += length;
@@ -1009,7 +1071,13 @@ impl Page {
                     if web && rest.len() > address.len() + 1 && !address.contains(' ') {
                         flush(out, &now, &mut plain);
                         let link = Some(address.to_owned());
-                        out.push((Style { link, ..now.clone() }, address.to_owned()));
+                        out.push((
+                            Style {
+                                link,
+                                ..now.clone()
+                            },
+                            address.to_owned(),
+                        ));
                         at += address.len() + 2;
                         continue;
                     }
@@ -1046,13 +1114,16 @@ impl Page {
                     }
                 }
                 'h' if !word && now.link.is_none() => {
-                    let web = ["https://", "http://"].iter().find(|p| rest.starts_with(**p));
+                    let web = ["https://", "http://"]
+                        .iter()
+                        .find(|p| rest.starts_with(**p));
                     if let Some(web) = web {
                         let end = rest.find(|c: char| c.is_whitespace() || "<>\"`".contains(c));
                         let mut address = &rest[..end.unwrap_or(rest.len())];
                         // The end of the sentence is not a part of it.
                         loop {
-                            let shorter = address.trim_end_matches(['.', ',', ';', ':', '!', '?', '*']);
+                            let shorter =
+                                address.trim_end_matches(['.', ',', ';', ':', '!', '?', '*']);
                             let shorter = match shorter.strip_suffix(')') {
                                 Some(less) if !less.contains('(') => less,
                                 _ => shorter,
@@ -1065,7 +1136,13 @@ impl Page {
                         if address.len() > web.len() {
                             flush(out, &now, &mut plain);
                             let link = Some(address.to_owned());
-                            out.push((Style { link, ..now.clone() }, address.to_owned()));
+                            out.push((
+                                Style {
+                                    link,
+                                    ..now.clone()
+                                },
+                                address.to_owned(),
+                            ));
                             at += address.len();
                             continue;
                         }
@@ -1083,7 +1160,9 @@ impl Page {
     /// before it: the words, the address and the length.
     fn link<'a>(&self, text: &'a str) -> Option<(&'a str, String, usize)> {
         let start = 1 + usize::from(text.starts_with('!'));
-        let inner = text.get(start..).filter(|_| text[start - 1..].starts_with('['))?;
+        let inner = text
+            .get(start..)
+            .filter(|_| text[start - 1..].starts_with('['))?;
         let end = closed(inner, '[', ']')?;
         let (words, after) = (&inner[..end], &inner[end + 1..]);
         let length = start + end + 1;
@@ -1131,7 +1210,10 @@ fn share(wanted: &[i32], room: i32) -> Vec<i32> {
             break;
         }
     }
-    let sum: i64 = left.iter().map(|&n| i64::from(wanted[n].min(3 * room))).sum();
+    let sum: i64 = left
+        .iter()
+        .map(|&n| i64::from(wanted[n].min(3 * room)))
+        .sum();
     // None gets so little that its words break.
     let least = rest / left.len().max(1) as i32 / 2;
     let free = i64::from(rest - least * left.len() as i32);
@@ -1171,4 +1253,163 @@ fn goes_on(line: &str) -> bool {
         && !rule(line)
         && !list
         && !tag(bare).is_some_and(|t| LARGE.contains(&t.0.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words of the page without its markup, with a line for each block.
+    fn told(text: &str) -> String {
+        let page = page(text, 9000);
+        let mut out = String::new();
+        let mut rest = page.markup.as_str();
+        while let Some(c) = rest.chars().next() {
+            rest = &rest[c.len_utf8()..];
+            match c {
+                '{' | '}' | '\n' => {}
+                '\\' if rest.starts_with(['\\', '{', '}']) => {
+                    out.push(char::from(rest.as_bytes()[0]));
+                    rest = &rest[1..];
+                }
+                '\\' => {
+                    let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+                    let (word, after) = rest.split_at(end.unwrap_or(rest.len()));
+                    rest = after.strip_prefix(' ').unwrap_or(after);
+                    match word {
+                        "par" | "row" | "line" => out.push('\n'),
+                        "cell" => out.push('|'),
+                        "tab" => out.push('\t'),
+                        _ => {
+                            let sign = word.strip_prefix('u').and_then(|n| n.parse::<i32>().ok());
+                            out.extend(sign.and_then(|n| char::from_u32(n as u32)));
+                        }
+                    }
+                }
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_words_of_a_file_stay_and_its_marks_become_a_page() {
+        for (text, page) in [
+            ("# A *b*\n\nc\nd  \ne\\\nf", "A b\nc d\ne\nf\n"),
+            (
+                "- a\n- b\n  - c\n    more\n    - d\n\n1) e\n2) f",
+                "•\ta\n•\tb\n◦\tc more\n▪\td\n1.\te\n2.\tf\n",
+            ),
+            ("- [x] a\n- [ ] b\n- [c](d)", "☑\ta\n☐\tb\n•\tc\n"),
+            (
+                "- a\n\n  b\n\n      code\n- # c",
+                "•\ta\nb\n\ncode|\n•\t\nc\n",
+            ),
+            ("a\n===\nb\n---\nc", "a\nb\nc\n"),
+            ("> a\n> b\n>\n> - c\nlazy\n\nd", "a b|\n•\tc lazy|\nd\n"),
+            ("a\n\n***\n\nb", "a\n\n|\nb\n"),
+            ("|a|b|\n|-|:-:|\n|`x\\|y`|\n\n|c|", "a|b|\nx\\|y||\n|c|\n"),
+            ("a | b\nc", "a | b c\n"),
+            (
+                "```rust\nfn a() {}\n\n# b\n```\nc",
+                "fn a() {}\n\n# b|\nc\n",
+            ),
+            ("```\nnot closed", "not closed|\n"),
+            (
+                "**a** __b__ ~~c~~ ***d*** 2*3*4 snake_case_name",
+                "a b c d 234 snake_case_name\n",
+            ),
+            (
+                "**not closed, * alone \\*x\\* a**",
+                "not closed, * alone *x* a\n",
+            ),
+            (
+                "[a](b \"c\") ![d](e) [f][g] [h] <http://i.j>\n\n[g]: k",
+                "a d f [h] http://i.j\n",
+            ),
+            (
+                "&lt;a&gt; &amp;&nope; &#1078; `&lt;`",
+                "<a> &&nope; ж &lt;\n",
+            ),
+            (
+                "<p align=\"center\">a<br>b</p>\n\n<!-- c -->\n<b>d</b> 1 < 2",
+                "a\nb\nd 1 < 2\n",
+            ),
+            ("---\na: b\n---\n# c", "a: b|\nc\n"),
+            ("---\n\na", "|\na\n"),
+            ("{\\b} \\ \u{1f642}", "{\\b} \\ \n"),
+        ] {
+            assert_eq!(told(text), page, "{text}");
+        }
+        let page = page("## Ж, a b\n# c\n## c\n[d](#c) http://e.f/(g).", 9000);
+        let heads: Vec<_> = page.heads.iter().map(|h| h.0.as_str()).collect();
+        assert_eq!(heads, ["ж-a-b", "c", "c-1"]);
+        assert_eq!((page.head("C"), page.head("no")), (Some(9), None));
+        let links: Vec<_> = page
+            .links
+            .iter()
+            .map(|l| (l.0.clone(), l.1.as_str()))
+            .collect();
+        assert_eq!(links, [(13..14, "#c"), (15..30, "http://e.f/(g)")]);
+    }
+
+    #[test]
+    fn no_file_stops_the_page() {
+        let sample = include_str!("page.md");
+        assert!(!page(sample, 9000).markup.is_empty());
+        // Every beginning of a file, as when only a part of it is read.
+        for (end, _) in sample.char_indices() {
+            page(&sample[..end], 9000);
+        }
+        for part in [
+            ">",
+            "> ",
+            "- ",
+            "1. ",
+            "* ",
+            "#",
+            "# a\n",
+            "`",
+            "```\n",
+            "~~~",
+            "[",
+            "![",
+            "[a](",
+            "*a ",
+            "**",
+            "_",
+            "~~",
+            "<",
+            "<a \"",
+            "<p>",
+            "<!--",
+            "|",
+            "|-",
+            "|\n",
+            "|a|\n|-|\n",
+            "&",
+            "&#",
+            "\\",
+            "\n",
+            "  ",
+            "\t",
+            "[a]: b\n",
+            "[a]",
+            "---\n",
+            "a\n===\n",
+            "h",
+            "http://",
+            "\u{1f642}",
+            "\u{b}",
+            "- a\n  > b\n",
+            "  - a\n",
+        ] {
+            let count = 10_000 / part.len();
+            let begun = std::time::Instant::now();
+            page(&part.repeat(count), 9000);
+            page(&(part.repeat(count) + "Ж"), 3000);
+            let took = begun.elapsed().as_millis();
+            assert!(took < 4000, "{part:?} {took} ms");
+        }
+    }
 }

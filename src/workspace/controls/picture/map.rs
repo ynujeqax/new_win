@@ -158,7 +158,13 @@ fn squares(amounts: &[f64], [mut x, mut y, mut w, mut h]: [f64; 4]) -> Vec<[f64;
 
 /// The pieces of one folder in `area` with this gap between them. The number of
 /// a piece is its place in the folder, the last one can be the rest.
-fn pieces(bytes: u64, inside: &Inside, area: RECT, gap: i32, least: i32) -> Vec<(RECT, Option<usize>)> {
+fn pieces(
+    bytes: u64,
+    inside: &Inside,
+    area: RECT,
+    gap: i32,
+    least: i32,
+) -> Vec<(RECT, Option<usize>)> {
     let (w, h) = (area.right - area.left + gap, area.bottom - area.top + gap);
     if bytes == 0 || w <= gap || h <= gap {
         return Vec::new();
@@ -172,7 +178,12 @@ fn pieces(bytes: u64, inside: &Inside, area: RECT, gap: i32, least: i32) -> Vec<
     if rest >= 1. {
         amounts.push(rest);
     }
-    let start = [f64::from(area.left), f64::from(area.top), f64::from(w), f64::from(h)];
+    let start = [
+        f64::from(area.left),
+        f64::from(area.top),
+        f64::from(w),
+        f64::from(h),
+    ];
     let places = squares(&amounts, start).into_iter().enumerate();
     let round = |[x, y, w, h]: [f64; 4]| RECT {
         left: x.round() as i32,
@@ -340,11 +351,15 @@ impl Map {
             let node = found(folder, &tile.way).unwrap_or(folder);
             let (mut names, mut bytes) = (self.names(&tile.way), node.bytes);
             if tile.piece == Piece::Rest {
-                names += if uk { "  ›  дрібні файли" } else { "  ›  small files" };
+                names += if uk {
+                    "  ›  дрібні файли"
+                } else {
+                    "  ›  small files"
+                };
                 let of = &tile.way;
-                let others = tiles.iter().filter(|other| {
-                    other.way.len() == of.len() + 1 && other.way.starts_with(of)
-                });
+                let others = tiles
+                    .iter()
+                    .filter(|other| other.way.len() == of.len() + 1 && other.way.starts_with(of));
                 let others = others.filter_map(|other| found(folder, &other.way));
                 bytes -= others.map(|node| node.bytes).sum::<u64>();
             }
@@ -362,7 +377,10 @@ impl Map {
     /// The same in one line, for a screen reader.
     pub fn words(&self, uk: bool) -> String {
         let (names, amount) = self.told(uk);
-        format!("{names}, {}", amount.split_whitespace().collect::<Vec<_>>().join(" "))
+        format!(
+            "{names}, {}",
+            amount.split_whitespace().collect::<Vec<_>>().join(" ")
+        )
     }
 
     pub fn at(&self, point: POINT) -> Option<usize> {
@@ -429,7 +447,11 @@ impl Map {
 
     /// The pieces are laid again only for another size.
     fn fit(&self, area: RECT, dpi: u32) {
-        if self.look.get().is_some_and(|look| (look.0, look.1) == (area, dpi)) {
+        if self
+            .look
+            .get()
+            .is_some_and(|look| (look.0, look.1) == (area, dpi))
+        {
             return;
         }
         self.look.set(None);
@@ -472,7 +494,13 @@ impl Canvas {
         }
         if let Some(drawn) = drawn.as_ref() {
             if map.look.replace(look) != look {
-                map.pieces(drawn.destination(), (area.left, area.top), t, l.dpi, self.uk.get());
+                map.pieces(
+                    drawn.destination(),
+                    (area.left, area.top),
+                    t,
+                    l.dpi,
+                    self.uk.get(),
+                );
                 crate::ink::settle(drawn.destination());
             }
             crate::ink::settle(dc);
@@ -490,7 +518,14 @@ impl Canvas {
         let y = l.tools();
         let of = r(start, y, (end - start - used - 16).max(1), 30);
         label(dc, of, &names, t.small, t.soft, DT_LEFT);
-        label(dc, r(end - used, y, used, 30), &amount, t.small, t.text, DT_RIGHT);
+        label(
+            dc,
+            r(end - used, y, used, 30),
+            &amount,
+            t.small,
+            t.text,
+            DT_RIGHT,
+        );
     }
 }
 
@@ -580,7 +615,11 @@ impl Map {
                             crate::ink::rounded(dc, r, round, color);
                         }
                         if width >= p(64) && height >= top + p(18) {
-                            let name = if uk { "Дрібні файли" } else { "Small files" };
+                            let name = if uk {
+                                "Дрібні файли"
+                            } else {
+                                "Small files"
+                            };
                             label(dc, line(top, side), name, t.note, t.muted, DT_LEFT);
                         }
                     }
@@ -629,7 +668,10 @@ mod tests {
 
     fn map() -> Map {
         let deep = folder("deep", vec![file("a.jpg", 5_000), file("b.jpg", 1_000)]);
-        let trip = folder("trip", vec![deep, file("c.jpg", 2_000), file("tiny.jpg", 1)]);
+        let trip = folder(
+            "trip",
+            vec![deep, file("c.jpg", 2_000), file("tiny.jpg", 1)],
+        );
         let root = folder("root", vec![trip, file("d.jpg", 3_000), file("e.jpg", 999)]);
         let space = Space { root, skipped: 0 };
         let say = |bytes, _| format!("{bytes} B");
@@ -687,7 +729,9 @@ mod tests {
         assert_eq!(map.sums(), (3, 12_000, [0, 12_000, 0, 0, 0, 0, 0]));
         let at = |way: &[usize]| {
             let tiles = map.tiles.borrow();
-            tiles.iter().position(|t| t.way == way && t.piece != Piece::Rest)
+            tiles
+                .iter()
+                .position(|t| t.way == way && t.piece != Piece::Rest)
         };
         // The keys go over the pieces of this folder alone.
         map.next(true);

@@ -188,12 +188,18 @@ fn words(content: &Text) -> Facts {
     let brief = if content.more {
         beginning()
     } else {
-        Fact::plain(("Words", "Слів"), counted(text.split_whitespace().count() as u64))
+        Fact::plain(
+            ("Words", "Слів"),
+            counted(text.split_whitespace().count() as u64),
+        )
     };
     let mut rows = vec![Fact(brief.0, brief.1.clone())];
     if !content.more {
         let letters = text.chars().filter(|c| !c.is_control()).count();
-        rows.push(Fact::plain(("Characters", "Символів"), counted(letters as u64)));
+        rows.push(Fact::plain(
+            ("Characters", "Символів"),
+            counted(letters as u64),
+        ));
     }
     Facts {
         brief,
