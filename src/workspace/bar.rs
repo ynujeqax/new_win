@@ -484,6 +484,8 @@ impl Bar {
         if self.hidden() {
             if !self.visibility.covered() {
                 self.poll_loads(win);
+                // It comes back with the buttons that are true by then.
+                self.list_windows(win, force);
             }
             if win.primary() {
                 self.note_layout(win, new_win::native::input::Focus::current());
@@ -509,6 +511,13 @@ impl Bar {
         self.name_viewers();
         self.poll_loads(win);
         self.poll_transfers(win);
+        let late = self.last.elapsed() >= Duration::from_secs(4);
+        self.list_windows(win, force || late);
+    }
+
+    /// Asks which windows are open. Without `force` only when another one has
+    /// come to the front.
+    fn list_windows(&mut self, win: &Window, force: bool) {
         if !self.has_programs(win)
             || self.loading
             || self.held.is_some()
@@ -518,7 +527,7 @@ impl Bar {
             return;
         }
         let active = unsafe { GetForegroundWindow().0 as usize };
-        if force || self.foreground != active || self.last.elapsed() >= Duration::from_secs(4) {
+        if force || self.foreground != active {
             self.foreground = active;
             self.last = Instant::now();
             self.stale = false;
@@ -874,6 +883,18 @@ impl Bar {
         }
         self.mark_panel(win, from);
     }
+    /// `open` makes a panel that takes the place of this one, like another page
+    /// of it. This one stays on the screen until the other is there.
+    fn turn_panel<T>(&mut self, win: &Window, open: impl FnOnce(&mut Self) -> T) -> T {
+        let hwnd = self.panel().map_or(HWND::default(), |p| p.hwnd);
+        let last = self.overlay.take();
+        let done = flyout::instead(hwnd, || open(self));
+        if self.overlay.is_none() {
+            self.overlay = last;
+            self.hide_panel(win);
+        }
+        done
+    }
     /// Before something of the shell opens over the window in front.
     fn remember_front(&mut self, win: &Window) {
         let front = unsafe { GetForegroundWindow() };
@@ -913,7 +934,8 @@ impl Bar {
         match action {
             Ok(sound::Action::Stay) => {}
             Ok(sound::Action::Back(keyboard)) => {
-                if self.quick_panel(win, quick::SOUND, keyboard).is_err() {
+                let quick = |bar: &mut Self| bar.quick_panel(win, quick::SOUND, keyboard);
+                if self.turn_panel(win, quick).is_err() {
                     self.hide_panel(win);
                 }
             }

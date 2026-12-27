@@ -77,8 +77,8 @@ pub(super) enum Answer {
     Projected(Result<()>),
     /// Networks, and whether the search is over.
     Nearby(List, bool),
-    /// The connection in use, for its open card.
-    Details(Details),
+    /// The connection with this name, for its page.
+    Details(String, Details),
     Paired(Option<Vec<Device>>),
     /// A connection or a removal on one of the pages.
     Worked(Result<()>),
@@ -540,6 +540,8 @@ impl View {
         } else {
             TILE
         };
+        // The pages start with the height of this one.
+        self.panel.least = Some(0);
         self.panel.update(win, (width, height), v, focus, keyboard)
     }
 }
@@ -574,15 +576,9 @@ impl Bar {
             .into_iter()
             .find(|&id| self.layout.slots.iter().any(|s| status::id(s.role) == id))
             .unwrap_or(NETWORK);
-        // The way back from the sound, whose page this one covers.
-        let back = matches!(self.overlay, Some(Overlay::Sound(_)));
         self.hide_panel(win);
-        let mut panel = Panel::new(win, from, win.tr("Quick settings", "Швидкі налаштування"))?;
-        if back {
-            panel.rises = Some(0);
-        }
         let mut view = View {
-            panel,
+            panel: Panel::new(win, from, win.tr("Quick settings", "Швидкі налаштування"))?,
             order: Vec::new(),
             busy: None,
             light: Slide::default(),
@@ -594,9 +590,6 @@ impl Bar {
             pages: Pages::default(),
         };
         view.render(win, &self.known, focus, keyboard)?;
-        if back {
-            crate::surface::halo::instead(view.panel.hwnd);
-        }
         self.overlay = Some(Overlay::Quick(Box::new(view)));
         self.mark_panel(win, from);
         self.prepare_quick(win);
@@ -668,7 +661,10 @@ impl Bar {
         };
         let known = &mut self.known;
         let changed = match answer {
-            Answer::Radios(v) => known.radios.replace(v.clone()) != Some(v),
+            Answer::Radios(v) => {
+                let changed = known.radios.replace(v.clone()) != Some(v);
+                self.quick_view().is_some_and(|(v, _)| v.pages.settled()) || changed
+            }
             Answer::Modes(v) => known.modes.replace(v) != Some(v),
             Answer::Screens(v) => known.screens.replace(v.clone()) != Some(v),
             Answer::Volume(sound) => {
@@ -704,8 +700,11 @@ impl Bar {
                 true
             }
             Answer::Nearby(list, last) => self.nearby(list, last),
-            Answer::Details(v) => self.detailed(v),
-            Answer::Paired(v) => known.paired.replace(v.clone()) != Some(v),
+            Answer::Details(name, v) => self.detailed(&name, v),
+            Answer::Paired(v) => {
+                let changed = known.paired.replace(v.clone()) != Some(v);
+                self.quick_view().is_some_and(|(v, _)| v.pages.settled()) || changed
+            }
             Answer::Worked(result) => {
                 self.worked(win, result);
                 true
@@ -942,10 +941,7 @@ impl Bar {
         match id {
             _ if id >= BACK => self.page_click(win, id, keyboard)?,
             SETTINGS => self.quick_settings(win, Command::Network),
-            SOUND => {
-                self.hide_panel(win);
-                self.sound_panel(win, true);
-            }
+            SOUND => self.turn_panel(win, |bar| bar.sound_panel(win, true)),
             LIGHT | VOLUME => {}
             MUTE => self.mute(win),
             _ if id == MORE + WIFI => self.quick_page(win, Page::Wifi, keyboard)?,
@@ -1010,7 +1006,7 @@ impl Bar {
         let id = view.panel.focused();
         let page = view.pages.now != Page::Tiles;
         match key {
-            VK_ESCAPE if page => self.quick_page(win, Page::Tiles, true)?,
+            VK_ESCAPE if page => self.page_back(win, true)?,
             VK_UP | VK_DOWN if page => self.page_arrow(win, key == VK_DOWN)?,
             VK_ESCAPE => {
                 let from = view.panel.from;

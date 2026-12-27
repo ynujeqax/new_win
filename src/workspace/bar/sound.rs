@@ -109,6 +109,9 @@ pub(super) struct View {
     nested: bool,
     data: Snapshot,
     loaded: bool,
+    /// The page that the last answer was for. Until it is the shown one,
+    /// nobody knows yet what is missing on it.
+    heard: Option<Page>,
     /// The page that is shown as soon as its values come, and its focus.
     next: Option<(Page, u16, bool, Instant)>,
     icons: HashMap<PathBuf, super::flyout::Art>,
@@ -150,9 +153,7 @@ impl View {
     /// `nested` when quick settings opened the panel and wait behind it.
     pub fn open(win: &Window, from: u16, nested: bool) -> Result<Self> {
         let mut panel = Panel::new(win, from, win.tr("Sound", "Звук"))?;
-        if nested {
-            panel.rises = Some(0);
-        }
+        panel.least = Some(0);
         let worker = if cfg!(test) {
             None
         } else {
@@ -169,6 +170,7 @@ impl View {
             page: Page::Output,
             nested,
             loaded: last.is_some(),
+            heard: None,
             data: last.unwrap_or_default(),
             next: None,
             icons: HashMap::new(),
@@ -370,6 +372,7 @@ impl View {
     }
     fn accept(&mut self, win: &Window, reading: Reading) -> Result<()> {
         let mut changed = !self.loaded || !self.sending.is_empty() || self.chosen.take().is_some();
+        changed |= self.heard.replace(reading.page) != Some(reading.page);
         let focus = self.panel.focused();
         let target = self.current(focus).map(|c| c.target.clone());
         let sent = std::mem::take(&mut self.sending);
@@ -568,8 +571,8 @@ impl View {
         if self.page == Page::Input {
             self.data.peak = None;
         }
+        self.heard.take_if(|heard| *heard != page);
         self.page = page;
-        self.panel.turns = true;
         self.render(win, focus, keyboard)?;
         self.refresh(win);
         Ok(())
@@ -611,7 +614,6 @@ impl View {
                     .collect();
                 if !self.reset.is_empty() {
                     self.page = Page::Reset;
-                    self.panel.turns = true;
                     self.render(win, CANCEL, keyboard)?;
                 }
             }
@@ -1338,10 +1340,12 @@ mod tests {
         use media::Command::*;
         let (mut bar, win) = test_panel()?;
         let v = view(&mut bar);
-        let quiet = (v.order.clone(), height(v), v.items(&win).1.len());
+        // What the page needs. The panel itself gets no lower while it is open.
+        let needs = |v: &View| v.items(&win).0.1;
+        let quiet = (v.order.clone(), needs(v), v.items(&win).1.len());
         let near = |size: i32, design| (size - win.px(design)).abs() <= 1;
         v.accept(&win, heard(Some(song(&[Previous, Pause, Next]))))?;
-        assert!(near(height(v) - quiet.1, 56));
+        assert_eq!(needs(v) - quiet.1, 56);
         let buttons = [TAP, TAP + 1, TAP + 2];
         let after = v.order.iter().skip_while(|&&id| id != VOLUME).skip(1);
         assert!(after.clone().take(3).eq(&buttons));
@@ -1386,7 +1390,8 @@ mod tests {
         v.click(&win, BACK, false)?;
         assert!(v.panel.contains(TAP + 2));
         v.accept(&win, heard(None))?;
-        assert_eq!((v.order.clone(), height(v), v.items(&win).1.len()), quiet);
+        assert_eq!((v.order.clone(), needs(v), v.items(&win).1.len()), quiet);
+        assert_eq!(height(v), tall);
         Ok(())
     }
 
@@ -1646,6 +1651,31 @@ mod tests {
         v.next.as_mut().unwrap().3 -= PATIENCE * 2;
         v.poll(&win, true)?;
         assert!(v.page == Page::Input);
+        // A slow answer is not a missing one.
+        let has = |v: &View, text: &str| v.items(&win).1.iter().any(|item| item.label == text);
+        let missing = win.tr(
+            "Input meter unavailable · check access",
+            "Індикатор недоступний · перевірте дозвіл",
+        );
+        assert!(!has(v, missing) && has(v, win.tr("Input level", "Рівень входу")));
+        let nothing = |page| Reading {
+            page,
+            icons: Vec::new(),
+            playing: None,
+            data: Some(Snapshot {
+                peak: None,
+                sessions: None,
+                ..snapshot()
+            }),
+            failed: vec![],
+        };
+        v.accept(&win, nothing(Page::Input))?;
+        assert!(has(v, missing));
+        v.turn(&win, Page::Mixer, BACK, false)?;
+        let list = win.tr("No list of apps", "Список програм недоступний");
+        assert!(!has(v, list) && has(v, win.tr("Checking…", "Перевірка…")));
+        v.accept(&win, nothing(Page::Mixer))?;
+        assert!(has(v, list));
         Ok(())
     }
 

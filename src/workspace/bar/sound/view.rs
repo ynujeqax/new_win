@@ -235,7 +235,7 @@ impl View {
             .as_ref()
             .map_or(0, |now| MEDIA_ROW + now.time.map_or(0, |_| TIME_ROW));
         let (top, n, title, footer) = if mic {
-            if let Some(peak) = self.data.peak {
+            if let Some(peak) = self.data.peak.or(self.waits().then_some(0)) {
                 v.push(Item::label(
                     [20, 107, 101, 20],
                     Style::Muted,
@@ -369,6 +369,11 @@ impl View {
             425 + media + more
         }
     }
+    /// The answer for this page is still on its way.
+    fn waits(&self) -> bool {
+        self.worker.is_some() && self.heard != Some(self.page)
+    }
+
     fn mixer(&self, win: &Window, v: &mut Vec<Item>) -> i32 {
         let output = &self.data.output;
         let device = output
@@ -401,11 +406,11 @@ impl View {
             win.tr("Apps", "Програми"),
         ));
         let Some(rows) = &self.data.sessions else {
-            v.push(Item::label(
-                [20, 220, 328, 24],
-                Style::Muted,
-                win.tr("No list of apps", "Список програм недоступний"),
-            ));
+            let text = match self.waits() {
+                true => win.tr("Checking…", "Перевірка…"),
+                false => win.tr("No list of apps", "Список програм недоступний"),
+            };
+            v.push(Item::label([20, 220, 328, 24], Style::Muted, text));
             return 270;
         };
         if rows.is_empty() {
@@ -496,7 +501,7 @@ impl View {
             (CONFIRM, left, reset),
         ] {
             let place = [x, y, width(label), 36];
-            v.push(Item::label(place, Style::Push, label).button(id, label))
+            v.push(Item::label(place, Style::Push(false), label).button(id, label))
         }
         y + 52
     }

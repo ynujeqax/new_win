@@ -37,9 +37,10 @@ fn chosen(win: &Window) -> Vec<Place> {
 
 impl View {
     fn open(win: &Window, from: u16) -> Result<Self> {
-        let panel = Panel::new(win, from, title(win))?;
+        let mut panel = Panel::new(win, from, title(win))?;
         let cue = win.tr("Add a city", "Додати місто");
         let edit = panel.field(win, FIELD, PLACE, 10, cue)?;
+        panel.types = edit;
         let mut view = Self {
             panel,
             edit,
@@ -239,8 +240,7 @@ impl Bar {
 
     pub(super) fn cities_click(&mut self, win: &Window, id: u16, keyboard: bool) -> Result<()> {
         if id == BACK {
-            self.hide_panel(win);
-            return self.clock_panel(win);
+            return self.turn_panel(win, |bar| bar.clock_panel(win));
         }
         // The last change is still on its way to the file.
         if self.saving {
