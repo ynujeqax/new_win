@@ -725,6 +725,14 @@ impl App<'_> {
         }
         let new = [
             (
+                ["Draw on a screenshot", "Малюйте на знімку екрана"],
+                [
+                    "Arrows, numbers, words, a cover for what is private",
+                    "Стрілки, номери, слова, мозаїка поверх приватного",
+                ],
+                "Print Screen",
+            ),
+            (
                 ["Any color on the screen", "Будь-який колір з екрана"],
                 [
                     "A magnifier finds the point, its color is copied",
@@ -751,18 +759,10 @@ impl App<'_> {
             (
                 ["Start answers more", "«Пуск» знає більше"],
                 [
-                    "time in Tokyo, in 45 days, #8a7cff",
-                    "час у Токіо, через 45 днів, #8a7cff",
+                    "remind me at 18:00 to call, time in Tokyo, #8a7cff",
+                    "нагадай о 18:00 подзвонити, час у Токіо, #8a7cff",
                 ],
                 "Win",
-            ),
-            (
-                ["Several timers at once", "Кілька таймерів одразу"],
-                [
-                    "With names and a pause, in the calendar",
-                    "З назвами й паузою, у календарі",
-                ],
-                "",
             ),
         ];
         Some((self.tr("New in this version", "Нове в цій версії"), new))
