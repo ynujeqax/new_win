@@ -1641,14 +1641,15 @@ pub fn filled_folder(dc: HDC, r: RECT, active: bool, cover: &crate::surface::Sur
     const FRONT: &str = "M2.9 11.6h18.2a1.8 1.8 0 0 1 1.8 1.8v5.2a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2v-5.2a1.8 1.8 0 0 1 1.8-1.8z";
     let [back, front] = folder_shades(active);
     let sheet = (SHEET, [0.0, 2.5, 0.0, 13.5], [0xfffaeeff; 2]);
-    layers(
-        dc,
-        r,
-        24.0,
-        &[(FOLDER_BACK, [0.0, 3.6, 0.0, 20.4], back), sheet],
-    );
+    layers(dc, r, 24.0, &[(FOLDER_BACK, [0.0, 3.6, 0.0, 20.4], back)]);
     let at = |v: i32| (r.right - r.left) * v / 240;
     let hidden = ((1.0 - share) * at(64) as f32).round() as i32;
+    let lower = RECT {
+        top: r.top + hidden,
+        bottom: r.bottom + hidden,
+        ..r
+    };
+    layers(dc, lower, 24.0, &[sheet]);
     let place = RECT {
         left: r.left + at(37),
         top: r.top + at(22) + hidden,
