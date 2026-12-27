@@ -314,7 +314,15 @@ impl View {
             y += 68;
         }
         let others = known.others();
-        let silent = known.silent(win, Toggle::Wifi, self.busy);
+        if let Some(text) = known.silent(win, Toggle::Wifi, self.busy) {
+            // The networks of the last look are not there any more.
+            v.push(Item::label(
+                [20, y + 6, width - 40, 20],
+                Style::Notice,
+                text,
+            ));
+            return self.foot(win, width, y + 44, v);
+        }
         let mut title = win.tr("Available networks", "Доступні мережі").to_owned();
         if others.len() > VISIBLE {
             title += &format!(" · {}", others.len());
@@ -325,47 +333,32 @@ impl View {
             Style::Hint(false),
             title,
         ));
-        if silent.is_none() {
-            v.push(
-                Item::label([width - 47, y - 9, 32, 32], Style::Tool(15), "\u{e895}")
-                    .button(SEARCH, win.tr("Search again", "Шукати знову")),
-            );
-        }
+        v.push(
+            Item::label([width - 47, y - 9, 32, 32], Style::Tool(15), "\u{e895}")
+                .button(SEARCH, win.tr("Search again", "Шукати знову")),
+        );
         y += 24;
-        let empty = match (&silent, &known.nearby) {
-            (Some(text), _) => Some(text.clone()),
-            (None, None) => Some(
-                win.tr(
-                    "Searching. Windows may ask for a permission.",
-                    "Пошук. Windows може попросити дозвіл.",
-                )
-                .into(),
-            ),
-            (None, Some(List::Failed)) => Some(
-                win.tr("Windows did not answer", "Windows не відповіла")
-                    .into(),
-            ),
-            (None, Some(List::Denied)) => Some(
-                win.tr(
-                    "The list needs access to the location",
-                    "Для списку потрібен доступ до розташування",
-                )
-                .into(),
-            ),
-            (None, Some(List::Found(_))) if others.is_empty() => Some(
-                match self.pages.searching {
-                    true => win.tr("Searching…", "Пошук…"),
-                    false => win.tr("No other networks nearby", "Інших мереж поруч немає"),
-                }
-                .into(),
-            ),
+        let empty = match &known.nearby {
+            None => Some(win.tr(
+                "Searching. Windows may ask for a permission.",
+                "Пошук. Windows може попросити дозвіл.",
+            )),
+            Some(List::Failed) => Some(win.tr("Windows did not answer", "Windows не відповіла")),
+            Some(List::Denied) => Some(win.tr(
+                "The list needs access to the location",
+                "Для списку потрібен доступ до розташування",
+            )),
+            Some(List::Found(_)) if others.is_empty() => Some(match self.pages.searching {
+                true => win.tr("Searching…", "Пошук…"),
+                false => win.tr("No other networks nearby", "Інших мереж поруч немає"),
+            }),
             _ => None,
         };
         if let Some(text) = empty {
             let rect = [20, y + 8, width - 40, 20];
             v.push(Item::label(rect, Style::Notice, text));
             y += 38;
-            if silent.is_none() && known.nearby == Some(List::Denied) {
+            if known.nearby == Some(List::Denied) {
                 // Windows keeps its own list, and it works without this
                 // permission.
                 for (id, mark, text) in [
@@ -504,9 +497,14 @@ impl View {
         }
         y += 12;
         let mut x = 20;
+        let works = self.pages.work.is_some();
         for (id, text, name) in buttons {
-            let wide = if id == COPY { 140 } else { 113 };
-            v.push(Item::label([x, y, wide, 32], Style::Push, text).button(id, name));
+            let (wide, dead) = if id == COPY {
+                (140, false)
+            } else {
+                (113, works)
+            };
+            v.push(Item::label([x, y, wide, 32], Style::Push(dead), text).button(id, name));
             x += wide + FRAMES;
         }
         self.foot(win, width, y + 44, v)
@@ -1252,6 +1250,13 @@ mod tests {
         bar.quick_render(&win)?;
         let order = &view(&mut bar).order;
         assert_eq!(order[..], [BACK, SWITCH, FOOT]);
+        // Nor a title of the networks that are not there.
+        let (view, known) = bar.quick_view().unwrap();
+        let mut all = Vec::new();
+        view.wifi(&win, known, 367, &mut all);
+        let shown: Vec<_> = all.iter().map(|i| &*i.label).collect();
+        let foot = win.tr("Network settings", "Параметри мережі");
+        assert_eq!(shown, [&*words[3], "", foot]);
         Ok(())
     }
 

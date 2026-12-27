@@ -197,7 +197,7 @@ impl Timer {
             let wide = cell_width(text) + 8;
             x -= wide;
             let place = [x, y + 9, wide, 30];
-            v.push(Item::label(place, Style::Push, text).button(id, named(text)));
+            v.push(Item::label(place, Style::Push(false), text).button(id, named(text)));
             x -= size::FRAMES;
         };
         push(self.id(LONGER), longer);
@@ -332,7 +332,7 @@ impl View {
                 let more = free * (i32::from(n) + 1) / count - free * i32::from(n) / count;
                 let wide = cell_width(&text) + more;
                 let start = format!("{} {text}", win.tr("Timer for", "Таймер на"));
-                v.push(Item::label([x, y, wide, 30], Style::Push, text).button(id, start));
+                v.push(Item::label([x, y, wide, 30], Style::Push(false), text).button(id, start));
                 self.order.push(id);
                 x += wide + size::FRAMES;
             }

@@ -429,27 +429,31 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             sign(dc, line(27, 28), "\u{e8e5}", t, p(16), t.accent);
             label(dc, line(65, 20), &node.label, t.body, t.text, DT_CENTER);
         }
-        Style::Push => {
+        Style::Push(dead) => {
             // The place that answers to the pointer is a little higher.
             let shape = RECT {
                 top: r.top + p(1),
                 bottom: r.bottom - p(1),
                 ..r
             };
-            let chosen = t.contrast && active;
+            let chosen = t.contrast && active && !dead;
             let fill = if chosen {
                 t.selected
             } else {
                 t.fill(0xffffff18)
             };
             crate::ink::framed(dc, shape, p(16), fill, t.edge(0xffffff17));
-            if let Some(veil) = state.veil().filter(|_| !t.contrast) {
+            if let Some(veil) = state.veil().filter(|_| !t.contrast && !dead) {
                 block(dc, shape, p(16), veil);
             }
             if state.focus {
                 crate::ink::ring(dc, inset(shape, p(2)), p(12), p(2), t.accent);
             }
-            let ink = if chosen { t.selected_text } else { t.text };
+            let ink = match (chosen, dead) {
+                (true, _) => t.selected_text,
+                (_, true) => t.disabled(t.faint),
+                _ => t.text,
+            };
             label(dc, inset(r, p(4)), &node.label, t.small, ink, DT_CENTER);
         }
         Style::Field => {
@@ -689,7 +693,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Track
         | Style::Cell { .. }
         | Style::Land
-        | Style::Push
+        | Style::Push(_)
         | Style::Field
         | Style::Shot
         | Style::Sheet

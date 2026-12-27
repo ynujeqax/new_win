@@ -501,7 +501,7 @@ impl View {
             (CONFIRM, left, reset),
         ] {
             let place = [x, y, width(label), 36];
-            v.push(Item::label(place, Style::Push, label).button(id, label))
+            v.push(Item::label(place, Style::Push(false), label).button(id, label))
         }
         y + 52
     }

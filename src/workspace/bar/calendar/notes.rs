@@ -220,7 +220,7 @@ impl Notes {
         let wide = super::super::options::cell_width(add) + 12;
         let y = PLACE[1] + PLACE[3] + size::FRAMES;
         let place = [SIZE.0 - 12 - wide, y, wide, 30];
-        v.push(Item::label(place, Style::Push, add).button(ADD, add));
+        v.push(Item::label(place, Style::Push(false), add).button(ADD, add));
         let now = Moment::now();
         let when = match (self.asked(), now) {
             (Some(one), Some(now)) => one.written(now, win.uk()),

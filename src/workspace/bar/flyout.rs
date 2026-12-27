@@ -90,8 +90,8 @@ pub enum Style {
 
     /// The ground under one row.
     Plate,
-    /// A small button on a card.
-    Push,
+    /// A small button on a card. True while it cannot be pressed.
+    Push(bool),
     /// Keys to press together, each on a cap of its own, on the right.
     Keys,
     /// How far a long list is scrolled.
