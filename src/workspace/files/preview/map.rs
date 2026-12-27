@@ -4,6 +4,7 @@ use crate::workspace::controls::picture::{Canvas, Known, Map, Step, contains};
 use local::space::Space;
 use new_win::files::Entry;
 use std::sync::atomic::AtomicU64;
+use windows::Win32::Foundation::POINT;
 
 const COUNTING: Caption = ("Looking what takes the room…", "Дивлюся, що займає місце…");
 /// How often the number of the counted files changes.
