@@ -12,8 +12,8 @@ Everything is compared with 2.2.1. The installer updates an installed new_win an
 |---|---|
 | **A map of a folder:** what takes the room. More room gives a larger rectangle, and the next folder grows out of the one you press | <kbd>Space</kbd> on a folder, or *What takes the room* in the details. A click goes deeper, <kbd>Backspace</kbd> goes back |
 | **Markdown files as pages:** headings, lists, tables, code with colours, links | <kbd>Space</kbd> on a `.md` file. A button below shows the source |
-| **The first picture of a folder looks out of it** | The *Gallery* view |
-| **Album covers** in the player, in the details, in the gallery and on a folder with music | <kbd>Space</kbd> on a song, or the *Gallery* view |
+| **The gallery shows what is inside:** a picture of a video, the first page of a PDF, the cover of a song. The first picture of a folder looks out of it | The *Gallery* view |
+| **The album cover, the title and the artist** in the player and in the details | <kbd>Space</kbd> on a song |
 | **The folders beside one in the address** | The arrow between the parts of the address |
 | **Files go to a folder of the address** | Drag them onto its name |
 | **The middle button of the mouse, as in a browser:** opens a folder in a tab behind, closes a tab | Press the wheel |

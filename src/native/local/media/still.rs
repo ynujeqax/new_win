@@ -20,7 +20,11 @@ const FARTHEST: i64 = 6 * 10_000_000;
 
 /// The picture is no larger than this. One video at a time is read, because the
 /// decoder of a large one takes much memory.
-pub fn still(item: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Result<image::Thumbnail> {
+pub(super) fn still(
+    item: &Item,
+    edge: u32,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<image::Thumbnail> {
     static ONE: Mutex<()> = Mutex::new(());
     let (_, mime) = format(item.path()).ok_or_else(refused)?;
     let _alone = loop {

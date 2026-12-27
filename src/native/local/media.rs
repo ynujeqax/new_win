@@ -19,7 +19,7 @@ mod frame;
 mod still;
 mod tags;
 mod wave;
-pub use still::still;
+
 pub use tags::Tags;
 pub use wave::{BARS, wave};
 
@@ -143,10 +143,14 @@ pub fn is_sound(path: &Path) -> bool {
     kind(path) == Some(Kind::Audio)
 }
 
-/// The picture of the album that a sound carries, without playing it.
+/// The picture of the album that a sound carries, or one out of a video, without
+/// a player.
 pub fn cover(item: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Result<image::Thumbnail> {
     image::check_cancelled(&cancelled)?;
-    let (_, mime) = format(item.path()).ok_or_else(refused)?;
+    let (kind, mime) = format(item.path()).ok_or_else(refused)?;
+    if kind == Kind::Video {
+        return still::still(item, edge, cancelled);
+    }
     let bitmap = read_item(item, |file| {
         apartment()?;
         let (_, art) = tags::read(file, mime)?;

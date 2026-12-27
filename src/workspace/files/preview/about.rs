@@ -285,7 +285,7 @@ fn read(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Read> {
         });
     };
     // The same picture as in the gallery. The player only knows the first one.
-    match media::still(item, THUMBNAIL_EDGE, stop) {
+    match media::cover(item, THUMBNAIL_EDGE, stop) {
         Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
         Err(_) => {}
         Ok(still) => {

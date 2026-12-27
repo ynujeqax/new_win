@@ -202,7 +202,7 @@ fn a_video_gives_a_picture_that_is_not_dark() -> io::Result<()> {
         &path,
         samples::film((64, 48), 20, [[black; 2], [red, blue]]),
     )?;
-    let still = still(&item(&path), 32, || false)?.bitmap;
+    let still = cover(&item(&path), 32, || false)?.bitmap;
     assert_eq!(
         (still.width, still.height, still.source),
         (32, 24, (64, 48))
@@ -210,13 +210,16 @@ fn a_video_gives_a_picture_that_is_not_dark() -> io::Result<()> {
     let at = |y: usize| still.pixels.as_chunks::<4>().0[y * 32 + 16];
     assert!(at(3)[2] > 200 && at(3)[0] < 60, "{:?}", at(3));
     assert!(at(20)[0] > 200 && at(20)[2] < 60, "{:?}", at(20));
+    // The folder shows the same one.
+    let above = image::cover(&item(&root), 32, || false)?.bitmap.pixels;
+    assert_eq!(above, still.pixels);
     // Nothing better than a dark one is found.
     fs::write(&path, samples::film((64, 48), 20, [[black; 2]; 2]))?;
-    let dark = super::still(&item(&path), 500, || false)?.bitmap;
+    let dark = cover(&item(&path), 500, || false)?.bitmap;
     assert_eq!((dark.width, dark.height), (64, 48));
     fs::write(&path, b"RIFF and nothing else")?;
-    assert!(super::still(&item(&path), 32, || false).is_err());
-    let stopped = super::still(&item(&path), 32, || true).unwrap_err();
+    assert!(cover(&item(&path), 32, || false).is_err());
+    let stopped = cover(&item(&path), 32, || true).unwrap_err();
     assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
     fs::remove_dir_all(root)
 }

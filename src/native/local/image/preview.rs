@@ -189,8 +189,8 @@ pub fn thumbnail_item(
 }
 
 /// The first picture that lies in a folder, for the folder itself, or that of
-/// the album of its first sound. A file that is hidden, or that Windows would
-/// have to fetch first, is not read.
+/// its first sound or video. A file that is hidden, or that Windows would have
+/// to fetch first, is not read.
 pub fn cover(folder: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Result<Thumbnail> {
     /// Enough for the pictures behind a few documents. The rest is not looked at.
     const SEEN: usize = 256;
@@ -201,15 +201,15 @@ pub fn cover(folder: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Resu
 
     folder.verify().map_err(|_| io::ErrorKind::InvalidData)?;
     let mut left = TRIED;
-    let mut sound = None;
+    let mut other = None;
     for child in fs::read_dir(folder.path())?.take(SEEN) {
         check_cancelled(&cancelled)?;
         let child = child?;
         if left == 0 {
             break;
         }
-        if sound.is_none() && media::is_sound(&child.path()) {
-            sound = Item::enumerated(&child, false).ok();
+        if other.is_none() && media::kind(&child.path()).is_some() {
+            other = Item::enumerated(&child, false).ok();
         }
         if extension(&child.path()).is_none()
             || !child.metadata()?.is_file()
@@ -230,7 +230,7 @@ pub fn cover(folder: &Item, edge: u32, cancelled: impl Fn() -> bool) -> io::Resu
             _ => {}
         }
     }
-    let found = media::cover(&sound.ok_or(io::ErrorKind::NotFound)?, edge, &cancelled)?;
+    let found = media::cover(&other.ok_or(io::ErrorKind::NotFound)?, edge, &cancelled)?;
     folder.verify().map_err(|_| io::ErrorKind::InvalidData)?;
     Ok(found)
 }

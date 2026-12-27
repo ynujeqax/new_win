@@ -405,8 +405,7 @@ impl Files {
                 return image::cover(item, edge / 2, stop);
             }
             match media::kind(item.path()) {
-                Some(media::Kind::Audio) => media::cover(item, edge, stop),
-                Some(media::Kind::Video) => media::still(item, edge, stop),
+                Some(_) => media::cover(item, edge, stop),
                 None => pdf::cover(item, edge, stop).map(|page| image::Thumbnail {
                     bitmap: page.picture.bitmap,
                     encoding: page.picture.encoding,
