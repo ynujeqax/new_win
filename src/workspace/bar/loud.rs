@@ -58,7 +58,7 @@ fn items(win: &Window, sound: &Snapshot) -> Option<Vec<Item>> {
     let mark = super::sound::speaker(now.level);
     let mut items = vec![
         Item::label([10, 12, 40, 40], Style::Glyph(20), mark),
-        Item::label([56, 11, 136, 20], Style::Hint(false), &now.name),
+        Item::label([56, 11, 136, 20], Style::Label, &now.name),
     ];
     items.extend(level(win, now.level, 56));
     Some(items)
