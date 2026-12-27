@@ -1,5 +1,6 @@
 //! What takes the room in a folder, as a map: the more it takes, the larger it
-//! is. Two steps of the tree are on show, and a folder opens as the next map.
+//! is. Two steps of the tree are on show, more of them in a large piece, and a
+//! folder opens as the next map.
 use super::*;
 use crate::{
     surface::Surface,
@@ -57,9 +58,14 @@ struct Tile {
 }
 
 impl Tile {
+    /// How many folders are around it, without the one on show.
+    fn depth(&self) -> usize {
+        self.way.len() - usize::from(self.piece != Piece::Rest)
+    }
+
     /// Whether it is a piece of the folder on show and not of one inside it.
     fn first(&self) -> bool {
-        self.way.len() + usize::from(self.piece == Piece::Rest) < 2
+        self.depth() == 0
     }
 
     fn round(&self, dpi: u32) -> i32 {
@@ -69,7 +75,9 @@ impl Tile {
             corner::BUTTON - 2 * INSET
         };
         let r = self.area;
-        pixels(round, dpi).min(r.right - r.left).min(r.bottom - r.top)
+        pixels(round, dpi)
+            .min(r.right - r.left)
+            .min(r.bottom - r.top)
     }
 }
 
@@ -179,51 +187,42 @@ fn pieces(bytes: u64, inside: &Inside, area: RECT, gap: i32, least: i32) -> Vec<
         .collect()
 }
 
-fn lay(folder: &Node, area: RECT, dpi: u32) -> Vec<Tile> {
+/// The pieces of a folder, and those inside of the ones that have room for
+/// them: a smaller folder is one piece, or the map would be only frames.
+fn lay(tiles: &mut Vec<Tile>, folder: &Node, area: RECT, way: &[usize], dpi: u32) {
     let p = |n| pixels(n, dpi);
     let Some(inside) = folder.inside() else {
-        return Vec::new();
+        return;
     };
     let least = p(LEAST).max(1) * p(100) / 100;
-    let mut tiles = Vec::new();
-    for (area, at) in pieces(folder.bytes, inside, area, p(size::APART), 3 * least) {
-        let Some(n) = at else {
-            let (piece, way) = (Piece::Rest, Vec::new());
+    let (gap, least, room) = match way.len() {
+        0 => (size::APART, 3 * least, Some((48, 18))),
+        1 | 2 => (CLOSE, least, Some((180, 120))),
+        _ => (CLOSE, least, None),
+    };
+    for (area, at) in pieces(folder.bytes, inside, area, p(gap), least) {
+        let way: Vec<_> = way.iter().copied().chain(at).collect();
+        let Some(node) = at.map(|n| &inside.all[n]) else {
+            let piece = Piece::Rest;
             tiles.push(Tile { area, piece, way });
             continue;
         };
-        let node = &inside.all[n];
         let next = RECT {
             left: area.left + p(INSET),
             top: area.top + p(HEAD),
             right: area.right - p(INSET),
             bottom: area.bottom - p(INSET),
         };
-        let roomy = next.right - next.left >= p(48) && next.bottom - next.top >= p(18);
-        let group = node.inside().filter(|_| roomy);
-        tiles.push(Tile {
-            area,
-            piece: if group.is_some() {
-                Piece::Group
-            } else {
-                Piece::Whole
-            },
-            way: vec![n],
-        });
-        let Some(group) = group else {
-            continue;
-        };
-        for (area, at) in pieces(node.bytes, group, next, p(CLOSE), least) {
-            let piece = if at.is_some() {
-                Piece::Whole
-            } else {
-                Piece::Rest
-            };
-            let way = [n].into_iter().chain(at).collect();
-            tiles.push(Tile { area, piece, way });
+        let (w, h) = (next.right - next.left, next.bottom - next.top);
+        let roomy = room.is_some_and(|(width, height)| w >= p(width) && h >= p(height));
+        let group = roomy && node.inside().is_some();
+        let piece = if group { Piece::Group } else { Piece::Whole };
+        let from = way.clone();
+        tiles.push(Tile { area, piece, way });
+        if group {
+            lay(tiles, node, next, &from, dpi);
         }
     }
-    tiles
 }
 
 /// What most of a folder is.
@@ -435,7 +434,9 @@ impl Map {
         }
         self.look.set(None);
         self.chosen.set(None);
-        self.tiles.replace(self.on_show(|node| lay(node, area, dpi)));
+        let mut tiles = Vec::new();
+        self.on_show(|node| lay(&mut tiles, node, area, &[], dpi));
+        self.tiles.replace(tiles);
     }
 }
 
@@ -603,5 +604,114 @@ impl Map {
             (t.edge(shade::HOVER_EDGE), pixels(1, dpi))
         };
         crate::ink::ring(dc, r, round, width, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, bytes: u64) -> Node {
+        let what = What::File(Use::Images);
+        let name = name.into();
+        Node { name, bytes, what }
+    }
+
+    fn folder(name: &str, all: Vec<Node>) -> Node {
+        let bytes = all.iter().map(|n| n.bytes).sum();
+        let (files, mut shares) = (all.len() as u64, Shares::default());
+        shares[Use::Images as usize] = bytes;
+        let inside = Inside { files, shares, all };
+        let what = What::Folder(Box::new(inside));
+        let name = name.into();
+        Node { name, bytes, what }
+    }
+
+    fn map() -> Map {
+        let deep = folder("deep", vec![file("a.jpg", 5_000), file("b.jpg", 1_000)]);
+        let trip = folder("trip", vec![deep, file("c.jpg", 2_000), file("tiny.jpg", 1)]);
+        let root = folder("root", vec![trip, file("d.jpg", 3_000), file("e.jpg", 999)]);
+        let space = Space { root, skipped: 0 };
+        let say = |bytes, _| format!("{bytes} B");
+        let map = Map::new(space, r"C:\root".into(), "root".into(), say);
+        map.fit(AREA, 96);
+        map
+    }
+
+    const AREA: RECT = RECT {
+        left: 10,
+        top: 20,
+        right: 810,
+        bottom: 620,
+    };
+
+    fn square(r: RECT) -> i64 {
+        i64::from(r.right - r.left) * i64::from(r.bottom - r.top)
+    }
+
+    #[test]
+    fn every_piece_is_as_large_as_its_share_and_none_lies_on_another() {
+        let amounts = [500., 300., 100., 60., 30., 10.];
+        let places = squares(&amounts, [0., 0., 40., 25.]);
+        for (amount, [x, y, w, h]) in amounts.iter().zip(&places) {
+            assert!((w * h - amount).abs() < 1e-6);
+            assert!(*x >= 0. && *y >= 0. && x + w < 40.001 && y + h < 25.001);
+        }
+        for dpi in [96, 120, 144, 192] {
+            let map = map();
+            map.fit(AREA, dpi);
+            let tiles = map.tiles.borrow();
+            let steps = tiles.iter().map(|t| t.way.len()).max();
+            assert_eq!(steps, Some(3), "{dpi}");
+            for (n, tile) in tiles.iter().enumerate() {
+                for other in &tiles[n + 1..] {
+                    let mut both = RECT::default();
+                    let meet = unsafe { IntersectRect(&mut both, &tile.area, &other.area) };
+                    // A piece lies whole in its folder or not on it at all.
+                    let inner = tile.piece == Piece::Group && other.way.starts_with(&tile.way);
+                    assert_eq!(meet.as_bool(), inner, "{dpi}: {tile:?} {other:?}");
+                    assert!(!inner || both == other.area, "{dpi}: {tile:?} {other:?}");
+                }
+            }
+            let first = tiles.iter().filter(|t| t.first());
+            let part = first.map(|t| square(t.area)).sum::<i64>() as f64;
+            assert!(part / square(AREA) as f64 > 0.95, "{dpi}");
+        }
+    }
+
+    #[test]
+    fn a_folder_opens_as_the_next_map_and_a_file_is_only_told() {
+        let map = map();
+        assert_eq!((map.title().as_str(), map.inner()), ("root", false));
+        assert!(!map.up());
+        assert_eq!(map.sums(), (3, 12_000, [0, 12_000, 0, 0, 0, 0, 0]));
+        let at = |way: &[usize]| {
+            let tiles = map.tiles.borrow();
+            tiles.iter().position(|t| t.way == way && t.piece != Piece::Rest)
+        };
+        // The keys go over the pieces of this folder alone.
+        map.next(true);
+        assert_eq!(map.chosen(), at(&[0]));
+        assert_eq!(map.words(true), "root  ›  trip, 67 % 8001 B");
+        map.next(true);
+        map.next(true);
+        map.next(true);
+        assert_eq!(map.chosen(), at(&[2]));
+        map.next(false);
+        assert_eq!(map.chosen(), at(&[1]));
+        assert!(map.by_keys());
+        let file = PathBuf::from(r"C:\root\trip\c.jpg");
+        assert_eq!(map.follow(at(&[0, 1]).unwrap()), Step::File(file));
+        assert_eq!(map.follow(at(&[0, 0]).unwrap()), Step::Folder);
+        assert_eq!(map.path(), PathBuf::from(r"C:\root\trip\deep"));
+        assert_eq!((map.title().as_str(), map.chosen()), ("deep", None));
+        assert!(map.up() && map.up() && !map.up());
+        // What is too small for a piece is told together.
+        map.fit(AREA, 96);
+        let small = |t: &Tile| t.piece == Piece::Rest;
+        let rest = map.tiles.borrow().iter().position(small);
+        if let Some(rest) = rest {
+            assert_eq!(map.follow(rest), Step::Nothing);
+        }
     }
 }
