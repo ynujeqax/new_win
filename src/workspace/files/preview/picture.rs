@@ -392,6 +392,8 @@ impl Files {
             win.tool(id, Face::SideTool, glyph, label, false);
             win.place(id, l.x + x, l.y + 12, 30, 30);
         }
+        // The list below it can have a folder chosen, which switches it off.
+        win.enable(PREVIEW_BUTTON, true);
         if compact {
             win.tool(
                 PIC_DETAILS,

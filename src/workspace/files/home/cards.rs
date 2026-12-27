@@ -183,8 +183,11 @@ impl Files {
             win.place(id, edge, y + 1, width, high);
             if id == PAGE_NEXT {
                 // The arrows have enough room of their own around it.
-                let text = format!("{} / {}", current + 1, self.cards.pages.len());
-                let width = button_width(&text).unwrap_or(40) + 2;
+                let all = self.cards.pages.len();
+                let text = format!("{} / {all}", current + 1);
+                // As wide as on the last page, so the arrows do not move.
+                let width = [&text, &format!("{all} / {all}")].map(|text| button_width(text));
+                let width = width.into_iter().flatten().max().unwrap_or(40) + 2;
                 edge -= width;
                 win.lettering(PAGE_NUMBER, Text::StatusEnd);
                 win.text(PAGE_NUMBER, &text);

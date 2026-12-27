@@ -32,6 +32,24 @@ fn press(f: &mut Files, win: &Window, key: VIRTUAL_KEY, id: u16) {
 }
 
 #[test]
+fn a_folder_opens_as_a_map_and_its_button_closes_it() -> Result<()> {
+    let (sample, win, mut f) = Sample::open("picture-map")?;
+    fs::write(sample.0.join("folder/small.bin"), vec![1; 3000])?;
+    choose(&mut f, &win, "folder");
+    press(&mut f, &win, VK_SPACE, LIST);
+    finish(&mut f, &win);
+    assert!(canvas(&f).mapped());
+    assert!(canvas(&f).map.get().unwrap().path().ends_with("folder"));
+    // A file is no neighbour of a folder.
+    assert!(!win.tab_stop(PREVIEW_PREV) && !win.tab_stop(PREVIEW_NEXT));
+    assert!(win.tab_stop(PREVIEW_BUTTON));
+    f.event(&win, Event::Button(PREVIEW_BUTTON))?;
+    assert!(f.preview.is_none());
+    assert_eq!(names(&win, &f), ["folder"]);
+    Ok(())
+}
+
+#[test]
 fn arrows_stay_in_the_sorted_gallery_and_escape_restores_the_last_file() -> Result<()> {
     let (sample, win, mut f) = Sample::open("picture-filter")?;
     fs::write(sample.0.join("Review-1.png"), images::PNG)?;

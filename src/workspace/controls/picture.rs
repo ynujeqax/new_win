@@ -229,11 +229,12 @@ impl Canvas {
         }
     }
 
-    /// The room between the arrows, in units of the card.
+    /// The room between the arrows, in units of the card. It is the same for
+    /// every file of the folder, so the arrows stay under the mouse.
     pub fn place_width(&self) -> i32 {
-        match self.place().len() as i32 {
-            0 => 0,
-            letters => letters * 7 + 12,
+        match self.among.get().1 {
+            0 | 1 => 0,
+            count => (2 * count.to_string().len() as i32 + 3) * 7 + 12,
         }
     }
 

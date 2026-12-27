@@ -27,7 +27,29 @@ pub(super) struct Panel {
     pub dots: Vec<(i32, usize)>,
 }
 
+impl Panel {
+    /// A line in the middle between two groups of rows. Returns where the
+    /// second one begins.
+    fn part(&mut self, y: i32, step: i32) -> i32 {
+        self.lines.push(y + 14 - (step - ROW));
+        y + 29 - (step - ROW)
+    }
+}
+
 impl Layout {
+    /// From one fact to the next. It depends on the height alone, so the facts
+    /// stay in place from one file to another, and while they are read.
+    fn step(self) -> i32 {
+        // An image with all its facts, its label and its colours.
+        const MOST: i32 = 14;
+        let room = self.commands_top(5) - 18 - (TOP + 19) - 26;
+        if (MOST - 1) * 31 + ROW <= room {
+            31
+        } else {
+            27
+        }
+    }
+
     /// How many of `all` commands have room along the bottom, and in how many
     /// columns.
     fn commands(self, all: i32) -> (i32, i32) {
@@ -149,15 +171,8 @@ impl Canvas {
         let more = facts.as_ref().map_or(&[][..], |facts| &facts.rows);
         let labelled = usize::from(self.known.label.is_some());
         let count = (lines(true).len() + more.len() + labelled) as i32;
-        let all = |step, count| y + count * step + 26 - (step - ROW) <= floor;
-        // Closer lines leave room for the colours too.
-        let tinted = count + i32::from(!self.colors().is_empty());
-        let step = if all(31, tinted) || all(31, count) && !all(27, tinted) {
-            31
-        } else {
-            27
-        };
-        let expanded = all(step, count);
+        let step = l.step();
+        let expanded = y + count * step + 26 - (step - ROW) <= floor;
         for (name, value) in lines(expanded) {
             if y + ROW <= floor {
                 panel.rows.push((y, name, value));
@@ -169,9 +184,7 @@ impl Canvas {
             y += step;
         }
         if expanded && !more.is_empty() {
-            // In the middle between both groups.
-            panel.lines.push(y + 14 - (step - ROW));
-            y += 26 - (step - ROW) + 3;
+            y = panel.part(y, step);
             for Fact(name, value) in more {
                 panel.rows.push((y, tr(*name), value[own].clone()));
                 y += step;
@@ -190,7 +203,7 @@ impl Canvas {
     /// The folder on show, and what it has by use, the largest first. A value
     /// that is not known yet is empty.
     fn map_panel(&self, panel: &mut Panel, mut y: i32, floor: i32) {
-        const STEP: i32 = 29;
+        let step = self.layout.get().step();
         let uk = self.uk.get();
         let tr = |(en, own): Caption| if uk { own } else { en };
         let map = self.map.get();
@@ -224,7 +237,7 @@ impl Canvas {
         for (name, value) in rows {
             if y + ROW <= floor {
                 panel.rows.push((y, tr(name), value));
-                y += STEP;
+                y += step;
             }
         }
         let mut uses: Vec<_> = sums
@@ -237,13 +250,12 @@ impl Canvas {
         if uses.is_empty() || y + 18 + ROW > floor {
             return;
         }
-        panel.lines.push(y + 3);
-        y += 18;
+        y = panel.part(y, step);
         for (of, bytes) in uses {
             if y + ROW <= floor {
                 panel.dots.push((y, of));
                 panel.rows.push((y, tr(map::NAMES[of]), size(bytes)));
-                y += STEP;
+                y += step;
             }
         }
     }
