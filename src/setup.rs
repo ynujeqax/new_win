@@ -584,6 +584,9 @@ impl App<'_> {
                 let font = WPARAM(font.0 as usize);
                 SendMessageW(edit, WM_SETFONT, Some(font), None);
                 SendMessageW(edit, EM_LIMITTEXT, Some(WPARAM(260)), None);
+                // Its text begins where the one of an update does.
+                let both = WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize);
+                SendMessageW(edit, EM_SETMARGINS, Some(both), Some(LPARAM(0)));
             }
             self.add(BROWSE, Look::Plain, browse, [x + INNER - 104, 124, 104, 32]);
         }
@@ -707,8 +710,8 @@ impl App<'_> {
                 (
                     ["Taskbar settings", "Параметри панелі"],
                     [
-                        "Right-click the taskbar. The Windows taskbar is there too",
-                        "Правий клік на панелі. Там же повернення панелі Windows",
+                        "Right-click the taskbar, also to go back to the one of Windows",
+                        "Правий клік на панелі, там само й повернення панелі Windows",
                     ],
                     "",
                 ),
