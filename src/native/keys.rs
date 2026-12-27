@@ -45,6 +45,8 @@ pub enum Command {
     Copies,
     /// The colour of a point of the screen.
     Color,
+    /// The window in front stays above all others, or no longer does.
+    Above,
     /// Steps up or down.
     Volume(i16),
     Mute,
@@ -164,6 +166,7 @@ fn command(key: VIRTUAL_KEY, held: Held) -> Option<Command> {
         (true, false, true, false) if key == VK_C && COPIES.load(Ordering::Relaxed) => {
             Some(Command::Color)
         }
+        (true, true, false, false) if key == VK_T => Some(Command::Above),
         (true, false, false, false) => match key {
             VK_E => Some(Command::Files),
             VK_S if SEARCH.load(Ordering::Relaxed) => Some(Command::Search),
@@ -762,6 +765,11 @@ mod tests {
             assert_eq!(command(key, WIN), None);
         }
         assert_eq!(command(VK_S, WIN), Some(Command::Search));
+        assert_eq!(command(VK_T, both), None);
+        assert_eq!(
+            command(VK_T, Held { ctrl: true, ..WIN }),
+            Some(Command::Above)
+        );
         // A picture of the screen.
         assert_eq!(command(VK_S, Held { shift: true, ..WIN }), None);
         take_search(false);

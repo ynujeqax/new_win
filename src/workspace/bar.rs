@@ -989,6 +989,9 @@ impl Bar {
             // WM_CLOSE is asynchronous. Never remove a window optimistically.
             popup.leaves(key);
             self.close_windows(win, vec![target]);
+        } else if (ABOVE..=249).contains(&id) {
+            self.dismiss(win);
+            self.window_above(win, target);
         } else {
             self.dismiss(win);
             target.activate(false);
@@ -1933,6 +1936,19 @@ mod tests {
                 tasks.len()
             };
             settle(&mut bar, &mut tasks);
+            bar.show(&win, FIRST, 0, false);
+
+            // Only a window above all others has a sign, which lets it go.
+            let second = tasks[1].target;
+            let sign = |bar: &Bar| bar.popup.as_ref().unwrap().has(preview::ABOVE + 1);
+            assert!(!sign(&bar) && !second.above());
+            bar.window_above(&win, second);
+            assert!(second.above() && bar.loud_over(flyout::LOW));
+            bar.show(&win, FIRST, 0, false);
+            assert!(sign(&bar) && !bar.popup.as_ref().unwrap().has(preview::ABOVE));
+            bar.click(&win, preview::ABOVE + 1)?;
+            assert!(!second.above() && bar.popup.is_none());
+            bar.last_cross = None;
             bar.show(&win, FIRST, 0, false);
 
             // What the program plays has a row, and the keyboard reaches it.

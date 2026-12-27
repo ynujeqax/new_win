@@ -21,6 +21,8 @@ pub const CLOSE: u16 = 220;
 pub const PREVIOUS: u16 = 230;
 pub const NEXT: u16 = 231;
 pub const BODY: u16 = 240;
+/// The sign of a window that stays above all others.
+pub const ABOVE: u16 = 245;
 /// The three buttons of the player, then its words.
 pub const PLAYER: u16 = 250;
 const WORDS: u16 = PLAYER + 3;
@@ -323,6 +325,7 @@ impl Popup {
                 } else {
                     0
                 };
+                let above = if task.target.above() { 32 } else { 0 };
                 let id = CARD + n as u16;
                 let card = |id: u16, start: i32, w: i32, name: &str| -> Result<HWND> {
                     CreateWindowExW(
@@ -358,9 +361,12 @@ impl Popup {
                     },
                 );
                 symbol(CLOSE + n as u16, "\u{e711}", false);
-                popup
-                    .buttons
-                    .push(card(id, x + leading, 226 - leading - trailing, &caption)?);
+                popup.buttons.push(card(
+                    id,
+                    x + leading,
+                    226 - leading - trailing - above,
+                    &caption,
+                )?);
                 popup.labels.push(caption.clone());
                 let close = win.tr("Close", "Закрити");
                 popup.buttons.push(card(
@@ -369,6 +375,13 @@ impl Popup {
                     32,
                     &format!("{close} {caption}"),
                 )?);
+                if above != 0 {
+                    let id = ABOVE + n as u16;
+                    symbol(id, super::above::SIGN, false);
+                    let name = win.tr("No longer keep on top", "Не тримати поверх інших");
+                    let name = format!("{name} · {caption}");
+                    popup.buttons.push(card(id, x + 194 - trailing, 32, &name)?);
+                }
                 if leading != 0 {
                     symbol(PREVIOUS, "\u{e76b}", false);
                     let name = win.tr("Previous", "Попередні");
@@ -532,9 +545,14 @@ impl Popup {
             CARD..=214 => id - CARD,
             CLOSE..=224 => id - CLOSE,
             BODY..=244 => id - BODY,
+            ABOVE..=249 => id - ABOVE,
             _ => return None,
         };
         Some((n, *self.tasks.get(usize::from(n))?))
+    }
+    #[cfg(test)]
+    pub fn has(&self, id: u16) -> bool {
+        unsafe { GetDlgItem(Some(self.handle), id.into()) }.is_ok()
     }
     /// The card that was pressed and released with the middle button.
     pub fn middle(&mut self, id: u16, down: bool) -> Option<u16> {

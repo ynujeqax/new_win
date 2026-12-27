@@ -208,6 +208,11 @@ impl Bar {
                 }
             }
             Command::Color => self.pick_color(win),
+            Command::Above => {
+                if let Some(front) = Target::front() {
+                    self.window_above(win, front);
+                }
+            }
             Command::Quick => {
                 if matches!(self.overlay, Some(Overlay::Quick(_))) {
                     self.hide_panel(win);

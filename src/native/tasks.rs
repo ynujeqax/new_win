@@ -206,6 +206,30 @@ impl Target {
         }
     }
 
+    /// The window that the user works in, also when a dialog of it is in front.
+    pub fn front() -> Option<Self> {
+        let window = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
+        Self::capture(window).filter(|front| front.window().is_some())
+    }
+
+    /// Whether it stays above the windows of all programs.
+    pub fn above(&self) -> bool {
+        self.existing().is_some_and(|window| {
+            let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
+            WINDOW_EX_STYLE(style).contains(WS_EX_TOPMOST)
+        })
+    }
+
+    /// Windows refuses for a program that runs as administrator.
+    pub fn keep_above(&self, on: bool) -> bool {
+        let place = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        // A program that does not answer must not hold the bar.
+        let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        self.window().is_some_and(|window| {
+            unsafe { SetWindowPos(window, Some(place), 0, 0, 0, 0, still) }.is_ok()
+        })
+    }
+
     pub fn pid(&self) -> u32 {
         self.pid
     }

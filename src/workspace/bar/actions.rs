@@ -78,6 +78,20 @@ impl Bar {
             "Зараз дія недоступна. Можна скористатися системними елементами Windows.",
         ));
     }
+    /// The window stays above all others, or no longer does.
+    pub(super) fn window_above(&mut self, win: &Window, target: Target) {
+        let on = !target.above();
+        let text = match (target.keep_above(on), on) {
+            (true, true) => win.tr("Stays on top", "Лишається поверх інших"),
+            (true, false) => win.tr("No longer on top", "Більше не поверх інших"),
+            (false, _) => win.tr(
+                "This window does not allow it",
+                "Це вікно не дозволяє такого",
+            ),
+        };
+        self.say(win, above::SIGN, text);
+    }
+
     pub(super) fn start_job(&self, win: &Window, action: impl FnOnce() -> bool + Send + 'static) {
         if !self.jobs.submit(move || Reply::Command(action())) {
             self.command_error(win)

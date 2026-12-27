@@ -25,6 +25,7 @@ const TASK: u16 = 907;
 const ELEVATED: u16 = 908;
 const LOCATION: u16 = 909;
 const END: u16 = 910;
+const ABOVE: u16 = 911;
 const WIDTH: i32 = 286;
 const ROW: i32 = crate::theme::size::NAV;
 /// The commands of a program mostly take 40 to 80 ms.
@@ -160,6 +161,13 @@ impl View {
         if count > 1 {
             let text = win.tr("Show windows", "Показати вікна");
             rows.push((SHOW, "\u{e81e}", format!("{text} ({count})")));
+        }
+        if let [task] = &*self.group.windows {
+            let text = match task.target.above() {
+                true => win.tr("No longer keep on top", "Не тримати поверх інших"),
+                false => win.tr("Keep on top", "Тримати поверх інших"),
+            };
+            rows.push((ABOVE, above::SIGN, text.into()));
         }
         if self.pinned {
             let text = win.tr("Unpin from taskbar", "Відкріпити від панелі");
@@ -415,6 +423,11 @@ impl Bar {
                     self.show(win, FIRST + n as u16, 0, true);
                 }
             }
+            ABOVE => {
+                if let Some(task) = group.windows.first() {
+                    self.window_above(win, task.target);
+                }
+            }
             PIN if pinned => self.unpin(win, &group.app),
             PIN => self.pin(win, &group),
             MOVE => self.begin_move(win, &group.app),
@@ -664,7 +677,7 @@ mod tests {
         };
         let id = at(&bar);
         bar.jump_panel(&win, id, false)?;
-        assert_eq!(view(&bar).order, [OPEN, PIN, CLOSE]);
+        assert_eq!(view(&bar).order, [OPEN, ABOVE, PIN, CLOSE]);
         assert!(!view(&bar).pinned);
         assert_eq!(view(&bar).title, "one");
 
@@ -682,24 +695,27 @@ mod tests {
             offers: ["Private", "Empty"].map(offer).to_vec(),
         };
         bar.about_ready(&win, AppKey::Image(r"C:\other.exe".into()), about.clone());
-        assert_eq!(view(&bar).order, [OPEN, PIN, CLOSE]);
+        assert_eq!(view(&bar).order, [OPEN, ABOVE, PIN, CLOSE]);
         bar.about_ready(&win, first.app.clone(), about.clone());
         // It came late, so the rows under the pointer stay where they are.
         let read = [RECENT, RECENT + 1, OFFER, OFFER + 1];
-        assert_eq!(view(&bar).order, [&read[..], &[OPEN, PIN, CLOSE]].concat());
+        assert_eq!(
+            view(&bar).order,
+            [&read[..], &[OPEN, ABOVE, PIN, CLOSE]].concat()
+        );
         assert_eq!(view(&bar).panel.focused(), OPEN);
         assert_eq!(view(&bar).title, "One for tests");
         let mut r = RECT::default();
         unsafe { GetWindowRect(view(&bar).panel.hwnd, &mut r)? };
         let sections = 2 * (23 + 2 * 34 + 22);
-        assert_eq!(r.bottom - r.top, win.px(61 + sections + 3 * 34 + 13));
+        assert_eq!(r.bottom - r.top, win.px(61 + sections + 4 * 34 + 13));
         let Some(Overlay::Jump(open)) = &mut bar.overlay else {
             panic!("the panel is closed")
         };
         open.file = about.file;
         let rows = open.actions(&win);
         let ids: Vec<_> = rows.iter().map(|row| row.0).collect();
-        assert_eq!(ids, [OPEN, ELEVATED, LOCATION, PIN, CLOSE]);
+        assert_eq!(ids, [OPEN, ELEVATED, LOCATION, ABOVE, PIN, CLOSE]);
 
         bar.inventory.update(vec![first.clone(), second]);
         bar.layout(&win);
