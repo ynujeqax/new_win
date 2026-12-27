@@ -991,11 +991,21 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     current,
                     selected: chosen,
                 } => {
+                    // As high as the disc of a day.
+                    let wide = crate::ink::measure(t.value, &node.label).map_or(0, |(w, _)| w);
+                    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                    let half = (wide / 2 + p(14)).min((r.right - r.left) / 2);
+                    let pill = RECT {
+                        left: cx - half,
+                        top: cy - p(DISC / 2),
+                        right: cx + half,
+                        bottom: cy + p(DISC / 2),
+                    };
                     if current {
                         let fill = if t.contrast { t.selected } else { accent };
-                        block(dc, r, p(14), fill);
+                        block(dc, pill, p(DISC), fill);
                     } else if chosen {
-                        crate::ink::ring(dc, r, p(14), p(2), accent);
+                        crate::ink::ring(dc, pill, p(DISC), p(2), accent);
                     }
                     match current {
                         true if t.contrast => (t.value, t.selected_text, DT_CENTER),

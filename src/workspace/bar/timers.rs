@@ -179,12 +179,6 @@ pub(super) fn first(timers: &[Timer]) -> Option<&Timer> {
     })
 }
 
-/// The longest text that the button will have, so that it keeps its width.
-pub(super) fn widest(timers: &[Timer]) -> Option<String> {
-    let whole = timers.iter().map(|t| t.whole.max(t.left())).max()?;
-    Some(timer::left(whole.as_secs()))
-}
-
 pub(super) struct View {
     pub panel: Panel,
     /// Only what is over, without the keyboard.
@@ -232,10 +226,16 @@ impl View {
                 new,
             ));
             y += 28;
+            let texts = USUAL.map(|minutes| timer::written(minutes * 60, win.uk()));
+            let words: i32 = texts.iter().map(|text| cell_width(text)).sum();
+            // They fill the row together.
+            let count = texts.len() as i32;
+            let free = WIDTH - 24 - words - (count - 1) * size::FRAMES;
             let mut x = 12;
-            for (id, minutes) in (NEW..).zip(USUAL) {
-                let text = timer::written(minutes * 60, win.uk());
-                let wide = cell_width(&text) + 8;
+            for (n, text) in (0..).zip(texts) {
+                let id = NEW + n;
+                let more = free * (i32::from(n) + 1) / count - free * i32::from(n) / count;
+                let wide = cell_width(&text) + more;
                 let start = format!("{} {text}", win.tr("Timer for", "Таймер на"));
                 v.push(Item::label([x, y, wide, 30], Style::Push, text).button(id, start));
                 self.order.push(id);
@@ -475,9 +475,8 @@ mod tests {
         bar.layout(&win);
         bar.event(&win, Event::CountDown(600, "Tea".into()))?;
         bar.event(&win, Event::CountDown(90, String::new()))?;
-        // The one that ends first is on the bar, in the place of the longest.
+        // The one that ends first is on the bar.
         assert_eq!(first(&bar.timers).unwrap().text(), "1:30");
-        assert_eq!(widest(&bar.timers).unwrap(), "10:00");
         bar.click(&win, TIMER)?;
         let button = id(&bar, 1, HOLD);
         bar.click(&win, button)?;

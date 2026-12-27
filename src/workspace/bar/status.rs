@@ -206,7 +206,7 @@ impl Bar {
             text.chars().map(zero).collect()
         };
         let (time, date) = (zeros(&self.status.clock), zeros(&self.status.date));
-        let timer = timers::widest(&self.timers);
+        let timer = timers::first(&self.timers).map(timers::Timer::text);
         let bell = self.known.notifies();
         crate::workspace::controls::themed(|t, dpi, _| {
             let width = |font, text: &str| {
