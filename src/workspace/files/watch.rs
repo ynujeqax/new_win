@@ -20,6 +20,8 @@ pub(super) struct Watch {
     pub follow: bool,
     /// The file that comes back and is shown again.
     pub back: Option<String>,
+    /// The window is minimized, and nothing is read for it.
+    pub away: bool,
 }
 
 /// Another window can change the labels and the saved lists. Windows tells when
@@ -125,6 +127,16 @@ impl Files {
             .is_ok()
         {
             self.watch.job = Some((token, listing, started));
+        }
+    }
+
+    /// The window comes back. What its folders got meanwhile belongs to its
+    /// first picture, or the rows would move right after it.
+    pub(super) fn catch_up(&mut self, win: &Window) {
+        for _ in 0..self.tab().panes.len() {
+            self.watch.due = None;
+            self.watch_timer(win);
+            self.settle(win, TURNING, |f, _| f.watch.job.is_some());
         }
     }
 

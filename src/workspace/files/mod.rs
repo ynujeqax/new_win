@@ -1406,6 +1406,7 @@ impl Screen for Files {
             Event::LocationsChanged => self.locations_changed(win),
             Event::Layout => {
                 if win.minimized() {
+                    self.watch.away = true;
                     self.stop_size(win);
                     self.refresh_thumbnails(win);
                 } else {
@@ -1416,6 +1417,9 @@ impl Screen for Files {
                     // of the card and has let its thumbnails go.
                     if self.facts_shown() && self.pane().measurement().is_none() {
                         self.measure_facts(win);
+                    }
+                    if std::mem::take(&mut self.watch.away) {
+                        self.catch_up(win);
                     }
                     if away {
                         self.settle(win, TURNING, Self::draws);
