@@ -64,9 +64,11 @@ use new_win::native::{
     version,
 };
 pub use performance::Resource;
-pub(super) use performance::{bits, size};
+pub(super) use performance::{bits, ceiling, size};
+pub(super) use reading::{Look, look, plain};
 pub use request::Request;
 use sections::Section;
+pub(super) use sensors::curve;
 use std::{
     cell::Cell,
     ffi::OsString,

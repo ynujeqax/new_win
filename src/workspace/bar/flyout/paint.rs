@@ -611,6 +611,15 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 block(dc, RECT { right, ..r }, round, t.accent);
             }
         }
+        Style::Curve(color) => {
+            let floor = RECT {
+                top: r.bottom - p(1),
+                ..r
+            };
+            block(dc, floor, 0, t.edge(0xffffff15));
+            let ink = if t.contrast { t.text } else { rgb(color) };
+            crate::ink::plot(dc, r, (0, r.right - r.left), &node.runs, ink, 1.5);
+        }
         Style::Slider(value) => {
             let cy = (r.top + r.bottom) / 2;
             let left = r.left + p(7);
@@ -703,6 +712,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Progress(_)
         | Style::Meter(_)
         | Style::Bar(_)
+        | Style::Curve(_)
         | Style::Slider(_) => return figure(dc, r, node, t, dpi, &state),
         _ => {
             ground(dc, r, node, t, dpi, &state, current);

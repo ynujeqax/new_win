@@ -116,6 +116,8 @@ pub enum Style {
     Meter(u8),
     /// A level that only shows itself.
     Bar(u8),
+    /// The curve of the last minute in this colour.
+    Curve(u32),
     /// A time that runs, in large digits, and whether it stands still now.
     Digits(bool),
     /// How much of a timer is left.
@@ -219,6 +221,7 @@ pub struct Item {
     /// The end of a row that has its detail below the name.
     pub value: String,
     pub art: Option<Art>,
+    pub runs: controls::chart::Runs,
     pub(super) sheet: Option<super::marks::Page>,
     pub(super) rect: [i32; 4],
     style: Style,
@@ -283,6 +286,7 @@ impl Item {
             detail: String::new(),
             value: String::new(),
             art: None,
+            runs: Vec::new(),
             sheet: None,
         }
     }

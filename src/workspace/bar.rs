@@ -20,6 +20,7 @@ mod loads;
 mod look;
 mod loud;
 mod marks;
+mod minute;
 mod monitors;
 mod options;
 pub(super) mod paint;
@@ -209,6 +210,7 @@ enum Reply {
     /// Whether a program was started with the dropped files.
     Opened(bool),
     Loads(loads::Answer),
+    Minute(minute::Answer),
     /// The reminders in the file, or what they were before a change that failed.
     Reminders(
         std::result::Result<
@@ -294,6 +296,8 @@ struct Bar {
     /// The last program that was asked and plays something.
     player: Option<(AppKey, Playing)>,
     hint: Option<hint::Hint>,
+    /// The card over a widget, in the place of its name.
+    minute: Option<minute::View>,
     overlay: Option<Overlay>,
     loud: Option<loud::View>,
     /// The page for drawing on a picture, and what was chosen there.
@@ -426,6 +430,7 @@ impl Bar {
             popup: None,
             player: None,
             hint: None,
+            minute: None,
             overlay: None,
             loud: None,
             marks: None,
@@ -601,6 +606,7 @@ impl Bar {
                     }
                 }
                 Reply::Loads(answer) => self.loads_ready(win, answer),
+                Reply::Minute(answer) => self.minute_ready(win, answer),
                 Reply::Kept(pins) => self.kept(win, pins),
                 Reply::Reminders(answer) => self.reminders_ready(win, answer),
                 Reply::Enlarged(id, picture) => self.enlarged(win, id, picture),
@@ -920,6 +926,7 @@ impl Bar {
         win.stop_timer(preview::LEAVE);
         self.popup = None;
         self.hint = None;
+        self.minute = None;
         self.hovered = 0;
     }
 
@@ -1267,6 +1274,7 @@ impl Screen for Bar {
                 self.watch_move(win);
                 self.watch_windows(win);
                 self.renew_hint(win);
+                self.poll_minute(win);
                 if let Some(panel) = self.panel_mut() {
                     panel.renew_hint(win);
                 }
@@ -1334,7 +1342,7 @@ impl Screen for Bar {
                     win.timer(preview::SHOW, 320);
                 } else if self.group(id).is_some() {
                     self.show(win, id, 0, false);
-                } else {
+                } else if !self.show_minute(win, id) {
                     self.show_hint(win, id);
                 }
             }
@@ -1565,6 +1573,7 @@ impl Screen for Bar {
             windows::Win32::UI::Controls::WM_MOUSELEAVE if id == self.hovered => {
                 self.hovered = 0;
                 self.hint = None;
+                self.minute = None;
                 win.stop_timer(preview::SHOW);
                 if let Some(popup) = &mut self.popup {
                     popup.point(0);
@@ -1575,7 +1584,7 @@ impl Screen for Bar {
                     popup.point(id);
                 }
                 self.hovered = id;
-                let named = self.hint.take().is_some();
+                let named = self.hint.take().is_some() | self.minute.take().is_some();
                 win.stop_timer(preview::SHOW);
                 if self.busy() || self.held.is_some() || self.middle.is_some() {
                 } else if self.group(id).is_some() {
@@ -1584,7 +1593,12 @@ impl Screen for Bar {
                         win.timer(preview::SHOW, if self.popup.is_some() { 100 } else { 320 });
                     }
                 } else if id != 0 && id < preview::CARD {
-                    win.timer(preview::SHOW, if named { hint::NEXT } else { hint::DELAY });
+                    let rest = match Role::WIDGETS.iter().any(|&w| status::id(w) == id) {
+                        _ if named => hint::NEXT,
+                        true => minute::DELAY,
+                        false => hint::DELAY,
+                    };
+                    win.timer(preview::SHOW, rest);
                 }
             }
             _ => {}

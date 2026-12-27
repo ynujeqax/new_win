@@ -113,7 +113,7 @@ impl Hint {
 
 impl Bar {
     /// What the pointer rests on. A program with windows has its preview.
-    fn hint_text(&self, win: &Window, id: u16) -> Option<String> {
+    pub(super) fn hint_text(&self, win: &Window, id: u16) -> Option<String> {
         let busy = self.busy() || self.popup.is_some() || self.held.is_some();
         if id == 0 || busy || self.below_card(win.child(id)) {
             return None;

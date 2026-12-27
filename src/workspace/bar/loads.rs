@@ -4,11 +4,15 @@
 //! asks seldom, so that it comes back with its numbers. Only the bar of the
 //! main display has them, so the counters are read once.
 use super::*;
-use crate::workspace::manager::{Feed, bits, size};
+use crate::workspace::{
+    controls::chart::Runs,
+    manager::{Feed, bits, ceiling, curve, size},
+};
 use new_win::{
     native::loads::{Loads as Values, Monitor, Wanted},
     tracking::Tracking,
 };
+use std::collections::VecDeque;
 
 /// Without an answer for so long the last value is no longer true.
 const STALE: Duration = Duration::from_secs(5);
@@ -16,6 +20,7 @@ const STALE: Duration = Duration::from_secs(5);
 const SELDOM: Duration = Duration::from_secs(4);
 /// Between the two moments of the first rate. A shorter time gives only noise.
 const SPAN: Duration = Duration::from_millis(200);
+const MINUTE: Duration = Duration::from_secs(60);
 
 pub(super) struct Answer {
     wanted: Wanted,
@@ -31,6 +36,8 @@ pub(super) struct Loads {
     asked: Option<Instant>,
     /// The last answer and its moment.
     known: Option<(Instant, Values)>,
+    /// All answers of the last minute.
+    minute: VecDeque<(Instant, Values)>,
     /// The history takes what is shown, if the user has chosen that.
     pub feed: Option<Feed>,
 }
@@ -81,7 +88,54 @@ pub(super) fn name(win: &Window, widget: Role) -> &'static str {
     }
 }
 
+/// How high a value stands in its curve.
+fn height(values: &Values, role: Role) -> Option<f64> {
+    match role {
+        Role::Gpu => values.gpu,
+        Role::Memory => values.memory.map(|(used, all)| 100.0 * used / all),
+        Role::Traffic => values.network.map(|(down, up)| 8.0 * (down + up)),
+        _ => values.cpu,
+    }
+}
+
 impl Loads {
+    /// Bytes per second that come and go.
+    pub fn traffic(&self) -> Option<(f64, f64)> {
+        self.known?.1.network
+    }
+
+    /// The value for a card that has the name beside it.
+    pub fn now(&self, win: &Window, role: Role) -> String {
+        match self.known.and_then(|known| known.1.memory) {
+            Some((used, all)) if role == Role::Memory => {
+                let of = win.tr("of", "із");
+                format!("{} {of} {}", size(win, used), size(win, all))
+            }
+            _ => self.text(win, role).0,
+        }
+    }
+
+    /// The curve of the last minute and its highest value.
+    pub fn minute(&self, win: &Window, role: Role, now: Instant) -> (Runs, String) {
+        let points = self.minute.iter();
+        let points: VecDeque<_> = points
+            .filter_map(|(at, values)| Some((*at, height(values, role)?)))
+            .collect();
+        let recent = |at: &Instant| now.saturating_duration_since(*at) <= MINUTE;
+        let recent = points.iter().filter(|(at, _)| recent(at));
+        let highest = recent.map(|(_, value)| *value).reduce(f64::max);
+        let speed = role == Role::Traffic;
+        let whole = highest.map_or(1.0, |v| if speed { ceiling(v) } else { 100.0 });
+        let text = highest.map(|v| match speed {
+            true => bits(win, v),
+            false => win.percent(format_args!("{v:.0}")),
+        });
+        (
+            curve(&points, now, Some(whole)),
+            text.unwrap_or_else(|| "—".into()),
+        )
+    }
+
     /// The text of the button and its full name.
     pub fn text(&self, win: &Window, role: Role) -> (String, String) {
         let share = |part: f64| win.percent(format_args!("{part:.0}"));
@@ -148,6 +202,12 @@ impl Loads {
         if answer.wanted == self.wanted {
             self.monitor = answer.monitor;
             self.known = Some((now, answer.values));
+            self.minute.push_back((now, answer.values));
+            // One that is older, for the beginning of the curve.
+            let old = |at: Instant| now.saturating_duration_since(at) > MINUTE;
+            while self.minute.get(1).is_some_and(|second| old(second.0)) {
+                self.minute.pop_front();
+            }
             if let Some(feed) = &self.feed {
                 let _ = feed.send(Some(answer.values));
             }
@@ -181,6 +241,9 @@ impl Bar {
     pub(super) fn loads_ready(&mut self, win: &Window, answer: Answer) {
         self.loads.take(answer, Instant::now());
         self.draw_loads(win);
+        if self.minute_shown() {
+            self.draw_minute(win);
+        }
     }
 
     fn draw_loads(&mut self, win: &Window) {
@@ -202,8 +265,27 @@ impl Bar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// A minute of a computer at work, for a picture.
+    pub fn at_work() -> Loads {
+        let now = Instant::now();
+        let mut loads = Loads::default();
+        for second in 0..62 {
+            let wave = |speed: f64| (f64::from(second) * speed).sin() * 0.5 + 0.5;
+            let shown = Values {
+                cpu: Some(12.0 + 40.0 * wave(0.23) * wave(0.71)),
+                gpu: Some(4.0 + 70.0 * wave(0.09).powi(4)),
+                memory: Some((21.4e9 + 6e8 * wave(0.05), 34.3e9)),
+                network: Some((1.2e7 * wave(0.17).powi(3), 1.6e5)),
+            };
+            let at = now - Duration::from_secs(61 - u64::from(second as u32));
+            loads.minute.push_back((at, shown));
+            loads.known = Some((now, shown));
+        }
+        loads
+    }
 
     const BOTH: Wanted = Wanted {
         cpu: true,
@@ -299,6 +381,42 @@ mod tests {
         assert_eq!(plain(label), "48,2 Мбіт/с");
         let whole = "Швидкість мережі · приймає 48 Мбіт/с · надсилає 200 кбіт/с";
         assert_eq!(plain(name), whole);
+        Ok(())
+    }
+
+    #[test]
+    fn the_last_minute_is_a_curve_with_its_highest_value() -> Result<()> {
+        let win = Window::isolated(Surface::Bar)?;
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut loads = Loads {
+            wanted: BOTH,
+            ..Default::default()
+        };
+        let (runs, highest) = loads.minute(&win, Role::Cpu, start);
+        assert!(runs.is_empty() && highest == "—");
+        for second in 0..200 {
+            let load = if second == 100 { 90.0 } else { 20.0 };
+            let network = Some((1e6, 500e3));
+            let shown = Values {
+                network,
+                ..values(Some(load), None)
+            };
+            loads.take(answer(BOTH, shown), at(second));
+        }
+        assert_eq!(loads.minute.len(), 62);
+        let plain = |text: String| text.replace('\u{a0}', "");
+        let (runs, highest) = loads.minute(&win, Role::Cpu, at(199));
+        assert_eq!((runs.len(), plain(highest)), (1, "20%".into()));
+        let ends = (runs[0][0], runs[0][runs[0].len() - 1]);
+        assert_eq!(ends, ((0.0, 0.2), (1.0, 0.2)));
+        // The upper edge of a speed is a round number above it.
+        let (runs, highest) = loads.minute(&win, Role::Traffic, at(199));
+        assert_eq!((runs[0][5].1, &*highest), (0.75, "12 Mbps"));
+        assert!(loads.minute(&win, Role::Gpu, at(199)).0.is_empty());
+        // Another choice begins a new minute.
+        loads.due(Wanted { gpu: false, ..BOTH }, false, at(200));
+        assert!(loads.minute.is_empty());
         Ok(())
     }
 

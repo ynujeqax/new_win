@@ -104,7 +104,11 @@ fn second(at: Instant) -> u64 {
 /// the whole. Otherwise a steady value stays in the middle instead of filling
 /// the height with its noise. Nothing here goes below zero, so zero is the
 /// lowest line that a chart can have.
-fn curve(points: &VecDeque<(Instant, f64)>, now: Instant, whole: Option<f64>) -> Runs {
+pub(in crate::workspace) fn curve(
+    points: &VecDeque<(Instant, f64)>,
+    now: Instant,
+    whole: Option<f64>,
+) -> Runs {
     let (low, high) = points
         .iter()
         .fold((f64::MAX, f64::MIN), |r, p| (r.0.min(p.1), r.1.max(p.1)));

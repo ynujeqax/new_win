@@ -14,7 +14,7 @@ pub(super) const FIRST: Duration = Duration::from_millis(600);
 /// The same for another page. The last one stays on the display meanwhile.
 pub(super) const NEXT: Duration = Duration::from_millis(150);
 
-pub(super) type Look = (PathBuf, Option<shell::Icon>, version::Description);
+pub(in crate::workspace) type Look = (PathBuf, Option<shell::Icon>, version::Description);
 
 /// The list of processes as it looks from the first moment.
 pub(super) struct Opening {
@@ -48,8 +48,25 @@ fn counted() -> Result<Sample> {
     })
 }
 
+/// The same for the card of a widget, which asks for the graphics seldom and for
+/// neither the windows nor the economy.
+pub(in crate::workspace) fn plain(
+    monitor: Option<&Mutex<Option<engines::Monitor>>>,
+) -> Result<Sample> {
+    if scene::on() {
+        return Ok(scene::processes());
+    }
+    let (rows, system) = processes::read_plain()?;
+    Ok(Sample {
+        rows,
+        system,
+        at: Instant::now(),
+        graphics: monitor.map(engines::read).unwrap_or_default(),
+    })
+}
+
 /// The icon and the names that a program gives itself.
-pub(super) fn look(files: &[PathBuf], side: i32) -> Vec<Look> {
+pub(in crate::workspace) fn look(files: &[PathBuf], side: i32) -> Vec<Look> {
     let icons = shell::file_icons(files, side);
     let about = |path: &PathBuf| {
         if scene::on() {

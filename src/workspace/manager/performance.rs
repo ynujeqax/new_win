@@ -86,7 +86,7 @@ impl Resource {
         }
     }
 
-    pub(super) fn color(self) -> u32 {
+    pub(in crate::workspace) fn color(self) -> u32 {
         match self {
             Processor => 0xbdb0ff,
             Memory => 0x83ccff,
@@ -193,7 +193,7 @@ pub(super) fn engine_name(name: &str) -> String {
 }
 
 /// The next edge with zeros, so the scale does not jump on every reading.
-fn ceiling(value: f64) -> f64 {
+pub(in crate::workspace) fn ceiling(value: f64) -> f64 {
     let mut step = 100_000.0;
     loop {
         if let Some(edge) = EDGES.into_iter().find(|edge| value <= edge * step) {
