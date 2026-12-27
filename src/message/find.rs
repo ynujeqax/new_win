@@ -120,9 +120,10 @@ unsafe fn styled(owner: HWND, uk: bool, items: &[Item]) -> Result<Option<usize>>
         let at = [52, FIELD + 9, WIDTH - SIDE - 9 - 52, 20];
         let edit = panel.child(w!("EDIT"), "", style, TEXT, at)?;
         SendMessageW(edit, EM_LIMITTEXT, Some(WPARAM(128)), None);
+        let me = &state as *const Find as usize;
+        let _ = SetWindowSubclass(edit, Some(typed), 2, me);
         let at = [LEFT, TABLE_TOP, WIDE, ROW * SHOWN as i32];
         let list = panel.rows(&state.look, TABLE, at, (ROW, true))?;
-        let me = &state as *const Find as usize;
         let _ = SetWindowSubclass(list, Some(pressed), 2, me);
         let mut buttons = Vec::new();
         if !state.look.theme.contrast {
@@ -155,9 +156,9 @@ impl Find<'_> {
         let (edit, list) = (self.child(hwnd, TEXT), self.child(hwnd, TABLE));
         let focus = self.look.focus.get();
         let last = self.found.borrow().len().saturating_sub(1);
-        let row = unsafe { SendMessageW(list, LB_GETCURSEL, None, None) }
-            .0
-            .max(0) as usize;
+        let row = unsafe { SendMessageW(list, LB_GETCURSEL, None, None) }.0;
+        let chosen = usize::try_from(row).ok();
+        let row = chosen.unwrap_or(0);
         unsafe {
             match VIRTUAL_KEY(msg.wParam.0 as u16) {
                 VK_ESCAPE => self.look.answer.set(Some(false)),
@@ -169,7 +170,10 @@ impl Find<'_> {
                 }
                 VK_RETURN => self.submit(list),
                 VK_UP => self.go(list, row.checked_sub(1).unwrap_or(last)),
-                VK_DOWN => self.go(list, if row < last { row + 1 } else { 0 }),
+                VK_DOWN => {
+                    let next = chosen.filter(|&row| row < last).map_or(0, |row| row + 1);
+                    self.go(list, next);
+                }
                 VK_PRIOR => self.go(list, row.saturating_sub(SHOWN - 1)),
                 VK_NEXT => self.go(list, (row + SHOWN - 1).min(last)),
                 VK_TAB => {
@@ -211,10 +215,13 @@ impl Find<'_> {
         }
     }
 
-    /// Shows what the text finds.
+    /// Shows what the text finds. Enter takes the best one, but no row stands
+    /// out before anything was asked for.
     unsafe fn update(&self, hwnd: HWND) {
         let list = self.child(hwnd, TABLE);
-        let found = matching(self.items, &unsafe { text_of(self.child(hwnd, TEXT)) });
+        let text = unsafe { text_of(self.child(hwnd, TEXT)) };
+        let asked = !text.trim().is_empty();
+        let found = matching(self.items, &text);
         let send = |msg, w: usize, l: isize| unsafe {
             SendMessageW(list, msg, Some(WPARAM(w)), Some(LPARAM(l)));
         };
@@ -226,7 +233,7 @@ impl Find<'_> {
             let text = HSTRING::from(format!("{}{comma}{from}", row.name));
             send(LB_ADDSTRING, 0, text.as_ptr() as isize);
         }
-        send(LB_SETCURSEL, 0, 0);
+        send(LB_SETCURSEL, if asked { 0 } else { usize::MAX }, 0);
         send(WM_SETREDRAW, 1, 0);
         let rows = found.len().min(SHOWN) as i32;
         *self.found.borrow_mut() = found;
@@ -245,7 +252,9 @@ impl Find<'_> {
                 let _ = SetWindowPos(list, None, 0, 0, size.0, size.1, flags);
             }
             if IsWindowVisible(hwnd).as_bool() {
-                self.tell(list, 0);
+                if asked {
+                    self.tell(list, 0);
+                }
                 if self.look.theme.contrast {
                     let _ = InvalidateRect(Some(list), None, true);
                 } else {
@@ -359,6 +368,73 @@ impl Find<'_> {
             }
         });
         let _ = unsafe { SetWindowOrgEx(item.hDC, at.x, at.y, None) };
+    }
+}
+
+/// The field with its hint, which is there while nothing was typed.
+unsafe extern "system" fn typed(
+    edit: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    state: usize,
+) -> LRESULT {
+    unsafe {
+        // The window is destroyed before the state it was made with.
+        let d = &*(state as *const Find);
+        let empty = || DefSubclassProc(edit, WM_GETTEXTLENGTH, WPARAM(0), LPARAM(0)).0 == 0;
+        let before = msg != WM_NCDESTROY && empty();
+        let mut r = RECT::default();
+        let _ = GetClientRect(edit, &mut r);
+        let draw = matches!(msg, WM_PAINT | WM_PRINTCLIENT) && before;
+        let types = matches!(msg, WM_CHAR | WM_PASTE | WM_SETTEXT | EM_REPLACESEL);
+        if draw && msg == WM_PAINT {
+            // Or the hint would lie over itself.
+            let _ = InvalidateRect(Some(edit), None, true);
+        } else if types && before && !d.look.theme.contrast {
+            // The first letter never lies on the hint.
+            let _ = HideCaret(Some(edit));
+            let dc = GetDC(Some(edit));
+            let fill = SetDCBrushColor(dc, theme::rgb(FIELD_COLOR));
+            FillRect(dc, &r, HBRUSH(GetStockObject(DC_BRUSH).0));
+            SetDCBrushColor(dc, fill);
+            ReleaseDC(Some(edit), dc);
+            let _ = ShowCaret(Some(edit));
+        }
+        let result = DefSubclassProc(edit, msg, w, l);
+        if draw {
+            let printed = msg == WM_PRINTCLIENT;
+            let hidden = !printed && HideCaret(Some(edit)).is_ok();
+            let dc = if printed {
+                HDC(w.0 as *mut _)
+            } else {
+                GetDC(Some(edit))
+            };
+            let hint = d.tr(
+                "Type a word or the keys of a command",
+                "Напишіть слово або клавіші команди",
+            );
+            let t = &d.look.theme;
+            let ink = if t.contrast {
+                t.muted
+            } else {
+                theme::rgb(0xb8b8b8)
+            };
+            let margins = DefSubclassProc(edit, EM_GETMARGINS, WPARAM(0), LPARAM(0)).0;
+            r.left += (margins & 0xffff) as i32;
+            let line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+            ink::text(dc, r, hint, t.body, ink, line);
+            if !printed {
+                ReleaseDC(Some(edit), dc);
+            }
+            if hidden {
+                let _ = ShowCaret(Some(edit));
+            }
+        } else if msg != WM_NCDESTROY && (types && before || before != empty()) {
+            let _ = InvalidateRect(Some(edit), None, true);
+        }
+        result
     }
 }
 
