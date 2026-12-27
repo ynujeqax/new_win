@@ -106,6 +106,8 @@ pub struct Media {
     source: MediaSource,
     shared: Arc<Shared>,
     pub details: Details,
+    /// The file of the picture of the album, as the sound carries it.
+    art: Vec<u8>,
 }
 
 impl Drop for Media {
@@ -152,6 +154,7 @@ pub fn open(
             source,
             shared: Arc::default(),
             details: Details::default(),
+            art: Vec::new(),
         };
         let player = &media.player;
         player.SetAutoPlay(false)?;
@@ -247,7 +250,7 @@ pub fn open(
         }
         if kind == Kind::Audio {
             // A file without them is as good as any other.
-            media.details.tags = tags::read(file, mime).unwrap_or_default();
+            (media.details.tags, media.art) = tags::read(file, mime).unwrap_or_default();
         }
         Ok(media)
     })
@@ -266,6 +269,12 @@ fn codec(subtype: &HSTRING) -> String {
 }
 
 impl Media {
+    /// The picture of the album, no larger than this. It is given only once.
+    pub fn art(&mut self, edge: u32) -> Option<image::Bitmap> {
+        let file = std::mem::take(&mut self.art);
+        guarded(|| image::carried(&file, edge)).ok()
+    }
+
     fn read_details(&self, play: &MediaPlaybackItem) -> io::Result<Details> {
         let session = self.player.PlaybackSession()?;
         let duration = span(session.NaturalDuration()?);

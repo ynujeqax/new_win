@@ -6,7 +6,10 @@ use crate::workspace::{
     controls::{self, Button, picture::Fact},
 };
 use gallery::DetailImage;
-use new_win::{files, native::local::image::Depth};
+use new_win::{
+    files,
+    native::local::{image::Depth, media},
+};
 use preview::{About, Found, Kind, usual};
 use sizes::Amount;
 use std::{
@@ -700,11 +703,14 @@ impl Files {
             win.turn_page();
         }
         let cover = self.cover(win, &image);
-        // Its place is there before the picture, so nothing moves later.
-        let pictured = cover.strong_count() > 0
-            || matches!(image, DetailImage::Reading)
-            || self.awaits_cover(win)
-            || self.panel.kept.get() && self.panel.pictured.get();
+        // Its place is there before the picture, so nothing moves later. Only
+        // some sounds have one, and it takes the place of the sign.
+        let sound = |e: &files::Entry| media::kind(Path::new(&e.name)) == Some(media::Kind::Audio);
+        let pictured = !p.entry().is_some_and(sound)
+            && (cover.strong_count() > 0
+                || matches!(image, DetailImage::Reading)
+                || self.awaits_cover(win)
+                || self.panel.kept.get() && self.panel.pictured.get());
         self.panel.pictured.set(pictured);
         let (shown, thumbnail) = self.sign(cover, folder || !chosen);
         let mark = p.entry().and_then(|_| p.view.icon(p.selected()?));

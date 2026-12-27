@@ -17,7 +17,7 @@ mod player;
 pub(in crate::workspace) use geometry::{Layout, TOP, View, Zoom, contains};
 pub(in crate::workspace) use map::{Map, Step};
 pub(in crate::workspace::controls) use paint::{CARD, around, outline};
-pub(in crate::workspace) use player::{Player, fit};
+pub(in crate::workspace) use player::{Player, art, fit};
 
 type Caption = (&'static str, &'static str);
 

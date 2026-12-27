@@ -4,9 +4,10 @@ use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
         System::Com::{
-            CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, STGM_READ,
+            CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IStream, STGM_READ,
             StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
         },
+        System::Variant::VT_STREAM,
         UI::Shell::PropertiesSystem::{IInitializeWithStream, IPropertyStore},
     },
     core::{GUID, Interface},
@@ -24,8 +25,14 @@ const ALBUM: PROPERTYKEY = PROPERTYKEY {
     fmtid: MUSIC,
     pid: 4,
 };
+const PICTURE: PROPERTYKEY = PROPERTYKEY {
+    fmtid: TITLE.fmtid,
+    pid: 27,
+};
 /// Longer texts are not names.
 const LONGEST: usize = 200;
+/// A larger picture of an album is not worth the wait.
+const HEAVIEST: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tags {
@@ -60,8 +67,27 @@ fn reader(mime: &str) -> Option<GUID> {
     }))
 }
 
-/// COM has to be started.
-pub(super) fn read(file: &File, mime: &str) -> io::Result<Tags> {
+/// A file of a picture, as long as it is not too large.
+fn whole(stream: &IStream) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut part = vec![0; 256 * 1024];
+    loop {
+        let mut read = 0;
+        let len = part.len() as u32;
+        unsafe { stream.Read(part.as_mut_ptr().cast(), len, Some(&mut read)) }.ok()?;
+        let Some(part) = part.get(..read as usize).filter(|p| !p.is_empty()) else {
+            return Ok(out);
+        };
+        if out.len() + part.len() > HEAVIEST {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        out.extend(part);
+    }
+}
+
+/// The names, and the file of the picture of the album or nothing. COM has to
+/// be started.
+pub(super) fn read(file: &File, mime: &str) -> io::Result<(Tags, Vec<u8>)> {
     let reader = reader(mime).ok_or_else(refused)?;
     unsafe {
         let start: IInitializeWithStream = CoCreateInstance(&reader, None, CLSCTX_INPROC_SERVER)?;
@@ -76,10 +102,21 @@ pub(super) fn read(file: &File, mime: &str) -> io::Result<Tags> {
             CoTaskMemFree(Some(text.0.cast()));
             line
         };
-        Ok(Tags {
+        let picture = store.GetValue(&PICTURE).ok().and_then(|mut value| {
+            let inner = &value.Anonymous.Anonymous;
+            let stream = match inner.vt {
+                VT_STREAM => (*inner.Anonymous.pStream).clone(),
+                _ => None,
+            };
+            let picture = stream.and_then(|s| whole(&s).ok());
+            let _ = PropVariantClear(&mut value);
+            picture
+        });
+        let tags = Tags {
             title: text(&TITLE),
             artist: text(&ARTIST),
             album: text(&ALBUM),
-        })
+        };
+        Ok((tags, picture.unwrap_or_default()))
     }
 }

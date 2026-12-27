@@ -2,9 +2,11 @@
 //! own, this draws the picture, the track and the times.
 use super::{paint::blit, *};
 use crate::{
-    theme::{rgb, rgba},
-    workspace::chrome::{block, label},
+    surface::Surface,
+    theme::{corner, rgb, rgba},
+    workspace::chrome::{block, empty_tile, fills, label},
 };
+use new_win::native::local::image::Bitmap;
 use new_win::native::local::media::{BARS, Media};
 use std::time::Duration;
 use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
@@ -21,6 +23,8 @@ const BAR: i32 = 4;
 
 pub(in crate::workspace) struct Player {
     pub media: Media,
+    /// The picture of the album.
+    pub art: Option<Surface>,
     /// How loud every part is. Nothing until it has been read.
     pub bars: RefCell<Vec<f32>>,
     /// Where the track is held, before the file moves there.
@@ -46,7 +50,14 @@ pub(in crate::workspace) struct Stage {
     times: i32,
     /// The mark, the name and the format of a sound, when they have room.
     texts: Option<i32>,
+    /// The picture of its album in place of the mark, in a higher window.
+    art: Option<[i32; 4]>,
 }
+
+/// The largest side of the picture of an album.
+const ART: i32 = 240;
+/// From its lower edge to the end of the buttons, with the gap between them.
+const BELOW_ART: i32 = 370;
 
 impl Layout {
     pub fn stage(self, video: bool) -> Stage {
@@ -59,6 +70,7 @@ impl Layout {
                 row: self.height - 34,
                 times: 0,
                 texts: None,
+                art: None,
             };
         }
         if video {
@@ -69,6 +81,7 @@ impl Layout {
                 row: TOP + height - 32,
                 times: 0,
                 texts: None,
+                art: None,
             };
         }
         if height < 460 {
@@ -78,15 +91,24 @@ impl Layout {
                 row: TOP + height - 36,
                 times: TOP + height - 92,
                 texts: None,
+                art: None,
             };
         }
-        let top = TOP + (height - 703) / 2;
+        let side = ((height - BELOW_ART) * 3 / 5).min(ART);
+        // The same for every sound, so nothing moves on the way to the next.
+        let (top, art) = if side >= 96 {
+            let y = TOP + (height - BELOW_ART - side) / 2;
+            (y + side - 176, Some([(width - side) / 2, y, side, side]))
+        } else {
+            (TOP + (height - 703) / 2, None)
+        };
         Stage {
             frame: [0; 4],
             track: [61, top + 302, width - 122, 104],
             row: top + 523,
             times: top + 426,
             texts: Some(top),
+            art,
         }
     }
 
@@ -108,6 +130,11 @@ impl Layout {
             bottom: top + height,
         }
     }
+}
+
+/// The picture of the album, as large as a window can ever show it.
+pub(in crate::workspace) fn art(media: &mut Media, layout: Layout) -> Option<Bitmap> {
+    media.art(pixels(ART, layout.dpi) as u32)
 }
 
 /// "0:09" and "1:02:09".
@@ -300,18 +327,37 @@ impl Canvas {
             }
         } else if let Some(top) = stage.texts {
             let line = |y, h| r(24, top + y, width - 48, h);
-            label(
-                dc,
-                line(136, 41),
-                "\u{e995}",
-                t.huge_symbol,
-                t.accent,
-                DT_CENTER,
-            );
+            let mark = match stage.art {
+                Some([x, y, w, h]) => {
+                    let (area, round) = (r(x, y, w, h), p(corner::PANE));
+                    let shown = player.art.as_ref().is_some_and(|art| {
+                        fills(dc, area, round, art) || {
+                            empty_tile(dc, area, round, t);
+                            art.blend_rounded(dc, area, round)
+                        }
+                    });
+                    (!shown).then(|| {
+                        empty_tile(dc, area, round, t);
+                        area
+                    })
+                }
+                None => Some(line(136, 41)),
+            };
+            if let Some(area) = mark {
+                label(dc, area, "\u{e995}", t.huge_symbol, t.accent, DT_CENTER);
+            }
             let name = std::path::Path::new(&self.name).file_stem();
             let name = name.unwrap_or_default().to_string_lossy();
-            label(dc, line(200, 34), &name, t.title, t.text, DT_CENTER);
-            label(dc, line(241, 20), &self.brief(), t.body, t.muted, DT_CENTER);
+            let tags = &player.media.details.tags;
+            let title = tags.title.as_deref().unwrap_or(&name);
+            let from = [&tags.artist, &tags.album].map(|t| t.as_deref());
+            let from: Vec<_> = from.into_iter().flatten().collect();
+            let below = match from.is_empty() {
+                true => self.brief(),
+                false => from.join("   ·   "),
+            };
+            label(dc, line(200, 34), title, t.title, t.text, DT_CENTER);
+            label(dc, line(241, 20), &below, t.body, t.muted, DT_CENTER);
         }
         if l.full && player.controls.get() {
             block(dc, self.strip(), 0, color(STAGE));

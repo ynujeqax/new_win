@@ -28,10 +28,13 @@ pub(in crate::workspace::files) const FIRST: usize = 6;
 const LINES: usize = 12;
 const LETTERS: usize = 200;
 
+/// The picture of an album has the small place of the sign, in pixels.
+const ART: u32 = 100;
+
 #[derive(Default)]
 pub(in crate::workspace::files) struct Read {
     rows: Vec<Fact>,
-    /// The first page of a document or a picture of a video.
+    /// The first page of a document, a picture of a video or of an album.
     cover: Option<Bitmap>,
     /// The first lines of a text.
     lines: Vec<String>,
@@ -271,12 +274,15 @@ fn read(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Read> {
         }
         Some(Kind::Media) => {}
     }
-    let media = media::open(item, stop, || {})?;
+    let mut media = media::open(item, stop, || {})?;
     let mut rows = player::facts(&media.details).rows;
-    let Some(video) = &media.details.video else {
+    let Some(video) = media.details.video.clone() else {
         // The panel has a field for every other row.
         rows.retain(|row| row.0.0 != "Codec");
-        return Ok(only(rows));
+        return Ok(Read {
+            cover: media.art(ART),
+            ..only(rows)
+        });
     };
     let longest = video.width.max(video.height);
     let edge = longest.min(THUMBNAIL_EDGE);
