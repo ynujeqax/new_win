@@ -2,6 +2,8 @@
 mod units;
 
 use super::settings::Language;
+pub(super) use units::plural;
+
 use num_bigint::BigInt;
 use num_rational::BigRational as Number;
 
@@ -11,6 +13,8 @@ pub struct Answer {
     pub number: String,
     pub with_unit: String,
     pub detail: String,
+    /// A day or a number of days, not a calculation.
+    pub date: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +279,7 @@ fn answer(value: Number, uk: bool, unit: Option<&units::Unit>, detail: String) -
         number,
         with_unit,
         detail,
+        date: false,
     })
 }
 

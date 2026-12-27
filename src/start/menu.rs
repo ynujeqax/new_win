@@ -8,7 +8,7 @@ use super::{
     commands::{self, Command, Hit},
     groups::{Group, Pin},
     search::{Index, Match, Reason, alias_match},
-    settings::Settings,
+    settings::{Language, Settings},
     timer,
     web::Site,
 };
@@ -336,8 +336,16 @@ impl Menu {
             self.clamp_pages();
             return;
         }
-        self.calculation = calculation::evaluate(&self.query, self.settings.language)
+        let language = self.settings.language;
+        self.calculation = calculation::evaluate(&self.query, language)
             .filter(|answer| answer.is_ok() || self.site.is_none());
+        #[cfg(windows)]
+        if self.calculation.is_none() && !self.query.is_empty() {
+            let uk = language == Language::Ukrainian;
+            let now = crate::native::clock::local(uk);
+            let day = now.and_then(|now| super::dates::answer(&self.query, uk, now.today));
+            self.calculation = day.map(Ok);
+        }
         self.matches = if self.calculation.is_some() || self.view() == View::Home {
             Vec::new()
         } else if self.view() == View::Catalog {

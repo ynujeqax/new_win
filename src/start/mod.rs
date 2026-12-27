@@ -2,6 +2,8 @@
 pub mod appearance;
 pub mod calculation;
 pub mod commands;
+#[cfg(windows)]
+pub mod dates;
 pub mod groups;
 pub mod history;
 pub mod menu;

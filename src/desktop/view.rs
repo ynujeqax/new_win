@@ -477,6 +477,7 @@ impl Card {
             }
         }
         let title = match (units, uk) {
+            _ if answer.date => ["Date", "Дата"][usize::from(uk)],
             (true, true) => "Перетворення одиниць",
             (true, false) => "Unit conversion",
             (false, true) => "Калькулятор",
@@ -486,7 +487,11 @@ impl Card {
         Self {
             plate: (left, top, wide, room.min(132)),
             heading,
-            mark: if units { "\u{f001}" } else { "\u{e8ef}" },
+            mark: match units {
+                _ if answer.date => "\u{e787}",
+                true => "\u{f001}",
+                false => "\u{e8ef}",
+            },
             title,
             value: answer.display.clone(),
             detail: answer.detail.clone(),

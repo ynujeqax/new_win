@@ -201,6 +201,14 @@ pub fn written(uk: bool) -> Vec<String> {
     });
     short.into_iter().chain(long).collect()
 }
+/// "25 June 2024".
+pub fn words(date: Date, uk: bool) -> String {
+    date_text(date, uk, w!("d MMMM yyyy"))
+}
+/// "Tuesday".
+pub fn day_name(date: Date, uk: bool) -> String {
+    alone(date_text(date, uk, w!("dddd")))
+}
 pub fn long_date(date: Date, uk: bool) -> String {
     alone(date_text(date, uk, w!("dddd, d MMMM yyyy")))
 }
