@@ -49,6 +49,12 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 | Files after a look at several PDF files | Could end with a failure when you closed the window | Ends as usual |
 | The history of the computer and of programs | Was lost when the clock of the computer stood wrong for a while | Stays |
 
+### Not tested yet
+
+- The cover and the line with the time in a real player such as Spotify. They were checked with a made-up song.
+- Cropping a screenshot and moving what is drawn on it with a real mouse. The tests sent the same messages that a mouse sends.
+- Everything that is listed below for 2.3.0, except for screenshots, which work.
+
 ## 2.3.0
 
 Everything is compared with 2.2.1. The installer updates an installed new_win and keeps your settings.
