@@ -48,6 +48,8 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 | Tables on Markdown pages | A short date could take two lines | Columns are as wide as their words |
 | Files after a look at several PDF files | Could end with a failure when you closed the window | Ends as usual |
 | The history of the computer and of programs | Was lost when the clock of the computer stood wrong for a while | Stays |
+| *Startup*, *Hardware* and *Pinned folders* | Opened with the first line already chosen | Nothing is chosen until you choose |
+| One folder open in two panes | Only one of them knew the size of the folders inside | Both show it |
 
 ### Not tested yet
 

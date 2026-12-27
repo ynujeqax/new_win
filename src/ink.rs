@@ -1327,8 +1327,12 @@ fn shown(layout: &IDWriteTextLayout, length: usize) -> Result<Option<usize>> {
         return Ok(None);
     }
     let mut parts = [DWRITE_HIT_TEST_METRICS::default(); 16];
-    unsafe { layout.HitTestTextRange(0, length as u32, 0.0, 0.0, Some(&mut parts), &mut count)? };
-    let cut = parts[..count as usize]
+    // A line that changes its direction many times has more parts. It stays as it is.
+    let range = (0, length as u32);
+    let told = unsafe {
+        layout.HitTestTextRange(range.0, range.1, 0.0, 0.0, Some(&mut parts), &mut count)
+    };
+    let cut = parts[..if told.is_ok() { count as usize } else { 0 }]
         .iter()
         .find(|p| p.isTrimmed.as_bool());
     Ok(cut.map(|p| p.textPosition as usize))
