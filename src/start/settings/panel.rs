@@ -31,6 +31,8 @@ pub(super) fn encode(bar: Options) -> String {
         bar.shots,
         bar.switcher,
         bar.displays,
+        bar.memory,
+        bar.network,
     ];
     let usual = [
         false,
@@ -41,6 +43,8 @@ pub(super) fn encode(bar: Options) -> String {
         true,
         true,
         true,
+        false,
+        false,
         false,
     ];
     let changed = (0..now.len()).rfind(|&n| now[n] != usual[n]);
@@ -123,6 +127,14 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
         None => false,
         displays => flag(displays)?,
     };
+    let memory = match parts.next() {
+        None => false,
+        memory => flag(memory)?,
+    };
+    let network = match parts.next() {
+        None => false,
+        network => flag(network)?,
+    };
     let mut cities = [None; MOST];
     for (n, name) in parts.enumerate() {
         let city = Place::of(name).filter(|city| !cities.contains(&Some(*city)));
@@ -138,6 +150,8 @@ pub(super) fn decode(line: &str) -> io::Result<Options> {
         hide,
         cpu,
         gpu,
+        memory,
+        network,
         keys,
         folders,
         search,
@@ -189,10 +203,10 @@ mod tests {
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t2",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t2",
             "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t2",
-            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t0\t0",
-            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\tAtlantis",
-            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\tParis\tParis",
-            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\tParis\tRome\tOslo\tKyiv",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\t0\t0\tAtlantis",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\t0\t0\tParis\tParis",
+            "B\t48\t24\talways\tnone\t1\t1\t0\t0\t0\t1\t1\t1\t1\t1\t1\t0\t0\t0\tParis\tRome\tOslo\tKyiv",
         ] {
             assert_eq!(
                 super::super::decode(format!("{base}{row}\n").as_bytes())
@@ -245,11 +259,17 @@ mod tests {
         };
         assert!(encode(displays).ends_with("\t1\t1\t1\t1\t1\t1\n"));
         assert_eq!(decode(encode(displays).trim_end()).unwrap(), displays);
+        let network = Options {
+            network: true,
+            ..Default::default()
+        };
+        assert!(encode(network).ends_with("\t1\t1\t1\t1\t0\t0\t1\n"));
+        assert_eq!(decode(encode(network).trim_end()).unwrap(), network);
         let cities = Options {
             cities: [Place::of("New York"), Place::of("Tokyo"), None],
             ..Default::default()
         };
-        assert!(encode(cities).ends_with("\t1\t1\t1\t1\t0\tNew York\tTokyo\n"));
+        assert!(encode(cities).ends_with("\t1\t1\t1\t1\t0\t0\t0\tNew York\tTokyo\n"));
         assert_eq!(decode(encode(cities).trim_end()).unwrap(), cities);
         for (hide, end) in [(Hide::Always, "\t1\n"), (Hide::Covered, "\t2\n")] {
             let opt = Options {

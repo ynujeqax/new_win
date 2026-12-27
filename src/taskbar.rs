@@ -41,9 +41,12 @@ pub struct Options {
     pub desktops: bool,
     pub edge: bool,
     pub hide: Hide,
-    /// Load of the processor and of the graphics card, off until chosen.
+    /// The widgets: load of the processor and of the graphics card, memory in
+    /// use and speed of the network. Off until chosen.
     pub cpu: bool,
     pub gpu: bool,
+    pub memory: bool,
+    pub network: bool,
     /// The keys of the Windows shell open new_win.
     pub keys: bool,
     /// Folders that other programs open lead to Files.
@@ -74,6 +77,8 @@ impl Default for Options {
             hide: Hide::Never,
             cpu: false,
             gpu: false,
+            memory: false,
+            network: false,
             keys: Self::KEYS,
             folders: true,
             search: true,
@@ -95,6 +100,20 @@ impl Options {
     /// Without a place of its own the bar lies above the windows.
     pub fn hides(self) -> bool {
         self.hide != Hide::Never
+    }
+
+    /// The short names of the widgets that are on.
+    pub fn widgets(self, uk: bool) -> Vec<&'static str> {
+        let name = |en, own| if uk { own } else { en };
+        [
+            (self.cpu, "CPU"),
+            (self.gpu, "GPU"),
+            (self.memory, name("memory", "пам’ять")),
+            (self.network, name("network", "мережа")),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
     }
 
     pub fn valid(self) -> bool {

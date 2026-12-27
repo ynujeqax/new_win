@@ -114,6 +114,8 @@ fn parse(args: &[OsString]) -> Option<Route> {
         [arg, kind] if arg == "--performance" => match kind.to_str()? {
             "cpu" => Some(Route::Performance(manager::Resource::Processor)),
             "gpu" => Some(Route::Performance(manager::Resource::Graphics)),
+            "memory" => Some(Route::Performance(manager::Resource::Memory)),
+            "network" => Some(Route::Performance(manager::Resource::Network)),
             _ => None,
         },
         [arg, stamp, path] if arg == "--reveal" => {
@@ -180,7 +182,7 @@ pub fn run() -> Result<()> {
         }
         None => Err(Error::new(
             E_INVALIDARG,
-            "Use --taskbar, --start, --start-settings, --files [folder], --select <absolute path>, --processes, --performance <cpu|gpu> or --inspect <file>.",
+            "Use --taskbar, --start, --start-settings, --files [folder], --select <absolute path>, --processes, --performance <cpu|gpu|memory|network> or --inspect <file>.",
         )),
     }
 }
@@ -541,7 +543,9 @@ mod tests {
         assert_eq!(parse(&["--start-ahead".into()]), Some(Route::StartAhead));
         let graph = |kind: &str| parse(&["--performance".into(), kind.into()]);
         let gpu = Route::Performance(manager::Resource::Graphics);
+        let network = Route::Performance(manager::Resource::Network);
         assert_eq!((graph("gpu"), graph("disk")), (Some(gpu), None));
+        assert_eq!(graph("network"), Some(network));
         assert_eq!(parse(&["--inspect".into()]), None);
         assert_eq!(parse(&["--files".into(), "".into()]), None);
         assert_eq!(

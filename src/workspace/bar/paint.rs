@@ -159,9 +159,9 @@ pub fn update(win: &Window, layout: &Layout) {
         line(start.left + 49, 20, 0xffffff28);
     }
     if layout.find(Role::Desktops).is_some()
-        && let Some(load) = layout.find(Role::Cpu).or(layout.find(Role::Gpu))
+        && let Some(widget) = Role::WIDGETS.into_iter().find_map(|role| layout.find(role))
     {
-        line(load.left - 8, 20, 0xffffff19);
+        line(widget.left - 8, 20, 0xffffff19);
     }
     if let Some(clock) = layout.find(Role::Clock)
         && layout.find(Role::Audio).is_some()
@@ -562,7 +562,7 @@ fn card(
 fn ground(role: Role) -> (i32, i32, i32) {
     match role {
         Role::Start | Role::App(_) | Role::Icon(_) | Role::More | Role::Rest => (INSET, 4, 9),
-        Role::Desktops | Role::Cpu | Role::Gpu => (0, 4, 8),
+        Role::Desktops | Role::Cpu | Role::Gpu | Role::Memory | Role::Traffic => (0, 4, 8),
         // As high as the line beside it and away from the screen edge.
         Role::Edge => (3, 8, 3),
         _ => (0, 5, 8),
@@ -831,10 +831,11 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
                 };
                 digits(dc, r, &b.label, theme.small, ink, DT_CENTER);
             }
-            Role::Cpu | Role::Gpu => {
+            Role::Cpu | Role::Gpu | Role::Memory | Role::Traffic => {
                 let (glyph, side, color) = match item.role {
                     Role::Cpu => ("\u{eea1}", 15, 0xbdb0ffff),
-
+                    Role::Memory => ("\u{eea0}", 16, 0x83ccffff),
+                    Role::Traffic => ("\u{e968}", 15, 0xff98b7ff),
                     _ => ("\u{e950}", 16, 0x6be1bdff),
                 };
                 mark(px(side), glyph, px(LOAD + 8), tone(color));
@@ -881,7 +882,8 @@ pub fn button(info: &DRAWITEMSTRUCT, b: &Button, item: &Item, theme: &Theme, dpi
     let x = from[0].x;
     let still = !(theme.contrast || focus || pressed || hot || b.active || item.open);
     BASE.with_borrow_mut(|base| match item.role {
-        Role::Cpu | Role::Gpu if still => {
+        // The same speed of the network seldom comes again.
+        Role::Cpu | Role::Gpu | Role::Memory if still => {
             let key = (item.role, b.label.clone(), (w, h), x);
             load(info.hDC, r, key, draw, base);
         }
@@ -907,21 +909,25 @@ mod tests {
             time: 34,
             date: 52,
             load: 24,
+            speed: 60,
             timer: 40,
             microphone: true,
             camera: true,
             bell: true,
         };
-        for (cpu, gpu, desktops, width) in [
-            (true, true, true, 2560),
-            (true, true, false, 2560),
-            (false, true, false, 1920),
-            (true, false, true, 700),
-            (false, false, false, 900),
+        for (cpu, gpu, more, desktops, width) in [
+            (true, true, true, true, 2560),
+            (true, true, false, false, 2560),
+            (false, true, false, false, 1920),
+            (false, false, true, true, 1920),
+            (true, false, false, true, 700),
+            (false, false, false, false, 900),
         ] {
             let options = Options {
                 cpu,
                 gpu,
+                memory: more,
+                network: more,
                 desktops,
                 grouping: Grouping::Always,
                 ..Options::default()
@@ -936,7 +942,7 @@ mod tests {
                 let roles = (pair[0].role, pair[1].role);
                 match roles {
                     // A line stands between these.
-                    (Role::Desktops, Role::Cpu | Role::Gpu)
+                    (Role::Desktops, Role::Cpu | Role::Gpu | Role::Memory)
                     | (Role::Start, Role::App(_))
                     | (Role::Audio, Role::Clock) => assert_eq!(gap, RULE, "{roles:?} at {width}"),
                     (_, Role::Edge) => assert!(gap >= 7, "{roles:?} {gap}"),
@@ -949,7 +955,7 @@ mod tests {
                 }
             }
             let first = layout.slots.iter().find(|s| s.role != Role::Start);
-            if cpu || gpu || desktops {
+            if cpu || gpu || more || desktops {
                 assert_eq!(sides(first.unwrap()).0, 6);
             }
         }

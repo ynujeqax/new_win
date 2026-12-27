@@ -1,5 +1,5 @@
-//! Load of the processor and of the graphics cards for the bar, which asks all
-//! the time, and of the whole computer for the history. Neither needs PDH, see
+//! What the widgets of the bar show, which asks all the time, and the load of
+//! the whole computer for the history. Neither needs PDH, see
 //! `counters`. For the graphics cards a direct question to the driver takes
 //! twenty times longer than its counters do.
 use super::{
@@ -23,31 +23,64 @@ use windows::{
 
 windows::core::link!("ntdll.dll" "system" fn NtQuerySystemInformationEx(class: SYSTEM_INFORMATION_CLASS, group: *const u16, length: u32, to: *mut SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION, size: u32, needed: *mut u32) -> NTSTATUS);
 
-/// Percent of the processor and of the busiest graphics card.
-pub type Loads = (Option<f64>, Option<f64>);
+/// Which values are needed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    pub cpu: bool,
+    pub gpu: bool,
+    pub memory: bool,
+    pub network: bool,
+}
+
+/// Without a value for what is not needed or what Windows does not say.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Loads {
+    /// Percent of the processor and of the busiest graphics card.
+    pub cpu: Option<f64>,
+    pub gpu: Option<f64>,
+    /// Bytes in use and all of them.
+    pub memory: Option<(f64, f64)>,
+    /// Bytes per second that the busiest adapter receives and sends.
+    pub network: Option<(f64, f64)>,
+}
 
 pub struct Monitor {
-    cpu: bool,
+    wanted: Wanted,
     last: Option<(i64, i64)>,
     cards: Option<Cards>,
+    links: Option<Links>,
 }
 
 impl Monitor {
     /// Rates compare two moments. This is the first one.
-    pub fn new((cpu, gpu): (bool, bool)) -> Self {
+    pub fn new(wanted: Wanted) -> Self {
         Self {
-            cpu,
-            last: cpu.then(all_processors).flatten(),
-            cards: gpu.then(Cards::open).flatten(),
+            wanted,
+            last: wanted.cpu.then(all_processors).flatten(),
+            cards: wanted.gpu.then(Cards::open).flatten(),
+            links: wanted.network.then(Links::open),
         }
     }
 
     /// Call from a worker.
     pub fn read(&mut self) -> Loads {
-        let now = self.cpu.then(all_processors).flatten();
+        let now = self.wanted.cpu.then(all_processors).flatten();
         let last = std::mem::replace(&mut self.last, now);
-        let gpu = self.cards.as_mut().and_then(Cards::read);
-        (now.zip(last).and_then(|(now, last)| busy(now, last)), gpu)
+        let memory = self.wanted.memory.then(performance::memory).flatten();
+        let rates = |n: Network| n.received.zip(n.sent);
+        let more = |a: &(f64, f64), b: &(f64, f64)| (a.0 + a.1).total_cmp(&(b.0 + b.1));
+        Loads {
+            cpu: now.zip(last).and_then(|(now, last)| busy(now, last)),
+            gpu: self.cards.as_mut().and_then(Cards::read),
+            memory: memory.filter(|m| m.total > 0).map(|m| {
+                let used = m.total - m.available.min(m.total);
+                (used as f64, m.total as f64)
+            }),
+            network: self
+                .links
+                .as_mut()
+                .and_then(|links| links.read().into_iter().filter_map(rates).max_by(more)),
+        }
     }
 }
 
@@ -64,7 +97,12 @@ pub struct Overview {
     loads: Monitor,
     /// How long each disk had nothing to do and the moment, by its path.
     disks: HashMap<String, (i64, i64)>,
-    links: HashMap<u64, Link>,
+    links: Links,
+}
+
+/// The traffic of all network adapters.
+struct Links {
+    known: HashMap<u64, Link>,
     asked: Instant,
 }
 
@@ -78,28 +116,30 @@ struct Link {
 impl Overview {
     pub fn open() -> Self {
         let mut overview = Self {
-            loads: Monitor::new((true, true)),
+            loads: Monitor::new(Wanted {
+                cpu: true,
+                gpu: true,
+                ..Default::default()
+            }),
             disks: HashMap::new(),
-            links: HashMap::new(),
-            asked: Instant::now(),
+            links: Links::open(),
         };
         overview.disks();
-        overview.networks();
         overview
     }
 
     /// Since the last reading. Call from a worker.
     pub fn read(&mut self) -> Reading {
-        let (cpu, gpu) = self.loads.read();
-        let gpu = gpu.map(|load| Gpu {
+        let loads = self.loads.read();
+        let gpu = loads.gpu.map(|load| Gpu {
             load: Some(load),
             ..Default::default()
         });
         Reading {
-            cpu,
+            cpu: loads.cpu,
             memory: performance::memory(),
             disks: self.disks(),
-            networks: self.networks(),
+            networks: self.links.read(),
             gpus: gpu.into_iter().collect(),
             ..Default::default()
         }
@@ -116,11 +156,23 @@ impl Overview {
         };
         self.disks.iter().map(rate).collect()
     }
+}
 
-    fn networks(&mut self) -> Vec<Network> {
+impl Links {
+    /// A rate compares two moments. This is the first one.
+    fn open() -> Self {
+        let mut links = Self {
+            known: HashMap::new(),
+            asked: Instant::now(),
+        };
+        links.read();
+        links
+    }
+
+    fn read(&mut self) -> Vec<Network> {
         let now = Instant::now();
         let passed = (now - std::mem::replace(&mut self.asked, now)).as_secs_f64();
-        let mut last = std::mem::take(&mut self.links);
+        let mut last = std::mem::take(&mut self.known);
         let mut all = Vec::new();
         for (id, up) in links() {
             let before = last.remove(&id);
@@ -141,7 +193,7 @@ impl Overview {
                 sent: rate(1),
                 ..Default::default()
             });
-            self.links.insert(id, Link { up, bytes });
+            self.known.insert(id, Link { up, bytes });
         }
         all
     }
@@ -375,11 +427,37 @@ mod tests {
     }
 
     #[test]
-    fn this_computer_gives_the_load_of_its_processor() {
-        let mut monitor = Monitor::new((true, false));
+    fn this_computer_gives_what_is_wanted_and_nothing_else() {
+        let mut monitor = Monitor::new(Wanted {
+            cpu: true,
+            memory: true,
+            ..Default::default()
+        });
         std::thread::sleep(Duration::from_millis(300));
-        let (cpu, gpu) = monitor.read();
-        assert!(cpu.is_some_and(|v| (0.0..=100.0).contains(&v)) && gpu.is_none());
+        let loads = monitor.read();
+        assert!(loads.cpu.is_some_and(|v| (0.0..=100.0).contains(&v)));
+        assert!(
+            loads
+                .memory
+                .is_some_and(|(used, all)| used > 0.0 && used < all)
+        );
+        assert_eq!((loads.gpu, loads.network), (None, None));
+        let mut monitor = Monitor::new(Wanted {
+            network: true,
+            ..Default::default()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let loads = monitor.read();
+        assert!(
+            loads
+                .network
+                .is_none_or(|(down, up)| down >= 0.0 && up >= 0.0)
+        );
+        let nothing = Loads {
+            network: loads.network,
+            ..Default::default()
+        };
+        assert_eq!(loads, nothing);
     }
 
     #[test]
@@ -455,7 +533,12 @@ mod tests {
     fn the_loads_are_those_of_the_performance_counters() {
         let mut counters = performance::Monitor::open();
         let mut counted = Cards::Counted(Counted::open().unwrap());
-        let mut monitor = Monitor::new((true, true));
+        let mut monitor = Monitor::new(Wanted {
+            cpu: true,
+            gpu: true,
+            memory: true,
+            network: true,
+        });
         let mut overview = Overview::open();
         counted.read();
         for _ in 0..12 {
@@ -478,8 +561,8 @@ mod tests {
                 (Some(a), Some(b)) => (a - b).abs() < limit,
                 _ => a == b,
             };
-            assert!(near(theirs.cpu, ours.0, 2.0) && near(theirs.cpu, all.cpu, 2.0));
-            assert!(near(theirs.graphics(), ours.1, 2.0) && near(spare, ours.1, 2.0));
+            assert!(near(theirs.cpu, ours.cpu, 2.0) && near(theirs.cpu, all.cpu, 2.0));
+            assert!(near(theirs.graphics(), ours.gpu, 2.0) && near(spare, ours.gpu, 2.0));
             assert!(near(theirs.graphics(), all.graphics(), 2.0));
             assert!(near(disk(&theirs), disk(&all), 3.0));
             let limit = network(&theirs).unwrap_or_default() / 20.0 + 2000.0;

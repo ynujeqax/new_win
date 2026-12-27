@@ -207,6 +207,8 @@ impl Bar {
             START => keys::toggle_start(win),
             CPU => launch(win, "--performance", Some("cpu".as_ref())),
             GPU => launch(win, "--performance", Some("gpu".as_ref())),
+            MEMORY => launch(win, "--performance", Some("memory".as_ref())),
+            TRAFFIC => launch(win, "--performance", Some("network".as_ref())),
             MORE => self.more(win, id)?,
             EDGE => self.start_job(win, || shell::toggle_desktop().is_ok()),
             LANGUAGE => {

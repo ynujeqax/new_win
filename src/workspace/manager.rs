@@ -56,7 +56,7 @@ use super::{
     process_model::{Key, Model, Row, Sample, percent},
     window::{Event, Modifiers, PROCESSES, Screen, WAKE, Window, by_mouse, emit, held},
 };
-pub(super) use background::{Background, Feed, Loads};
+pub(super) use background::{Background, Feed};
 use inspection::{Inspection, UserKey};
 use new_win::native::{
     engines, processes,
@@ -64,6 +64,7 @@ use new_win::native::{
     version,
 };
 pub use performance::Resource;
+pub(super) use performance::{bits, size};
 pub use request::Request;
 use sections::Section;
 use std::{

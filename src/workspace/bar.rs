@@ -96,6 +96,8 @@ const GPU: u16 = 161;
 const TIMER: u16 = 162;
 const MICROPHONE: u16 = 163;
 const CAMERA: u16 = 164;
+const MEMORY: u16 = 165;
+const TRAFFIC: u16 = 166;
 /// Program icons beside the arrow.
 const ICONS: u16 = 120;
 const POLL: usize = 1;

@@ -281,7 +281,7 @@ fn scaled(uk: bool, value: f64, units: [&str; 4], base: f64) -> String {
     amount(uk, format!("{value:.digits$} {}", units[unit]))
 }
 
-pub(super) fn bits(win: &Window, value: f64) -> String {
+pub(in crate::workspace) fn bits(win: &Window, value: f64) -> String {
     scaled(
         win.uk(),
         value,
@@ -307,7 +307,7 @@ pub(super) fn bytes(win: &Window, value: f64) -> String {
     )
 }
 
-pub(super) fn size(win: &Window, value: f64) -> String {
+pub(in crate::workspace) fn size(win: &Window, value: f64) -> String {
     size_in(win.uk(), value)
 }
 

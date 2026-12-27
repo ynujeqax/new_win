@@ -36,6 +36,8 @@ const SWITCHER: u16 = CLOSE + 19;
 const DISPLAYS: u16 = CLOSE + 20;
 /// The page of the keys.
 pub(super) const KEYBOARD: u16 = CLOSE + 21;
+/// The switches of the widgets, as `Role::WIDGETS` has them.
+const WIDGETS: u16 = CLOSE + 22;
 /// The values of a choice follow it, at most eight of each.
 const VALUES: u16 = CLOSE + 100;
 const WIDTH: i32 = 386;
@@ -57,7 +59,7 @@ pub(super) enum Action {
 
 pub(super) struct View {
     pub panel: flyout::Panel,
-    /// `WINDOWS`, `KEYBOARD`, or 0 for the first page.
+    /// `LOADS`, `WINDOWS`, `KEYBOARD`, or 0 for the first page.
     page: u16,
     options: Options,
     startup: bool,
@@ -142,15 +144,6 @@ fn middle(win: &Window, value: Middle) -> Names {
     }
 }
 
-fn loads(win: &Window, value: Options) -> Names {
-    match (value.cpu, value.gpu) {
-        (false, false) => (win.tr("Off", "Ні"), win.tr("Off", "Вимкнено")),
-        (true, false) => ("CPU", "CPU"),
-        (false, true) => ("GPU", "GPU"),
-        (true, true) => (win.tr("Both", "Обидва"), win.tr("CPU and GPU", "CPU і GPU")),
-    }
-}
-
 fn title(win: &Window, id: u16) -> &'static str {
     match id {
         HEIGHT => win.tr("Height", "Висота"),
@@ -211,12 +204,6 @@ fn values(win: &Window, id: u16, now: Options) -> Vec<Value> {
             .into(),
         HIDE => [Hide::Never, Hide::Covered, Hide::Always]
             .map(|value| named(Options { hide: value, ..now }, hide(win, value)))
-            .into(),
-        LOADS => [(false, false), (true, false), (false, true), (true, true)]
-            .map(|(cpu, gpu)| {
-                let next = Options { cpu, gpu, ..now };
-                named(next, loads(win, next))
-            })
             .into(),
         _ => Vec::new(),
     }
@@ -327,10 +314,15 @@ impl View {
         let o = self.options;
         let mut y = 61;
         heading(win.tr("Appearance", "Вигляд"), &mut y, v);
-        for id in [HEIGHT, ICONS, LOADS] {
+        for id in [HEIGHT, ICONS] {
             choice(win, id, y, o, v);
             y += ROW;
         }
+        let shown = match o.widgets(win.uk()) {
+            none if none.is_empty() => win.tr("Off", "Вимкнено").into(),
+            on => on.join(", "),
+        };
+        page(LOADS, title(win, LOADS), &shown, &mut y, v);
         let name = win.tr("Virtual desktops button", "Кнопка віртуальних столів");
         switch(win, DESKTOP_BUTTON, name, o.desktops, &mut y, v);
 
@@ -474,6 +466,21 @@ impl View {
         y + 11
     }
 
+    /// What stands at the left end of the bar.
+    fn loads_page(win: &Window, o: Options, v: &mut Vec<Item>) -> i32 {
+        let mut y = 53;
+        let on = [o.cpu, o.gpu, o.memory, o.network];
+        for ((id, role), on) in (WIDGETS..).zip(Role::WIDGETS).zip(on) {
+            switch(win, id, loads::name(win, role), on, &mut y, v);
+        }
+        let text = win.tr(
+            "A click on one opens its chart in Task Manager.",
+            "Клацання по показнику відкриває його графік.",
+        );
+        v.push(Item::label([20, y + 1, 346, 20], Style::Notice, text));
+        y + 33
+    }
+
     /// Where the buttons of windows are, and the displays that are connected.
     fn windows_page(win: &Window, on: bool, all: &[displays::Display], v: &mut Vec<Item>) -> i32 {
         let name = win.tr(
@@ -545,6 +552,7 @@ impl View {
         let height = match self.page {
             0 => self.first_page(win, &mut v),
             KEYBOARD => Self::keys_page(win, self.options, &mut v),
+            LOADS => Self::loads_page(win, self.options, &mut v),
             _ => Self::windows_page(win, self.options.displays, &displays::list()?, &mut v),
         };
         self.order = v.iter().map(|item| item.id).filter(|&id| id != 0).collect();
@@ -620,7 +628,7 @@ impl View {
         match id {
             CLOSE => return Ok(Action::Close),
             BACK => return self.open_page(win, 0, keyboard),
-            WINDOWS | KEYBOARD => return self.open_page(win, id, keyboard),
+            LOADS | WINDOWS | KEYBOARD => return self.open_page(win, id, keyboard),
             APPEARANCE => return Ok(Action::Appearance),
             EXIT => return Ok(Action::Exit),
             STARTUP => return Ok(Action::Startup(!self.startup)),
@@ -632,6 +640,15 @@ impl View {
             SHOTS => next.shots = !next.shots,
             SWITCHER => next.switcher = !next.switcher,
             DISPLAYS => next.displays = !next.displays,
+            _ if (WIDGETS..WIDGETS + 4).contains(&id) => {
+                let on = match id - WIDGETS {
+                    0 => &mut next.cpu,
+                    1 => &mut next.gpu,
+                    2 => &mut next.memory,
+                    _ => &mut next.network,
+                };
+                *on = !*on;
+            }
             FOLDERS if self.taken => return Ok(Action::Taken),
             FOLDERS => next.folders = !next.folders,
             _ => return Ok(Action::Stay),
@@ -758,7 +775,7 @@ mod tests {
             win.resize_hidden(1440, 48)?;
             let _bar = Bar::build(&mut win, None, Writers::new())?;
             win.test_language(language);
-            for id in [HEIGHT, ICONS, GROUPING, MIDDLE, HIDE, LOADS] {
+            for id in [HEIGHT, ICONS, GROUPING, MIDDLE, HIDE] {
                 let mut row = Vec::new();
                 choice(&win, id, 0, Options::default(), &mut row);
                 let (name, track) = (&row[0], &row[1]);
@@ -880,7 +897,7 @@ mod tests {
             (VK_DOWN, button(ICONS, 1)),
             (VK_LEFT, button(ICONS, 0)),
             (VK_LEFT, button(ICONS, 0)),
-            (VK_TAB, button(LOADS, 0)),
+            (VK_TAB, LOADS),
             (VK_UP, button(ICONS, 1)),
             (VK_UP, button(HEIGHT, 1)),
             (VK_UP, CLOSE),
@@ -938,11 +955,17 @@ mod tests {
                 ..now
             })
         );
-        assert_eq!(view.choose(&win, LOADS, 0), Action::Stay, "off at first");
-        assert_eq!(
-            view.choose(&win, LOADS, 2),
-            Action::Save(Options { gpu: true, ..now })
-        );
+        assert_eq!(view.click(&win, LOADS, true)?, Action::Stay);
+        assert_eq!((view.page, view.panel.focused()), (LOADS, BACK));
+        let gpu = Options { gpu: true, ..now };
+        assert_eq!(view.click(&win, WIDGETS + 1, true)?, Action::Save(gpu));
+        let network = Options {
+            network: true,
+            ..now
+        };
+        assert_eq!(view.click(&win, WIDGETS + 3, true)?, Action::Save(network));
+        assert_eq!(view.key(&win, VK_ESCAPE, false)?, Action::Stay);
+        assert_eq!((view.page, view.panel.focused()), (0, LOADS));
         assert_eq!(view.click(&win, KEYBOARD, true)?, Action::Stay);
         assert_eq!((view.page, view.panel.focused()), (KEYBOARD, BACK));
         assert_eq!(

@@ -1,4 +1,5 @@
 use super::{quick::signal, *};
+use crate::workspace::manager::bits;
 use new_win::{
     native::{
         camera, clock, desktops as native, input,
@@ -96,6 +97,8 @@ pub(super) fn id(role: Role) -> u16 {
         Role::Desktops => DESKTOPS,
         Role::Cpu => CPU,
         Role::Gpu => GPU,
+        Role::Memory => MEMORY,
+        Role::Traffic => TRAFFIC,
         Role::Icon(n) => ICONS + n as u16,
         Role::Tray => TRAY,
         Role::Timer => TIMER,
@@ -208,6 +211,11 @@ impl Bar {
         let (time, date) = (zeros(&self.status.clock), zeros(&self.status.date));
         let timer = timers::first(&self.timers).map(timers::Timer::text);
         let bell = self.known.notifies();
+        // The digits of a speed are never wider than these.
+        let speeds = match win.bar_options().network {
+            true => [1e3, 1e6, 1e9].map(|unit| bits(win, 44.4 * unit)).into(),
+            false => Vec::new(),
+        };
         crate::workspace::controls::themed(|t, dpi, _| {
             let width = |font, text: &str| {
                 // Without Direct2D the words still need a place.
@@ -220,6 +228,7 @@ impl Bar {
                 time: width(t.caption, &time),
                 date: width(t.hint, &date),
                 load: width(t.small, &win.percent("00")),
+                speed: (speeds.iter().map(|text| width(t.small, text)).max()).unwrap_or(0),
                 timer: timer.as_ref().map_or(0, |label| {
                     let (wide, dpi) = (paint::digits_width(t.small, label), dpi as i32);
                     (wide * 96 + dpi - 1) / dpi
@@ -264,7 +273,9 @@ impl Bar {
         };
         let load = self.loads.text(win, slot.role);
         let (label, name) = match slot.role {
-            Role::Cpu | Role::Gpu => (load.0.as_str(), load.1.as_str()),
+            Role::Cpu | Role::Gpu | Role::Memory | Role::Traffic => {
+                (load.0.as_str(), load.1.as_str())
+            }
             Role::Start => ("", tr("Start", "Пуск")),
             Role::Desktops => (
                 desktop.as_str(),
