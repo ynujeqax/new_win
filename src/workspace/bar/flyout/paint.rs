@@ -966,20 +966,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     selected: chosen,
                     adjacent,
                 } => {
-                    let cx = (r.left + r.right) / 2;
-                    let cy = (r.top + r.bottom) / 2;
-                    let circle = RECT {
-                        left: cx - p(DISC / 2),
-                        top: cy - p(DISC / 2),
-                        right: cx + p(DISC / 2),
-                        bottom: cy + p(DISC / 2),
-                    };
-                    if current {
-                        let fill = if t.contrast { t.selected } else { accent };
-                        block(dc, circle, p(DISC), fill);
-                    } else if chosen {
-                        crate::ink::ring(dc, circle, p(DISC), p(2), accent);
-                    }
+                    chosen_disc(dc, disc(r, node, t, dpi), (current, chosen), t, dpi, &state);
                     match (current, adjacent) {
                         (true, _) if t.contrast => (t.value, t.selected_text, DT_CENTER),
                         (true, _) => (t.value, rgb(0x1c1c1c), DT_CENTER),
@@ -991,22 +978,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                     current,
                     selected: chosen,
                 } => {
-                    // As high as the disc of a day.
-                    let wide = crate::ink::measure(t.value, &node.label).map_or(0, |(w, _)| w);
-                    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-                    let half = (wide / 2 + p(14)).min((r.right - r.left) / 2);
-                    let pill = RECT {
-                        left: cx - half,
-                        top: cy - p(DISC / 2),
-                        right: cx + half,
-                        bottom: cy + p(DISC / 2),
-                    };
-                    if current {
-                        let fill = if t.contrast { t.selected } else { accent };
-                        block(dc, pill, p(DISC), fill);
-                    } else if chosen {
-                        crate::ink::ring(dc, pill, p(DISC), p(2), accent);
-                    }
+                    chosen_disc(dc, disc(r, node, t, dpi), (current, chosen), t, dpi, &state);
                     match current {
                         true if t.contrast => (t.value, t.selected_text, DT_CENTER),
                         true => (t.value, rgb(0x1c1c1c), DT_CENTER),
@@ -1021,6 +993,52 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
 }
 
 /// The fill of a chosen row, what the pointer adds to it, and the focus.
+/// The disc of a day in the middle of its place, and a longer one for the name
+/// of a month or a year.
+fn disc(r: RECT, node: &Item, t: &Theme, dpi: u32) -> RECT {
+    let p = |n| pixels(n, dpi);
+    let half = match node.style {
+        Style::Period { .. } => {
+            let wide = crate::ink::measure(t.value, &node.label).map_or(0, |(w, _)| w);
+            (wide / 2 + p(14)).min((r.right - r.left) / 2)
+        }
+        _ => p(DISC / 2),
+    };
+    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    RECT {
+        left: cx - half,
+        top: cy - p(DISC / 2),
+        right: cx + half,
+        bottom: cy + p(DISC / 2),
+    }
+}
+
+/// Full for today, a ring for what is chosen.
+fn chosen_disc(
+    dc: HDC,
+    shape: RECT,
+    (current, chosen): (bool, bool),
+    t: &Theme,
+    dpi: u32,
+    state: &State,
+) {
+    let p = |n| pixels(n, dpi);
+    if current {
+        let fill = if t.contrast { t.selected } else { t.accent };
+        block(dc, shape, p(DISC), fill);
+        // The ground with it lies below.
+        if let Some(veil) = state.veil().filter(|_| !t.contrast) {
+            block(dc, shape, p(DISC), veil);
+        }
+    } else if chosen {
+        let ink = match t.contrast && (state.hot || state.down) {
+            true => t.selected_text,
+            false => t.accent,
+        };
+        crate::ink::ring(dc, shape, p(DISC), p(2), ink);
+    }
+}
+
 fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, current: bool) {
     let p = |n| pixels(n, dpi);
     let active = state.hot || state.down;
@@ -1044,9 +1062,11 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
             bottom: r.bottom - p(1),
             ..r
         },
+        Style::Day { .. } | Style::Period { .. } => disc(r, node, t, dpi),
         _ => r,
     };
     let round = p(match node.style {
+        Style::Day { .. } | Style::Period { .. } => DISC,
         Style::Row { .. } | Style::Device(_) | Style::Copied(..) => 20,
         Style::Layout { .. } => 18,
         Style::Plain(_) => 16,
@@ -1076,9 +1096,9 @@ fn ground(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State, cur
             true => t.selected_text,
             false => t.accent,
         };
-        // The number of a day fills its place, so the ring goes around it.
+        // Today is a full disc, so the ring goes around it.
         let gap = match node.style {
-            Style::Day { .. } => 0,
+            Style::Day { .. } | Style::Period { .. } => -p(4),
             _ => p(2),
         };
         crate::ink::ring(dc, inset(shape, gap), round - 2 * gap, p(2), color);
@@ -1376,7 +1396,7 @@ mod tests {
             );
             assert_eq!(image.sample(w / 2, h / 2 - p(13)), accent);
             assert_ne!(image.sample(w / 2, h / 2 - p(18)), accent);
-            assert_ne!(image.sample(w / 2, 0), accent);
+            assert_ne!(image.sample(w / 2, h / 2 - p(19)), accent);
             frame.keyboard = true;
             render(
                 image.destination(),
@@ -1386,7 +1406,7 @@ mod tests {
                 dpi,
                 0,
             );
-            assert_eq!(image.sample(w / 2, 0), accent);
+            assert_eq!(image.sample(w / 2, h / 2 - p(19)), accent);
             assert_eq!(image.sample(w / 2, h / 2 - p(13)), accent);
         }
     }
