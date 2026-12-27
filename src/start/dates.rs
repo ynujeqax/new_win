@@ -1,7 +1,7 @@
 //! Days asked for in words: «через 45 днів», «3 weeks ago», «до 1 вересня»,
 //! «days until 25.12». Anything else stays a search.
 use super::{
-    calculation::{Answer, plural},
+    calculation::{About, Answer, plural},
     search::{fold, retyped},
 };
 use crate::{native::clock, taskbar::calendar::Date};
@@ -101,7 +101,7 @@ fn found(display: String, detail: String) -> Answer {
         with_unit: display.clone(),
         display,
         detail,
-        date: true,
+        about: About::Day,
     }
 }
 

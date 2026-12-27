@@ -4,7 +4,7 @@ pub mod results;
 use super::{
     App,
     appearance::Appearance,
-    calculation::{self, Calculation},
+    calculation::{self, About, Calculation},
     commands::{self, Command, Hit},
     groups::{Group, Pin},
     search::{Index, Match, Reason, alias_match},
@@ -327,6 +327,17 @@ impl Menu {
         }
     }
 
+    /// The answer is the time in another city, which goes on.
+    pub fn runs(&self) -> bool {
+        matches!(&self.calculation, Some(Ok(a)) if matches!(a.about, About::Time(_)))
+    }
+
+    pub fn next_minute(&mut self) {
+        if self.runs() {
+            self.search();
+        }
+    }
+
     fn search(&mut self) {
         #[cfg(windows)]
         if self.path.is_some() {
@@ -344,7 +355,8 @@ impl Menu {
             let uk = language == Language::Ukrainian;
             let now = crate::native::clock::local(uk);
             let day = now.and_then(|now| super::dates::answer(&self.query, uk, now.today));
-            self.calculation = day.map(Ok);
+            let other = day.or_else(|| super::cities::answer(&self.query, uk));
+            self.calculation = other.map(Ok);
         }
         self.matches = if self.calculation.is_some() || self.view() == View::Home {
             Vec::new()

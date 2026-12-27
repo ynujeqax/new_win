@@ -13,8 +13,16 @@ pub struct Answer {
     pub number: String,
     pub with_unit: String,
     pub detail: String,
-    /// A day or a number of days, not a calculation.
-    pub date: bool,
+    pub about: About,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum About {
+    Sum,
+    /// A day or a number of days.
+    Day,
+    /// The time in another city, with the words above it.
+    Time(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,7 +287,7 @@ fn answer(value: Number, uk: bool, unit: Option<&units::Unit>, detail: String) -
         number,
         with_unit,
         detail,
-        date: false,
+        about: About::Sum,
     })
 }
 

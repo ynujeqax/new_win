@@ -7,10 +7,11 @@ use windows::{
         Foundation::{FILETIME, SYSTEMTIME},
         Globalization::*,
         System::{
-            SystemInformation::GetLocalTime,
+            SystemInformation::{GetLocalTime, GetSystemTime},
             Time::{
+                DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation,
                 FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
-                TzSpecificLocalTimeToSystemTime,
+                SystemTimeToTzSpecificLocalTimeEx, TzSpecificLocalTimeToSystemTime,
             },
         },
     },
@@ -241,6 +242,58 @@ pub fn second() -> u32 {
     (hour * 60 + minute) * 60 + second
 }
 
+/// The time as Windows writes it.
+fn time_text(time: &SYSTEMTIME) -> String {
+    let null = PCWSTR::null();
+    value(|out| unsafe { GetTimeFormatEx(null, TIME_NOSECONDS, Some(time), null, Some(out)) })
+        .unwrap_or_else(|| format!("{:02}:{:02}", time.wHour, time.wMinute))
+}
+
+/// The time now in another zone.
+pub struct Elsewhere {
+    pub day: Date,
+    pub time: String,
+    /// Minutes from the time here, less than zero to the west.
+    pub ahead: i32,
+}
+
+/// The zone is the English name of Windows without its last two words.
+pub fn elsewhere(zone: &str) -> Option<Elsewhere> {
+    by(unsafe { GetSystemTime() }, None, zone)
+}
+
+fn by(
+    utc: SYSTEMTIME,
+    here: Option<&DYNAMIC_TIME_ZONE_INFORMATION>,
+    zone: &str,
+) -> Option<Elsewhere> {
+    let at = |zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>| {
+        let mut time = SYSTEMTIME::default();
+        let zone = zone.map(std::ptr::from_ref);
+        unsafe { SystemTimeToTzSpecificLocalTimeEx(zone, &utc, &mut time) }.ok()?;
+        let mut ticks = FILETIME::default();
+        unsafe { SystemTimeToFileTime(&time, &mut ticks) }.ok()?;
+        let ticks = u64::from(ticks.dwHighDateTime) << 32 | u64::from(ticks.dwLowDateTime);
+        Some((time, (ticks / 600_000_000) as i64))
+    };
+    let ((there, a), (_, b)) = (at(Some(&zone_of(zone)?))?, at(here)?);
+    Some(Elsewhere {
+        day: Date::new(there.wYear, there.wMonth, there.wDay)?,
+        time: time_text(&there),
+        ahead: (a - b) as i32,
+    })
+}
+
+fn zone_of(name: &str) -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
+    let name: Vec<u16> = format!("{name} Standard Time\0").encode_utf16().collect();
+    (0..)
+        .map_while(|n| {
+            let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+            (unsafe { EnumDynamicTimeZoneInformation(n, &mut zone) } == 0).then_some(zone)
+        })
+        .find(|zone| zone.TimeZoneKeyName.starts_with(&name))
+}
+
 pub fn local(uk: bool) -> Option<Reading> {
     let now = unsafe { GetLocalTime() };
     let date = Date::new(now.wYear, now.wMonth, now.wDay)?;
@@ -251,19 +304,9 @@ pub fn local(uk: bool) -> Option<Reading> {
     {
         return Some(result.clone());
     }
-    let clock = value(|out| unsafe {
-        GetTimeFormatEx(
-            PCWSTR::null(),
-            TIME_NOSECONDS,
-            Some(&now),
-            PCWSTR::null(),
-            Some(out),
-        )
-    })
-    .unwrap_or_else(|| format!("{:02}:{:02}", now.wHour, now.wMinute));
     let result = Reading {
         today: date,
-        clock,
+        clock: time_text(&now),
         date: date_text(date, uk, w!("ddd, d MMM")),
     };
     *cache = Some((key, result.clone()));
@@ -280,6 +323,27 @@ mod tests {
         assert!(moment(noon, true).unwrap().ends_with(&clock));
         let day = mark(noon, true, true).unwrap();
         assert!(day.starts_with("20") && !day.contains(':'), "{day}");
+    }
+
+    #[test]
+    fn another_zone_has_its_own_day_and_summer() {
+        let kyiv = zone_of("FLE").unwrap();
+        let ask = |month, hour, zone| {
+            let utc = SYSTEMTIME {
+                wYear: 2026,
+                wMonth: month,
+                wDay: 20,
+                wHour: hour,
+                ..Default::default()
+            };
+            let there = by(utc, Some(&kyiv), zone).unwrap();
+            (there.day.ymd().2, there.ahead)
+        };
+        assert_eq!(ask(12, 18, "Tokyo"), (21, 420));
+        assert_eq!(ask(7, 12, "Tokyo"), (20, 360));
+        assert_eq!(ask(12, 2, "Eastern"), (19, -420));
+        assert_eq!(ask(12, 12, "FLE"), (20, 0));
+        assert!(zone_of("Nowhere").is_none());
     }
 
     #[test]

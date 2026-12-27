@@ -6,7 +6,7 @@ use new_win::{
     start::{
         App,
         appearance::Appearance,
-        calculation::{Answer, Issue},
+        calculation::{About, Answer, Issue},
         menu::{Menu, Names, Slot, View},
         search::Reason,
         settings::Language,
@@ -378,7 +378,7 @@ pub struct Card {
     /// Of the rows below, when there is room for them.
     pub heading: &'static str,
     pub mark: &'static str,
-    pub title: &'static str,
+    pub title: String,
     pub value: String,
     pub detail: String,
 }
@@ -477,7 +477,7 @@ impl Card {
             }
         }
         let title = match (units, uk) {
-            _ if answer.date => ["Date", "Дата"][usize::from(uk)],
+            _ if answer.about == About::Day => ["Date", "Дата"][usize::from(uk)],
             (true, true) => "Перетворення одиниць",
             (true, false) => "Unit conversion",
             (false, true) => "Калькулятор",
@@ -487,12 +487,16 @@ impl Card {
         Self {
             plate: (left, top, wide, room.min(132)),
             heading,
-            mark: match units {
-                _ if answer.date => "\u{e787}",
-                true => "\u{f001}",
-                false => "\u{e8ef}",
+            mark: match (&answer.about, units) {
+                (About::Day, _) => "\u{e787}",
+                (About::Time(_), _) => "\u{e823}",
+                (About::Sum, true) => "\u{f001}",
+                (About::Sum, false) => "\u{e8ef}",
             },
-            title,
+            title: match &answer.about {
+                About::Time(title) => title.clone(),
+                _ => title.into(),
+            },
             value: answer.display.clone(),
             detail: answer.detail.clone(),
         }

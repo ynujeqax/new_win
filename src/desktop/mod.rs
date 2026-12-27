@@ -121,6 +121,7 @@ pub fn open(settings: bool, ahead: bool) -> Result<bool> {
 const LEAVING: std::time::Duration = std::time::Duration::from_secs(3);
 const COPY_TIMER: usize = 11;
 const ARRIVE: usize = 12;
+const MINUTE: usize = 13;
 /// How long the window waits for its programs and their icons.
 const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(120);
 
@@ -799,6 +800,10 @@ impl Ui {
             .and_then(|e| e.preview.as_ref())
             .unwrap_or(&self.menu);
         let mut frame = Frame::build(active, self.window.dpi, self.notice, &self.icons);
+        if active.runs() {
+            let left = 60 - new_win::native::clock::second() % 60;
+            unsafe { SetTimer(Some(self.window.handle), MINUTE, left * 1000, None) };
+        }
         if active.path_query().is_some() {
             self.paths.render(&mut frame, active);
         }
@@ -1698,6 +1703,13 @@ impl Ui {
             }
             WM_TIMER if msg.hwnd == self.window.handle && msg.wParam.0 == names::TIMER => {
                 return self.names_tick();
+            }
+            WM_TIMER if msg.hwnd == self.window.handle && msg.wParam.0 == MINUTE => {
+                unsafe {
+                    let _ = KillTimer(Some(self.window.handle), MINUTE);
+                }
+                self.menu.next_minute();
+                return self.redraw();
             }
             WM_TIMER if msg.hwnd == self.window.handle && msg.wParam.0 == COPY_TIMER => {
                 unsafe {

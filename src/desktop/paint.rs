@@ -1226,7 +1226,7 @@ impl Canvas {
         if height >= 100 {
             self.mark(dc, (x + 15, y + 16, 18, 18), card.mark, 17, t.accent);
             let area = (x + 42, y + 16, w - 62, 18);
-            self.text(dc, area, card.title, t.small, t.muted, DT_LEFT);
+            self.text(dc, area, &card.title, t.small, t.muted, DT_LEFT);
             let area = (x + 20, y + height - 30, w - 40, 18);
             self.text(dc, area, &card.detail, t.note, t.faint, DT_LEFT);
         }

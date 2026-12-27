@@ -1,6 +1,8 @@
 //! Behavior shared by keyboard, pointer and accessibility actions.
 pub mod appearance;
 pub mod calculation;
+#[cfg(windows)]
+pub mod cities;
 pub mod commands;
 #[cfg(windows)]
 pub mod dates;
