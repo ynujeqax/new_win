@@ -154,7 +154,12 @@ pub enum Style {
     Stroke(i32),
     /// The card of a window: its icon, its title and a number above the place
     /// of its picture. The second is true for the chosen one.
-    Window(super::paint::Mark, bool),
+    Window {
+        mark: super::paint::Mark,
+        current: bool,
+        /// The pointer is on the cross, which only shows under the pointer.
+        cross: bool,
+    },
     /// A copied thing: its sign or its picture, its name, its kind below and a
     /// sign at the end. The second is true for the one that Enter takes, the
     /// third while the pointer is on the eye that shows all of it.

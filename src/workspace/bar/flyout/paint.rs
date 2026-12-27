@@ -204,17 +204,7 @@ fn desktop(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
             right: r.right,
             bottom: r.top + p(148),
         };
-        let ink = match (over, t.contrast) {
-            (true, true) => t.selected_text,
-            (true, _) => t.text,
-            _ => t.muted,
-        };
-        if over && t.contrast {
-            block(dc, place, p(8), t.selected);
-        } else if over {
-            block(dc, place, p(8), rgba(0xffffff1f));
-        }
-        sign(dc, place, "\u{e711}", t, p(14), ink);
+        close(dc, place, over, t, dpi);
         // A short name stays where it is, a long one makes room.
         let width = crate::ink::measure(font, &node.label).map_or(0, |(w, _)| w);
         if width > r.right - r.left - p(56) {
@@ -222,6 +212,22 @@ fn desktop(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         }
     }
     label(dc, name, &node.label, font, ink, DT_CENTER);
+}
+
+/// The cross on a card, and whether the pointer is on it.
+fn close(dc: HDC, place: RECT, over: bool, t: &Theme, dpi: u32) {
+    let p = |n| pixels(n, dpi);
+    let ink = match (over, t.contrast) {
+        (true, true) => t.selected_text,
+        (true, _) => t.text,
+        _ => t.muted,
+    };
+    if over && t.contrast {
+        block(dc, place, p(8), t.selected);
+    } else if over {
+        block(dc, place, p(8), rgba(0xffffff1f));
+    }
+    sign(dc, place, "\u{e711}", t, p(14), ink);
 }
 
 fn tile(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
@@ -456,7 +462,11 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             block(dc, r, p(12), t.field);
             crate::ink::ring(dc, r, p(12), p(2), t.accent);
         }
-        Style::Window(mark, current) => {
+        Style::Window {
+            mark,
+            current,
+            cross,
+        } => {
             let (round, chosen) = (p(18), current && t.contrast);
             if chosen {
                 block(dc, r, round, t.selected);
@@ -493,9 +503,20 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
                 bottom: r.top + p(34),
                 ..r
             };
-            let faint = if t.contrast { ink } else { t.faint };
-            label(dc, head, &node.value, t.small, faint, DT_RIGHT);
-            let end = if node.value.is_empty() { 0 } else { p(18) };
+            if state.hot {
+                let place = RECT {
+                    left: r.right - p(28),
+                    top: r.top + p(6),
+                    right: r.right - p(6),
+                    bottom: r.top + p(28),
+                };
+                close(dc, place, cross, t, dpi);
+            } else {
+                let faint = if t.contrast { ink } else { t.faint };
+                label(dc, head, &node.value, t.small, faint, DT_RIGHT);
+            }
+            let free = node.value.is_empty() && !state.hot;
+            let end = if free { 0 } else { p(18) };
             let head = RECT {
                 right: head.right - end,
                 ..head
@@ -663,7 +684,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
         | Style::Sheet
         | Style::Paint { .. }
         | Style::Stroke(_)
-        | Style::Window(..)
+        | Style::Window { .. }
         | Style::Search(_)
         | Style::Digits(_)
         | Style::Left(_)

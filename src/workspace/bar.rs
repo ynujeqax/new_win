@@ -1561,7 +1561,7 @@ impl Screen for Bar {
         }
     }
     fn filter_pointer(&mut self, win: &Window, id: u16, msg: &MSG) -> bool {
-        self.marks_pointer(win, id, msg)
+        self.marks_pointer(win, id, msg) || self.windows_pointer(win, id, msg)
     }
     fn key_with_modifiers(
         &mut self,
