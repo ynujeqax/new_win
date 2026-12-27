@@ -83,6 +83,7 @@ Everything is compared with 2.2.1. The installer updates an installed new_win an
 - A reminder that falls into the sleep of the computer, and a window of a program that runs as administrator above the others.
 - The code of a link with the camera of a real phone. Another program read it correctly.
 - <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd> and <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> pressed on a real keyboard, and marks pasted into another program.
+- Files dragged with a real mouse onto a folder of the address, and text copied from a Markdown page.
 - Everything that is listed below for 2.2.1.
 
 ## 2.2.1
