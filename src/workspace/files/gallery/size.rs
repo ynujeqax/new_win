@@ -132,6 +132,8 @@ impl Files {
             }
         }
         self.set_size(win, value);
+        // Files that were below the edge need their pictures again.
+        self.settle(win, TURNING, Self::draws);
     }
 
     pub(crate) fn size_key(&mut self, win: &Window, id: u16, key: VIRTUAL_KEY) -> bool {
