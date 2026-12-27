@@ -1230,16 +1230,16 @@ impl Manager {
         if let Some(section) = page.section {
             return self.open_section(win, section);
         }
+        self.arriving = true;
         self.layout(win);
+        // The list and the line below the title are from before the page.
+        self.render(win, false);
+        self.refresh(win);
         if page.source_file.is_some() && self.file_page {
-            if self.processes_visible(win) {
-                self.detail(win);
-            }
             self.user_detail(win);
             restore_source(win, USERS, page.top);
             win.focus(self.owners(win));
         } else if self.processes_visible(win) {
-            self.detail(win);
             restore_source(win, TABLE, page.top);
         } else {
             win.focus(self.file_content(win));
