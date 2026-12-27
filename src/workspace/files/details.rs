@@ -625,6 +625,9 @@ impl Files {
 
     /// The line under the name of the open folder.
     pub(super) fn folder_line(&self, win: &Window) -> String {
+        if !self.pane().has_items() {
+            return win.tr("Empty", "Порожньо").into();
+        }
         // A wide strip along the bottom has a place for every number.
         if self.side_panel(win).is_none() && self.area(win).width >= FOLDER_WIDTH {
             return win.tr("Folder", "Папка").into();

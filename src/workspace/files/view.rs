@@ -450,7 +450,7 @@ impl Files {
             && !p.depth.active()
             && p.inside.is_none()
             && p.same.is_none()
-            && (count > 0 || p.grouped())
+            && (count > 0 || p.grouped() || p.ready() && !p.has_items())
         {
             String::new()
         } else if p.grouped() {
@@ -1350,11 +1350,12 @@ impl Files {
             };
             if active && self.empty_state(win).is_some() {
                 // Keep the native list header and keyboard focus available.
-                let names = if self.bare() { 0 } else { 40 };
+                let names = if self.bare() { 0 } else { empty::NAMES };
                 let free = self.side_panel(win).map_or(width, |s| s.x - x);
                 empty = Some([x, y + head + names, free, rows_height - names]);
                 rows_height = names.max(1);
             }
+            self.tell_empty(win, n, [width, rows_height]);
             let mut head = head;
             if active && empty.is_none() && width >= 352 && rows_height >= 240 && self.batch_shown()
             {

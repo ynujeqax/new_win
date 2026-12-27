@@ -306,7 +306,7 @@ struct State {
     /// Sorted column and whether the order is descending.
     sorts: HashMap<u16, (usize, bool)>,
     /// What a list without rows says instead of them.
-    vacant: HashMap<u16, [&'static str; 3]>,
+    vacant: HashMap<u16, Vacant>,
     hot: Option<(u16, usize)>,
     /// Columns of the row under the mouse whose text is cut short.
     cut: Cell<u64>,
@@ -400,7 +400,9 @@ fn logical_width(text: &str, font: impl Fn(&Theme) -> HFONT) -> Option<i32> {
     STATE.with_borrow(|s| {
         let (width, _) = crate::ink::measure(font(s.theme.as_ref()?), text)?;
         let dpi = s.dpi.max(1) as i32;
-        Some((width * 96 + dpi - 1) / dpi)
+        // The spaces on both sides are rounded one by one, and can take a pixel.
+        let spare = i32::from(dpi % 96 != 0);
+        Some((width * 96 + dpi - 1) / dpi + spare)
     })
 }
 pub fn title_width(text: &str) -> Option<i32> {
@@ -2287,13 +2289,27 @@ fn clear_below(dc: HDC, list: HWND) {
     }
 }
 
-/// Says why a list has no rows: a sign, a title and a line.
+/// Why a list has no rows: a sign, a title and a line.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Vacant {
+    pub words: [&'static str; 3],
+    /// Where the free room begins, how wide it is, and how high everything in
+    /// its middle. Without it that is below the names of the columns, and the
+    /// words alone.
+    pub room: Option<[i32; 3]>,
+}
+
 pub fn vacant(list: HWND, id: u16, words: Option<[&'static str; 3]>) {
-    let before = STATE.with_borrow_mut(|s| match words {
-        Some(words) => s.vacant.insert(id, words),
+    let room = None;
+    vacant_in(list, id, words.map(|words| Vacant { words, room }));
+}
+
+pub fn vacant_in(list: HWND, id: u16, now: Option<Vacant>) {
+    let before = STATE.with_borrow_mut(|s| match now {
+        Some(now) => s.vacant.insert(id, now),
         None => s.vacant.remove(&id),
     });
-    if before != words {
+    if before != now {
         unsafe {
             let _ = InvalidateRect(Some(list), None, false);
         }
@@ -2302,7 +2318,7 @@ pub fn vacant(list: HWND, id: u16, words: Option<[&'static str; 3]>) {
 
 #[cfg(test)]
 pub fn vacant_words(id: u16) -> Option<[&'static str; 3]> {
-    STATE.with_borrow(|s| s.vacant.get(&id).copied())
+    STATE.with_borrow(|s| s.vacant.get(&id).map(|vacant| vacant.words))
 }
 
 #[cfg(test)]
@@ -2322,18 +2338,22 @@ fn vacancy(dc: HDC, list: HWND) {
         let _ = GetClientRect(list, &mut area);
     }
     STATE.with_borrow(|s| {
-        let (Some(t), Some([mark, title, note])) = (s.theme.as_ref(), s.vacant.get(&id)) else {
+        let (Some(t), Some(vacant)) = (s.theme.as_ref(), s.vacant.get(&id)) else {
             return;
         };
+        let [mark, title, note] = vacant.words;
         let px = |v| pixels(v, s.dpi);
-        let room = area.bottom - head.bottom;
+        let from = vacant.room.map_or(head.bottom, |[from, ..]| px(from));
+        let right = vacant.room.map_or(area.right, |[_, wide, _]| px(wide));
+        let room = area.bottom - from;
         let tall = room >= px(180);
         let (above, higher) = if tall { (44, 23) } else { (0, 0) };
-        let height = above + if note.is_empty() { 24 } else { 49 };
-        let top = head.bottom + ((room - px(height)) / 2 - px(higher)).max(0);
+        let words = above + if note.is_empty() { 24 } else { 49 };
+        let height = vacant.room.map_or(words, |[.., height]| height);
+        let top = from + ((room - px(height)) / 2 - px(higher)).max(0);
         let part = |from: i32, height: i32| RECT {
             left: area.left + px(12),
-            right: area.right - px(12),
+            right: right - px(12),
             top: top + px(from),
             bottom: top + px(from + height),
         };
@@ -2346,9 +2366,9 @@ fn vacancy(dc: HDC, list: HWND) {
         };
         let line = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
         if tall {
-            crate::ink::mark(dc, part(0, 28), mark, (t.symbol, px(28)), sign, DT_CENTER);
+            crate::ink::mark(dc, part(0, 26), mark, (t.symbol, px(26)), sign, DT_CENTER);
         }
-        crate::ink::text(dc, part(above, 24), title, t.name, t.text, line);
+        crate::ink::text(dc, part(above, 24), title, t.bold, t.text, line);
         crate::ink::text(dc, part(above + 29, 20), note, t.body, quiet, line);
     });
 }
