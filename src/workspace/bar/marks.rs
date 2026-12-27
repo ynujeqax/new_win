@@ -434,7 +434,10 @@ impl View {
             buttons.push(Item::label([x, y, wide, ROW], Style::Plain(mark), text).button(id, text));
             x -= size::FRAMES;
         }
-        let place = [EDGE + 4, y, x - 2 * EDGE, ROW];
+        // Beside its answers, however wide the picture is.
+        let wide = controls::bare_width(text, false) - 32;
+        let left = (x - size::FRAMES - wide).max(EDGE + 4);
+        let place = [left, y, x - size::FRAMES - left, ROW];
         v.push(Item::label(place, Style::Text, text));
         // The keyboard goes from the left to the right.
         v.extend(buttons.into_iter().rev());
