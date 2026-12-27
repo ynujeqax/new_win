@@ -75,6 +75,11 @@ impl Row {
         matches!(self.target, Target::Drive(_))
     }
 
+    /// The folder or the drive that it leads to.
+    pub(super) fn place(&self) -> Option<&Path> {
+        (self.is_drive() || self.folder()).then(|| self.target.path())
+    }
+
     fn folder(&self) -> bool {
         matches!(&self.target,Target::Link(item) if item.is_directory())
     }

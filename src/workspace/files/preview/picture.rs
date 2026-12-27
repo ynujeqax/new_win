@@ -6,7 +6,7 @@ use crate::workspace::{
     chrome::Face,
     controls::{
         self, Button,
-        picture::{Canvas, Fact, Facts, Known, Layout, TOP, Version, Zoom, contains},
+        picture::{Canvas, Fact, Facts, Known, Layout, Map, TOP, Version, Zoom, contains},
     },
 };
 use local::image::{Depth, Picture};
@@ -87,7 +87,7 @@ pub(in crate::workspace::files) struct State {
     /// content goes first.
     pub(super) remark: Option<Caption>,
     pending: Option<Token>,
-    details: bool,
+    pub(super) details: bool,
     drag: Option<Drag>,
     wheel: i32,
     /// The page that is being drawn and the one that was asked for last.
@@ -109,7 +109,7 @@ impl Drop for State {
 }
 
 impl State {
-    fn new(canvas: Canvas, item: Option<Item>) -> Self {
+    pub(super) fn new(canvas: Canvas, item: Option<Item>) -> Self {
         Self {
             wanted: canvas.page.get().map_or(0, |page| page.0),
             canvas: Rc::new(canvas),
@@ -195,6 +195,7 @@ impl Files {
         let both = [false, true];
         let named = |label: Label| (both.map(|uk| labels::name(label, uk)), label.color());
         Known {
+            folder: false,
             icon: entry_icon(entry),
             kind: both.map(|uk| file_kind(entry, uk)),
             size: both.map(|uk| bytes.map_or(String::new(), |n| super::bytes(n, uk))),
@@ -220,7 +221,10 @@ impl Files {
         let size = entry.and_then(|entry| entry.size);
         let version = (size.unwrap_or(0), entry.and_then(|entry| entry.modified));
         let layout = Layout::new(win.size(), win.dpi(), false);
-        let known = self.known(path, size);
+        let known = match self.chosen_folder() {
+            Some(folder) => self.known_folder(win, folder).0,
+            None => self.known(path, size),
+        };
         let canvas = Canvas::new(None, None, version, known, layout, win.uk());
         canvas
             .notice
@@ -439,9 +443,11 @@ impl State {
         let guess = guess.is_some_and(|text| text.guessed.is_some())
             && (!looking || code >= at + room + 2 * size::MARKS);
         let some = !self.found.is_empty();
+        let map = self.canvas.map.get().filter(|_| l.image_visible() && self.canvas.mapped());
         for (ids, here) in [
             (PIC_MINUS..PIC_DETAILS, shown || text),
-            (PIC_LEFT..PIC_GRAB, image),
+            (PIC_LEFT..PIC_RIGHT, image || map.is_some()),
+            (PIC_RIGHT..PIC_GRAB, image),
             (PIC_GRAB..PIC_BEFORE, shown || text),
             (PIC_BEFORE..PIC_CODE, looking),
             (PIC_CODE..PIC_FIND, guess),
@@ -456,15 +462,22 @@ impl State {
                 win.hide(id);
             }
         }
-        if !shown && !text {
-            return;
-        }
         let y = l.y + l.tools();
         let face = Face::Stage { large: false };
         let tool = |id, x, glyph, name: &str| {
             win.tool(id, face, glyph, name, false);
             win.place(id, l.x + x, y, 30, 30);
         };
+        if let Some(map) = map {
+            let name = win.tr("Up    Backspace", "Вище    Backspace");
+            tool(PIC_LEFT, 14, "\u{e74a}", name);
+            win.enable(PIC_LEFT, map.inner());
+            return;
+        }
+        win.enable(PIC_LEFT, true);
+        if !shown && !text {
+            return;
+        }
         let name = win.tr("Zoom out    −", "Зменшити    −");
         tool(PIC_MINUS, end - 60 - middle, "\u{e738}", name);
         let name = win.tr("Zoom in    +", "Збільшити    +");
@@ -543,9 +556,18 @@ impl State {
     }
 
     /// What a screen reader says about the content.
-    fn name(&self, win: &Window) {
+    pub(super) fn name(&self, win: &Window) {
         let mut parts = vec![self.canvas.name.clone()];
-        if let Some((page, count)) = self.canvas.page.get() {
+        if let Some(map) = self.canvas.map.get().filter(|_| self.canvas.mapped()) {
+            parts = vec![
+                map.words(win.uk()),
+                win.tr(
+                    "Next piece ↓ or ↑, go in Enter, go up Backspace, close Esc",
+                    "Наступна частина ↓ або ↑, зайти Enter, вийти Backspace, закрити Esc",
+                )
+                .into(),
+            ];
+        } else if let Some((page, count)) = self.canvas.page.get() {
             parts.push(format!(
                 "{} {} {} {count}",
                 win.tr("Page", "Сторінка"),
@@ -555,7 +577,8 @@ impl State {
         } else {
             parts.push(self.canvas.brief());
         }
-        if self.canvas.player.get().is_some() {
+        if self.canvas.mapped() {
+        } else if self.canvas.player.get().is_some() {
             let (en, uk) = self.canvas.notice.get().unwrap_or_default();
             parts.push(win.tr(en, uk).into());
             parts.push(

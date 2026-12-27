@@ -3,7 +3,7 @@
 use super::*;
 use crate::workspace::{
     controls::{
-        picture::{Fact, Facts, Version},
+        picture::{Fact, Facts, Version, counted},
         reader::{self, Language, Look},
     },
     window::Menu,
@@ -182,31 +182,18 @@ fn endings(text: &str) -> Option<[String; 2]> {
     Some([name.into(), name.into()])
 }
 
-/// "12 345", as both languages write long numbers here.
-fn number(value: usize) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (n, digit) in digits.chars().enumerate() {
-        if n > 0 && (digits.len() - n).is_multiple_of(3) {
-            out.push('\u{a0}');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// Nobody asks how the words of a document are written.
 fn words(content: &Text) -> Facts {
     let text = &content.text;
     let brief = if content.more {
         beginning()
     } else {
-        Fact::plain(("Words", "Слів"), number(text.split_whitespace().count()))
+        Fact::plain(("Words", "Слів"), counted(text.split_whitespace().count() as u64))
     };
     let mut rows = vec![Fact(brief.0, brief.1.clone())];
     if !content.more {
         let letters = text.chars().filter(|c| !c.is_control()).count();
-        rows.push(Fact::plain(("Characters", "Символів"), number(letters)));
+        rows.push(Fact::plain(("Characters", "Символів"), counted(letters as u64)));
     }
     Facts {
         brief,
@@ -245,7 +232,7 @@ pub(super) fn facts(content: &Text, chosen: bool) -> Facts {
             (("Words", "Слів"), text.split_whitespace().count()),
             (("Characters", "Символів"), letters),
         ] {
-            rows.push(Fact::plain(name, number(count)));
+            rows.push(Fact::plain(name, counted(count as u64)));
         }
     }
     rows.push(Fact(("Encoding", "Кодування"), encoding.clone()));
@@ -521,7 +508,7 @@ mod tests {
             (1234, "1 234"),
             (1234567, "1 234 567"),
         ] {
-            assert_eq!(number(value).replace('\u{a0}', " "), text);
+            assert_eq!(counted(value).replace('\u{a0}', " "), text);
         }
     }
 

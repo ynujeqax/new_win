@@ -86,6 +86,8 @@ const REFRESH: u16 = 12;
 const PREVIEW: u16 = 13;
 const STATUS: u16 = 14;
 const PREVIEW_BUTTON: u16 = 15;
+/// The mark of the map of a folder.
+const MAP_MARK: &str = "\u{f246}";
 const PREV_TAB: u16 = 16;
 const NEXT_TAB: u16 = 17;
 const MEASURE: u16 = 18;
@@ -343,6 +345,7 @@ const CHOICE_TIMER: usize = 15;
 const COPIED_TIMER: usize = 16;
 const FILM_TIMER: usize = 17;
 const WAIT_TIMER: usize = 18;
+const MAP_TIMER: usize = 19;
 const COLUMNS: [Column; 6] = [
     Column::Name,
     Column::Kind,
@@ -551,6 +554,7 @@ enum Reply {
     Preview(Token, io::Result<preview::Sheet>),
     Picture(Token, io::Result<(Item, local::image::Picture)>),
     Document(Token, io::Result<preview::Document>),
+    Map(Token, io::Result<local::space::Space>),
     Media(Token, io::Result<preview::Opened>),
     About(Token, preview::Beside, io::Result<preview::Read>),
     Sum(Token, preview::News),
@@ -856,6 +860,7 @@ impl Files {
             Reply::Preview(token, data) => self.show_text(win, token, data),
             Reply::Picture(token, data) => self.show_picture(win, token, data),
             Reply::Document(token, data) => self.show_document(win, token, data),
+            Reply::Map(token, data) => self.show_map(win, token, data),
             Reply::Media(token, data) => self.show_media(win, token, data),
             Reply::Playing => self.refresh_player(win),
             Reply::About(token, beside, data) => self.show_about(win, &token, beside, data),
@@ -1290,6 +1295,7 @@ impl Screen for Files {
                         | READ_TIMER
                         | CHOICE_TIMER
                         | WAIT_TIMER
+                        | MAP_TIMER
                 )
         ) {
             self.hint.dismiss(win);
@@ -1351,6 +1357,7 @@ impl Screen for Files {
             Event::Timer(ABOUT_TIMER) => self.read_about(win),
             Event::Timer(OFFER_TIMER) => self.offer_timer(win),
             Event::Timer(WAIT_TIMER) => self.wait_timer(win),
+            Event::Timer(MAP_TIMER) => self.count_map(win),
             Event::BeginDrag(SAVED, row) => self.start_saved_drag(win, row),
             Event::Timer(SAVED_SCROLL_TIMER) if self.dragging_pin() => self.scroll_pin_drag(win),
             Event::Timer(SAVED_SCROLL_TIMER) => self.scroll_saved_drag(win),

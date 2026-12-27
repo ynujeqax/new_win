@@ -496,16 +496,28 @@ impl Files {
         .mark("\u{e8a7}");
     }
 
+    /// The quick look at a file, or the map of a folder.
+    pub(super) fn look_command(&self, win: &Window, menu: &mut Menu) {
+        let (name, glyph) = if self.maps_selection() {
+            (
+                win.tr("What takes the room\tSpace", "Що займає місце\tПробіл"),
+                MAP_MARK,
+            )
+        } else {
+            (
+                win.tr("Quick preview\tSpace", "Швидкий перегляд\tПробіл"),
+                "\u{e890}",
+            )
+        };
+        if self.can_preview_selection() {
+            menu.action(PREVIEW_BUTTON, name).mark(glyph);
+        }
+    }
+
     pub(super) fn item_commands(&self, win: &Window, menu: &mut Menu) {
         let p = self.pane();
         let file = p.ready() && p.entry().is_some_and(|e| !e.folder && !e.link);
-        if self.can_preview_selection() {
-            menu.action(
-                PREVIEW_BUTTON,
-                win.tr("Quick preview\tSpace", "Швидкий перегляд\tПробіл"),
-            )
-            .mark("\u{e890}");
-        }
+        self.look_command(win, menu);
         if file {
             menu.action(CHECK, win.tr("Who uses this file", "Хто використовує файл"))
                 .mark("\u{e773}");

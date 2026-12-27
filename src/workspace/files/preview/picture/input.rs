@@ -51,6 +51,9 @@ impl Files {
             self.bring_back(win);
             return Some(true);
         }
+        if mods.plain() && self.map_key(win, key, id) {
+            return Some(true);
+        }
         if key == VK_RETURN && mods.plain() && matches!(id, PICTURE | PREVIEW) {
             self.picture_button(win, PIC_OPEN);
             return Some(true);
@@ -107,6 +110,15 @@ impl Files {
     }
 
     pub(in crate::workspace::files) fn picture_button(&mut self, win: &Window, id: u16) {
+        if let Some(Preview::Picture(s)) = &self.preview
+            && s.canvas.folder()
+        {
+            match id {
+                PIC_OPEN => return self.leave_map(win, None),
+                PIC_LEFT => return self.map_up(win),
+                _ => {}
+            }
+        }
         if id == PIC_OPEN {
             self.picture_action(win, id, |item| {
                 // Tests check the item but never start a program.
@@ -252,6 +264,22 @@ impl Files {
         }
         let l = s.canvas.layout.get();
         let outside = !contains(l.body(), p);
+        if s.canvas.mapped() && s.drag.is_none() && id == PICTURE {
+            match message {
+                WM_MOUSEMOVE => {
+                    self.point_at_map(win, Some(p));
+                    return false;
+                }
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.press_map(win, p) => {
+                    win.focus(PICTURE);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let Some(Preview::Picture(s)) = &mut self.preview else {
+            return false;
+        };
         let view = s.canvas.view();
         let old = s.canvas.zoom.get();
         let on_image = l.image_visible() && s.canvas.shown() && contains(view.area, p);

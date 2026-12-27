@@ -705,7 +705,7 @@ impl Files {
         self.panel.pictured.set(pictured);
         let (shown, thumbnail) = self.sign(cover, folder || !chosen);
         let (glyph, tint) = p.entry().map_or(("\u{f413}", 0xdfdfdf), model::entry_icon);
-        let preview = self.can_preview_selection();
+        let preview = self.can_preview_selection() && !self.maps_selection();
         let name = if preview {
             format!(
                 "{} · {}",

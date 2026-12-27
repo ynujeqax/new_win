@@ -279,7 +279,11 @@ impl KindFilter {
         if item.folder {
             return Self::Folders;
         }
-        let ending = item.extension();
+        Self::named(item.extension())
+    }
+
+    /// The kind of a file with this ending, in small letters.
+    pub(crate) fn named(ending: &str) -> Self {
         [
             Self::Images,
             Self::Audio,

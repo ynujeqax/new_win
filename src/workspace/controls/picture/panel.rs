@@ -23,12 +23,15 @@ pub(super) struct Panel {
     pub label: Option<i32>,
     pub colors: Option<i32>,
     pub light: Option<i32>,
+    /// The colours before the names of what a map shows.
+    pub dots: Vec<(i32, usize)>,
 }
 
 impl Layout {
-    /// How many commands have room along the bottom, and in how many columns.
-    fn commands(self) -> (i32, i32) {
-        if !self.image_visible() {
+    /// How many of `all` commands have room along the bottom, and in how many
+    /// columns.
+    fn commands(self, all: i32) -> (i32, i32) {
+        let (count, columns) = if !self.image_visible() {
             (4, 2)
         } else if self.height < 460 {
             (2, 1)
@@ -36,17 +39,19 @@ impl Layout {
             (4, 1)
         } else {
             (5, 1)
-        }
+        };
+        (count.min(all), columns)
     }
 
-    fn commands_top(self) -> i32 {
-        let (count, columns) = self.commands();
+    fn commands_top(self, all: i32) -> i32 {
+        let (count, columns) = self.commands(all);
         self.height - 10 - count / columns * COMMAND
     }
 
-    /// The place of a command in units of the card, the most needed first.
-    pub fn command(self, n: i32) -> Option<[i32; 4]> {
-        let (count, columns) = self.commands();
+    /// The place of one of `all` commands in units of the card, the most needed
+    /// first.
+    pub fn command(self, n: i32, all: i32) -> Option<[i32; 4]> {
+        let (count, columns) = self.commands(all);
         if self.side == 0 || n >= count {
             return None;
         }
@@ -55,7 +60,7 @@ impl Layout {
         let width = (self.side - 2 * inset - BESIDE * (columns - 1)) / columns;
         Some([
             self.stage_width() + inset + n % columns * (width + BESIDE),
-            self.commands_top() + n / columns * COMMAND + 1,
+            self.commands_top(all) + n / columns * COMMAND + 1,
             width,
             COMMAND - 2,
         ])
@@ -63,6 +68,11 @@ impl Layout {
 }
 
 impl Canvas {
+    /// How many commands this kind of content has.
+    fn commands(&self) -> i32 {
+        if self.known.folder { 2 } else { 5 }
+    }
+
     /// The strongest colours of an image, as they are written on the web.
     pub fn colors(&self) -> Vec<u32> {
         let picture = self.picture.borrow();
@@ -88,10 +98,14 @@ impl Canvas {
         let own = usize::from(self.uk.get());
         let tr = |(en, uk): Caption| if own == 1 { uk } else { en };
         let mut panel = Panel::default();
-        let bottom = l.commands_top() - 10;
+        let bottom = l.commands_top(self.commands()) - 10;
         panel.lines.push(bottom);
         let floor = bottom - 8;
         let mut y = TOP + 19;
+        if self.known.folder {
+            self.map_panel(&mut panel, y, floor);
+            return panel;
+        }
         if !l.image_visible() && self.notice.get().is_some() {
             y += 14;
         }
@@ -171,5 +185,66 @@ impl Canvas {
             }
         }
         panel
+    }
+
+    /// The folder on show, and what it has by use, the largest first. A value
+    /// that is not known yet is empty.
+    fn map_panel(&self, panel: &mut Panel, mut y: i32, floor: i32) {
+        const STEP: i32 = 29;
+        let uk = self.uk.get();
+        let tr = |(en, own): Caption| if uk { own } else { en };
+        let map = self.map.get();
+        let sums = map.map(Map::sums);
+        let path = map.map_or_else(|| self.known.path.clone(), Map::path);
+        let size = |bytes| map.map_or(String::new(), |map| map.size(bytes, uk));
+        let kind = self.known.kind[usize::from(uk)].clone();
+        let kind = match map.is_some_and(Map::inner) {
+            true => tr(("Folder", "Папка")).into(),
+            false => kind,
+        };
+        let mut rows = vec![
+            (("Type", "Тип"), kind),
+            (
+                ("Size", "Розмір"),
+                sums.map_or(String::new(), |(_, bytes, _)| size(bytes)),
+            ),
+            (
+                ("All files", "Усіх файлів"),
+                sums.map_or(String::new(), |(files, ..)| counted(files)),
+            ),
+        ];
+        if let Some(place) = path.parent() {
+            let name = place.file_name().unwrap_or(place.as_os_str());
+            let name = name.to_string_lossy().into_owned();
+            rows.push((("Location", "Розташування"), name));
+        }
+        if let Some(skipped) = map.map(Map::skipped).filter(|&n| n > 0) {
+            rows.push((("Not counted", "Не враховано"), counted(skipped)));
+        }
+        for (name, value) in rows {
+            if y + ROW <= floor {
+                panel.rows.push((y, tr(name), value));
+                y += STEP;
+            }
+        }
+        let mut uses: Vec<_> = sums
+            .map_or([0; 7], |(.., shares)| shares)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, bytes)| *bytes > 0)
+            .collect();
+        uses.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+        if uses.is_empty() || y + 18 + ROW > floor {
+            return;
+        }
+        panel.lines.push(y + 3);
+        y += 18;
+        for (of, bytes) in uses {
+            if y + ROW <= floor {
+                panel.dots.push((y, of));
+                panel.rows.push((y, tr(map::NAMES[of]), size(bytes)));
+                y += STEP;
+            }
+        }
     }
 }

@@ -527,7 +527,7 @@ impl Files {
                 .vertical(n - page.start, true)
                 .or_else(|| (page.end() < len).then_some(page.end())),
             VK_PRIOR | VK_NEXT => self.cards.neighbor(key == VK_NEXT),
-            VK_SPACE if self.pane().view.links.get(n).and_then(Row::file).is_some() => {
+            VK_SPACE => {
                 self.cards.press = None;
                 if !self.filter_pending && self.pane().pending.is_none() && !self.saved.busy() {
                     self.choose_card(win, n);
@@ -535,7 +535,7 @@ impl Files {
                 }
                 return true;
             }
-            VK_RETURN | VK_SPACE => {
+            VK_RETURN => {
                 self.cards.press = None;
                 self.card_click(win, id);
                 return true;

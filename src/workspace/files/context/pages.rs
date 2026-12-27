@@ -69,14 +69,8 @@ impl Files {
         let path = link_row.target.path();
         menu.action(COPY_PATH, win.tr("Copy path", "Копіювати шлях"))
             .mark("\u{e71b}");
+        self.look_command(win, &mut menu);
         if link.is_some() {
-            if self.can_preview_selection() {
-                menu.action(
-                    PREVIEW_BUTTON,
-                    win.tr("Quick preview\tSpace", "Швидкий перегляд\tПробіл"),
-                )
-                .mark("\u{e890}");
-            }
             menu.option(
                 PROPERTIES,
                 win.tr("Properties\tAlt+Enter", "Властивості\tAlt+Enter"),

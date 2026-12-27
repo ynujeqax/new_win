@@ -1,13 +1,21 @@
 //! Presentation state for a single local image or a page of a document.
 use super::*;
 use new_win::native::local::image::{Frame, Picture};
-use std::cell::{Cell, OnceCell};
+use std::{
+    cell::{Cell, OnceCell},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 mod geometry;
+mod map;
 mod paint;
 mod panel;
 mod player;
 pub(in crate::workspace) use geometry::{Layout, TOP, View, Zoom, contains};
+pub(in crate::workspace) use map::{Map, Step};
 pub(in crate::workspace::controls) use paint::{CARD, around, outline};
 pub(in crate::workspace) use player::{Player, fit};
 
@@ -32,12 +40,27 @@ pub(in crate::workspace) struct Facts {
     pub text: bool,
 }
 
+/// "12 345", as both languages write long numbers here.
+pub(in crate::workspace) fn counted(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (n, digit) in digits.chars().enumerate() {
+        if n > 0 && (digits.len() - n).is_multiple_of(3) {
+            out.push('\u{a0}');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// The file as it was when it was read.
 pub(in crate::workspace) type Version = (u64, Option<std::time::SystemTime>);
 
 /// What does not depend on the content, all texts in both languages.
 pub(in crate::workspace) struct Known {
     pub path: std::path::PathBuf,
+    /// A folder, which has a map.
+    pub folder: bool,
     pub icon: (&'static str, u32),
     pub kind: [String; 2],
     pub size: [String; 2],
@@ -83,6 +106,10 @@ pub(in crate::workspace) struct Canvas {
     track_scratch: RefCell<Option<crate::surface::Surface>>,
     /// The file is closed together with the canvas.
     pub player: OnceCell<Player>,
+    /// What takes the room in a folder.
+    pub map: OnceCell<Map>,
+    /// The files of a folder that were counted so far.
+    pub seen: RefCell<Option<Arc<AtomicU64>>>,
 }
 
 /// The control reaches the edges of the window, which still change its size.
@@ -154,10 +181,16 @@ impl Canvas {
             film: Cell::new(false),
             track_scratch: RefCell::default(),
             player: OnceCell::new(),
+            map: OnceCell::new(),
+            seen: RefCell::default(),
         }
     }
     pub fn path(&self) -> &std::path::Path {
         &self.known.path
+    }
+
+    pub fn folder(&self) -> bool {
+        self.known.folder
     }
 
     pub fn file_version(&self) -> Version {
@@ -166,7 +199,12 @@ impl Canvas {
 
     /// Whether there is any content, so that a notice is only a remark.
     pub fn alive(&self) -> bool {
-        self.shown() || self.text() || self.player.get().is_some()
+        self.shown() || self.text() || self.player.get().is_some() || self.mapped()
+    }
+
+    /// Whether a map is on show. An empty folder has none.
+    pub fn mapped(&self) -> bool {
+        self.map.get().is_some_and(|map| !map.empty())
     }
 
     /// Whether a native field with text lies over the canvas.
