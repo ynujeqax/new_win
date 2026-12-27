@@ -526,7 +526,7 @@ fn cloak(hwnd: HWND, on: bool) {
 /// The next time that the window appears it comes from so many logical pixels
 /// below its place, or above it with a negative number.
 pub fn rise(hwnd: HWND, from: i32) {
-    if let Some(state) = state(hwnd, false) {
+    if let Some(state) = state(hwnd, true) {
         state.from.set(Some(pixels(from, crate::theme::dpi(hwnd))));
         state.panel.set(true);
     }

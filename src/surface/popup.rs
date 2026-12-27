@@ -36,7 +36,11 @@ pub fn create(owner: HWND, class: PCWSTR, paint: WNDPROC, title: &str) -> Result
     }
 }
 
+/// A hint: it comes and goes softly in its place.
 pub fn show(hwnd: HWND, x: i32, y: i32, size: (i32, i32), diameter: i32) -> Result<()> {
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        super::halo::rise(hwnd, 0);
+    }
     show_edged(hwnd, x, y, size, diameter, super::halo::EDGE)
 }
 
