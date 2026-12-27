@@ -18,6 +18,7 @@ Everything is compared with 2.4.0. This version adds nothing new: it makes what 
 | *Microphone* and *Volume mixer* | Could say for a moment that something was missing while it was still being read | Say so only when they know it |
 | *All apps* in Start | Some icons came later than the names | The icons of the next page are ready before you open it |
 | A copied picture opened from the list of <kbd>Win</kbd> <kbd>V</kbd> | Was blurred for a moment | Is sharp at once |
+| The desktops, opened for the first time | Their pictures were black for a moment | The panel opens with the wallpaper in them |
 | Wi-Fi that is turned off | The title of the list stayed there with the number of networks | Only the words that Wi-Fi is off |
 | Bluetooth that is turned off | Devices were still listed as connected | Only the words that Bluetooth is off |
 | *Connect* and *Disconnect* while they work | Looked as if you could press them again | Dim until the work is done |
