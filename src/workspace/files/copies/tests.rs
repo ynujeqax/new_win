@@ -94,14 +94,18 @@ fn copies_stand_beside_the_pictures_and_ctrl_z_takes_them_back() -> Result<()> {
     choose(&mut f, &win, &["b.png"]);
     f.copy_pictures(&win, 1);
     settle(&mut f, &win);
-    assert_eq!(there().len(), before.len() + 4);
+    let after = there();
+    assert_eq!(after.len(), before.len() + 4);
     assert!(root.0.join("b.jpg").exists() && root.0.join("b (2).jpg").exists());
     assert_eq!(fs::read(root.0.join("a.JPG"))?, photo);
 
-    for _ in 0..3 {
-        f.change_files(&win, operations::UNDO);
-        settle(&mut f, &win);
+    // The second key also leaves nothing of this test in the Recycle Bin.
+    for (key, names) in [(operations::UNDO, before), (operations::REDO, after)] {
+        for _ in 0..3 {
+            f.change_files(&win, key);
+            settle(&mut f, &win);
+        }
+        assert_eq!(there(), names);
     }
-    assert_eq!(there(), before);
     Ok(())
 }
