@@ -506,6 +506,14 @@ pub fn cover(hwnd: HWND, on: bool) {
     }
 }
 
+/// Together with a window Windows uncovers those that it owns. One that is
+/// still on its way would stand in its place in front of its own picture.
+pub fn coming(hwnd: HWND) {
+    if rising(hwnd) {
+        cloak(hwnd, true);
+    }
+}
+
 fn cloak(hwnd: HWND, on: bool) {
     let on = BOOL::from(on);
     unsafe {

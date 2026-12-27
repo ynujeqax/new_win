@@ -304,6 +304,9 @@ impl Bar {
             self.visibility.prepared = None;
             if self.panel().is_some() || self.popup.is_some() {
                 halo::cover(win.handle, false);
+                if let Some(panel) = self.panel() {
+                    halo::coming(panel.hwnd);
+                }
             } else {
                 self.visibility.hidden = true;
                 let _ = unsafe { ShowWindow(win.handle, SW_HIDE) };
