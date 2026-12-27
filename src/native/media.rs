@@ -143,6 +143,12 @@ fn picture(found: &Properties, tx: Sender<Result<Vec<u8>>>) -> Result<()> {
     })
 }
 
+/// The decoder needs a thread of another kind than the sound does.
+fn decoded(file: &[u8], side: u32) -> Option<Bitmap> {
+    let read = || image::carried(file, 2 * side);
+    std::thread::scope(|s| s.spawn(read).join()).ok()?.ok()
+}
+
 /// The second it is at and how many there are. A program tells the place only
 /// now and then, `since` that it went on by itself.
 fn place(from: i64, to: i64, told: i64, since: i64, rate: f64) -> Option<(u32, u32)> {
@@ -367,7 +373,7 @@ impl Media {
                         })
                     })
                 },
-                |file| image::carried(file, 2 * side).ok(),
+                |file| decoded(file, side),
             ),
         };
         Some(Playing {
@@ -494,7 +500,7 @@ fn made_up(side: u32) -> Option<Playing> {
         cover: lines.next().filter(|_| side > 0).and_then(|file| {
             // One picture as long as the program runs, as from a real player.
             static KNOWN: std::sync::OnceLock<Option<Cover>> = std::sync::OnceLock::new();
-            let read = || image::carried(&std::fs::read(file).ok()?, 2 * side).ok();
+            let read = || decoded(&std::fs::read(file).ok()?, side);
             let known = KNOWN.get_or_init(|| read().map(|picture| Cover(Arc::new(picture))));
             known.clone()
         }),
@@ -607,6 +613,20 @@ mod tests {
         assert_eq!(place(0, 0, 0, 0, 1.0), None);
         assert_eq!(place(0, i64::MAX, 0, 0, 1.0), None);
         assert_eq!(place(i64::MIN, i64::MAX, 0, 0, 1.0), None);
+    }
+
+    #[test]
+    fn a_picture_is_read_where_the_sound_is() {
+        let mut file = b"BM".to_vec();
+        for value in [58u32, 0, 54, 40, 1, 1, 24 << 16 | 1, 0, 4, 0, 0, 0, 0] {
+            file.extend(value.to_le_bytes());
+        }
+        file.extend([1, 2, 3, 0]);
+        let _runtime = Runtime::enter().unwrap();
+        let picture = decoded(&file, 40).unwrap();
+        assert_eq!((picture.width, picture.height), (1, 1));
+        assert_eq!(picture.pixels, [1, 2, 3, 255]);
+        assert!(decoded(b"BM", 40).is_none() && decoded(b"", 40).is_none());
     }
 
     #[test]
