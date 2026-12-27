@@ -28,13 +28,13 @@ fn turned(f: &mut Files, win: &Window, page: u32) {
 fn a_text_shows_its_encoding_and_a_guess_can_be_corrected() -> Result<()> {
     use new_win::files::Encoding;
     let (sample, win, mut f) = Sample::open("text-card")?;
-    let path = sample.0.join("d.md");
+    let path = sample.0.join("d.log");
     fs::write(&path, "# {\\rtf1 A}\r\nЖ\r\n")?;
     fs::write(sample.0.join("e.txt"), b"\xf0\xd2\xc9\xd7\xc5\xd4")?;
     fs::write(sample.0.join("f.txt"), "")?;
     f.action(&win, REFRESH);
     complete(&mut f, &win);
-    choose(&mut f, &win, "d.md");
+    choose(&mut f, &win, "d.log");
     f.preview(&win);
     finish(&mut f, &win);
     assert_eq!(win.value(PREVIEW), "# {\\rtf1 A}\r\nЖ\r\n");

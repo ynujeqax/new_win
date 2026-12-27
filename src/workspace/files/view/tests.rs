@@ -392,8 +392,10 @@ fn larger_text_enlarges_the_rows_and_buttons_with_the_letters() -> Result<()> {
             for ((id, a), (_, b)) in usual.iter().zip(&places) {
                 match (a, b) {
                     (Some(a), Some(b)) => {
+                        // One from rounding, and one that a button with words
+                        // gets at a scale that is not whole.
                         assert!(
-                            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1),
+                            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2),
                             "{id} {a:?} {b:?}"
                         )
                     }
