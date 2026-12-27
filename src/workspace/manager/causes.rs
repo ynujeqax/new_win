@@ -174,7 +174,7 @@ impl Reason {
                 ),
                 (
                     "Turn off EXPO or XMP in the BIOS for a while and check the memory.",
-                    "Вимкніть на певний час EXPO або XMP у BIOS і перевірте пам’ять.",
+                    "Тимчасово вимкніть EXPO або XMP у BIOS і перевірте пам’ять.",
                 ),
             ],
             Self::Memory => [
@@ -211,7 +211,7 @@ impl Reason {
                 ),
                 (
                     "Look at the health of the disk on the Storage page.",
-                    "Гляньте на стан диска на сторінці «Сховище».",
+                    "Гляньте на стан диска на сторінці «Накопичувачі».",
                 ),
             ],
             Self::Unknown => [

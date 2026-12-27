@@ -2,6 +2,32 @@
 
 # What is new
 
+## 2.4.0
+
+Everything is compared with 2.3.0. The installer updates an installed new_win and keeps your settings.
+
+### New in Files
+
+| New | How to use it |
+|---|---|
+| **Compare two files.** Two pictures lie one above the other, and you pull the line between them. Two texts show what was added and what is gone. For everything else you learn whether the files are the same | Choose two files and press <kbd>Space</kbd>, or *Compare* in their menu and in the details |
+| **The player goes faster or slower,** from half the speed to twice as fast. Voices keep their pitch | The button with `1×`, or <kbd>[</kbd> and <kbd>]</kbd> |
+| **Save a picture of a video,** as large as the video itself. It lies beside the video | The camera in the player, or <kbd>S</kbd>. <kbd>,</kbd> and <kbd>.</kbd> go one picture back or on |
+
+### New in Task Manager
+
+| New | How to use it |
+|---|---|
+| **What blue screens and failures can mean,** and what to do first | *System info*, *What this can mean* below the failures |
+
+### Better
+
+| Where | How it was in 2.3.0 | How it is now |
+|---|---|---|
+| The arrows in a text of the quick look | Moved a mark that could not be seen, so nothing happened for a while | Scroll at once, also after you pressed a button of the card |
+| Markdown pages | A text cursor blinked on them | Nothing blinks |
+| The length of a song or a video | The player and the details could differ by a second | Both say the same |
+
 ## 2.3.0
 
 Everything is compared with 2.2.1. The installer updates an installed new_win and keeps your settings.
