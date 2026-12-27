@@ -75,6 +75,8 @@ pub enum Style {
     },
     /// An icon, a name, its value and an arrow to another page of the panel.
     Entry(&'static str),
+    /// The same below rows of devices, in one line with their signs and names.
+    Below(&'static str),
     /// The same with an arrow that opens and closes the row in its place.
     Fold(&'static str, bool),
     /// An entry in small letters.

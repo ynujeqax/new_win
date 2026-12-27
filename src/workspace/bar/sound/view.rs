@@ -70,7 +70,7 @@ fn entry(rect: [i32; 4], id: u16, icon: &'static str, title: &str, value: &str) 
         "" => title.to_owned(),
         value => format!("{title} · {value}"),
     };
-    let mut item = Item::label(rect, Style::Entry(icon), title).button(id, name);
+    let mut item = Item::label(rect, Style::Below(icon), title).button(id, name);
     item.detail = value.to_owned();
     item
 }
@@ -185,7 +185,7 @@ impl View {
                     Style::Muted,
                     win.tr("Input level", "Рівень входу"),
                 ));
-                v.push(Item::label([125, 112, 219, 10], Style::Meter(peak), ""));
+                v.push(Item::label([126, 112, 221, 10], Style::Meter(peak), ""));
             } else {
                 v.push(Item::label(
                     [20, 107, 328, 20],

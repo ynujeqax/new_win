@@ -572,8 +572,9 @@ fn figure(dc: HDC, r: RECT, node: &Item, t: &Theme, dpi: u32, state: &State) {
             super::super::paint::progress(dc, line, now, t, t.text, 0xffffff1e);
         }
         Style::Meter(value) => {
-            let count = (26 * i32::from(value) + 50) / 100;
-            for i in 0..26 {
+            const BARS: i32 = 28;
+            let count = (BARS * i32::from(value) + 50) / 100;
+            for i in 0..BARS {
                 let left = r.left + p(i * 8);
                 let bar = RECT {
                     left,
@@ -915,23 +916,30 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                 }
                 Style::Choice
                 | Style::Entry(_)
+                | Style::Below(_)
                 | Style::Fold(..)
                 | Style::Brief(_)
                 | Style::Listed(_) => {
                     let mark = match node.style {
                         Style::Entry(mark)
+                        | Style::Below(mark)
                         | Style::Fold(mark, _)
                         | Style::Brief(mark)
                         | Style::Listed(mark) => Some(mark),
                         _ => None,
                     };
+                    // The side of the sign, its room and where the name begins.
+                    let (side, room, name) = match node.style {
+                        Style::Below(_) => (18, 24, 42),
+                        _ => (16, 18, 36),
+                    };
                     if let Some(mark) = mark {
                         let icon = RECT {
                             left: r.left + p(10),
-                            right: r.left + p(28),
+                            right: r.left + p(10 + room),
                             ..r
                         };
-                        sign(dc, icon, mark, t, p(16), soft);
+                        sign(dc, icon, mark, t, p(side), soft);
                     }
                     let end = match node.style {
                         Style::Listed(_) => 12,
@@ -951,7 +959,7 @@ fn item(dc: HDC, mut r: RECT, node: &Item, t: &Theme, dpi: u32, state: State) {
                         sign(dc, arrow, point, t, p(14), faint);
                     }
                     let full = RECT {
-                        left: r.left + p(if mark.is_some() { 36 } else { 8 }),
+                        left: r.left + p(if mark.is_some() { name } else { 8 }),
                         right: r.right - p(end),
                         ..r
                     };
