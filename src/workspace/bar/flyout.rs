@@ -443,9 +443,6 @@ pub struct Panel {
     max_scroll: i32,
     /// Shown during a drag of another program, which keeps the foreground.
     pub passive: bool,
-    /// The next update is another page: it comes through the one
-    /// before, as the pages of a window do.
-    pub turns: bool,
     /// The panel gets no lower than this, the largest height so far. It stands
     /// on the bar, so a lower page would take its way back from the pointer.
     pub least: Option<i32>,
@@ -518,7 +515,6 @@ impl Panel {
                 wheel: 0,
                 max_scroll: 0,
                 passive: false,
-                turns: false,
                 least: None,
                 live: false,
                 rises: match from {
@@ -610,15 +606,10 @@ impl Panel {
             frame.scroll = frame.scroll.min(self.max_scroll);
             (changed, layout, needs_redraw, names, parts)
         });
-        let turns = std::mem::take(&mut self.turns);
         if !changed && self.focus == focus {
             return Ok(());
         }
         let shown = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
-        let turns = turns && shown && !resize;
-        if turns {
-            surface::halo::dissolve(self.hwnd);
-        }
         let middle = matches!(self.from, MIDDLE | LOW);
         // These come without the bar too.
         let free = middle || self.from == CORNER;
@@ -702,9 +693,6 @@ impl Panel {
                         let now = RDW_ALLCHILDREN | RDW_UPDATENOW;
                         let _ = RedrawWindow(Some(self.hwnd), None, None, now);
                     }
-                }
-                if turns {
-                    surface::halo::dissolved(self.hwnd);
                 }
             } else if !cfg!(test) && (free || IsWindowVisible(win.handle).as_bool()) {
                 if framed(self.hwnd, |frame| frame.own.is_some()) {

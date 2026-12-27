@@ -268,7 +268,6 @@ impl View {
         if self.pages.now == Page::Network && !there {
             // It is out of reach, or it is the one in use by now.
             self.pages.now = Page::Wifi;
-            self.panel.turns = true;
         }
         let mut v = self.head(win, known, width);
         let height = match self.pages.now {
@@ -608,7 +607,6 @@ impl Bar {
             ..Default::default()
         };
         view.notice = None;
-        view.panel.turns = true;
         view.pages.asked = match page {
             Page::Tiles | Page::Network => None,
             Page::Wifi => known.nearby.is_none().then(Instant::now),
@@ -643,7 +641,6 @@ impl Bar {
         view.pages.copied = false;
         view.pages.asked = Some(Instant::now());
         view.notice = None;
-        view.panel.turns = true;
         // The page comes together with its facts.
         if cfg!(test) || !view.pages.waits(known) {
             view.pages.asked = None;
@@ -663,7 +660,6 @@ impl Bar {
         view.pages.now = Page::Wifi;
         view.pages.asked = None;
         view.notice = None;
-        view.panel.turns = true;
         let focus = match view.pages.about.take() {
             Some(key) => view.pages.row(&key),
             None => CURRENT,

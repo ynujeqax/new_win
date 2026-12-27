@@ -563,6 +563,19 @@ pub fn dissolved(hwnd: HWND) {
     }
 }
 
+/// The new page is painted, and it takes the place of the picture at once: two
+/// texts would lie one over the other for a moment.
+#[allow(dead_code)] // only the installer builds its pages from new controls
+pub fn turned(hwnd: HWND) {
+    if let Some(state) = state(hwnd, false) {
+        unsafe {
+            let _ = GdiFlush();
+            let _ = DwmFlush();
+        }
+        state.old.replace(None);
+    }
+}
+
 /// A panel has taken the place of the one that has just closed, like another
 /// page of it. The picture of the old one goes in the same frame.
 pub fn instead() {

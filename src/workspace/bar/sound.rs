@@ -576,7 +576,6 @@ impl View {
         }
         self.heard.take_if(|heard| *heard != page);
         self.page = page;
-        self.panel.turns = true;
         self.render(win, focus, keyboard)?;
         self.refresh(win);
         Ok(())
@@ -618,7 +617,6 @@ impl View {
                     .collect();
                 if !self.reset.is_empty() {
                     self.page = Page::Reset;
-                    self.panel.turns = true;
                     self.render(win, CANCEL, keyboard)?;
                 }
             }

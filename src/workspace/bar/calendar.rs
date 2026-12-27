@@ -308,8 +308,6 @@ pub struct View {
     pub panel: flyout::Panel,
     state: Calendar,
     page: Page,
-    /// The page that the panel shows now, by the name above it.
-    shown: String,
     wheel: i32,
     list: Reminders,
     /// The page with all reminders in the place of the days.
@@ -332,10 +330,6 @@ impl View {
             return self.panel.update(win, size(win), v, focus, keyboard);
         }
         let v = items(win, &self.state, self.page, &self.list);
-        if self.shown != v[0].label {
-            self.shown.clone_from(&v[0].label);
-            self.panel.turns = true;
-        }
         let own = matches!(focus, PREV | NEXT | TODAY | HEAD | TIMERS | NOTES | CITIES)
             || (CITY..=FINAL_CITY).contains(&focus);
         let focus = if own && self.available(focus) {
@@ -371,7 +365,6 @@ impl View {
         let now = clock::now().map_or(self.state.today, |(day, _)| day);
         let day = self.state.selected.max(now);
         self.notes = Some(Notes::open(win, &self.panel, day, &self.list)?);
-        self.panel.turns = true;
         self.render(win, FIELD, keyboard)?;
         self.keyboard();
         Ok(())
@@ -379,7 +372,6 @@ impl View {
     fn close_notes(&mut self, win: &Window, keyboard: bool) -> Result<()> {
         if let Some(notes) = self.notes.take() {
             notes.close();
-            self.panel.turns = true;
             self.render(win, NOTES, keyboard)?;
             self.panel.activate();
         }
@@ -572,7 +564,6 @@ impl Bar {
             panel,
             state: Calendar::new(today, clock::week_start()),
             page: Page::Days,
-            shown: String::new(),
             wheel: 0,
             list: self.reminders.list.clone(),
             notes: None,
