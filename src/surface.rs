@@ -372,16 +372,30 @@ impl Surface {
         }
     }
 
-    pub fn blend_fit(&self, dest: HDC, area: RECT) -> bool {
-        let w = area.right - area.left;
-        let h = area.bottom - area.top;
-        if w <= 0 || h <= 0 {
-            return false;
-        }
+    /// Where all of the picture is seen, as large as the area lets it be.
+    pub fn fitted(&self, area: RECT) -> RECT {
+        let (w, h) = (
+            (area.right - area.left).max(1),
+            (area.bottom - area.top).max(1),
+        );
         let ratio =
             (f64::from(w) / f64::from(self.width)).min(f64::from(h) / f64::from(self.height));
         let width = ((f64::from(self.width) * ratio).round() as i32).clamp(1, w);
         let height = ((f64::from(self.height) * ratio).round() as i32).clamp(1, h);
+        let (left, top) = (area.left + (w - width) / 2, area.top + (h - height) / 2);
+        RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+
+    pub fn blend_fit(&self, dest: HDC, area: RECT) -> bool {
+        if area.right <= area.left || area.bottom <= area.top {
+            return false;
+        }
+        let area = self.fitted(area);
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
@@ -392,10 +406,10 @@ impl Surface {
         unsafe {
             AlphaBlend(
                 dest,
-                area.left + (w - width) / 2,
-                area.top + (h - height) / 2,
-                width,
-                height,
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
                 self.dc,
                 0,
                 0,

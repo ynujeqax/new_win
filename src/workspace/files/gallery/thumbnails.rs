@@ -6,7 +6,7 @@ use super::*;
 use crate::surface::Surface;
 use new_win::{
     files::FolderOrigin,
-    native::local::{Listed, image, media},
+    native::local::{Listed, image, media, pdf},
     start::paths::Item,
 };
 use std::{
@@ -334,7 +334,7 @@ impl Files {
             }
             let mut visible = HashSet::new();
             let mut restored = false;
-            // The covers of folders and albums come after the pictures themselves.
+            // The covers of everything else come after the pictures themselves.
             let picture = |row: &usize| p.view.entry(*row).is_some_and(image::supported);
             let covered = |row: &usize| p.gallery && p.view.takes_cover(*row);
             for row in range.clone().filter(picture).chain(range.filter(covered)) {
@@ -398,12 +398,20 @@ impl Files {
         let listing = p.location.listing.clone();
         let found = p.found(source).cloned();
         let entry = p.view.listing().entries.get(source);
-        let sound = entry.is_some_and(model::is_sound);
-        // The cover stands in a folder that takes half of the tile.
-        let cover = sound || entry.is_some_and(|e| e.folder);
-        let read = move |item: &Item, stop: &dyn Fn() -> bool| match sound {
-            true => media::cover(item, edge, stop),
-            false => image::cover(item, edge / 2, stop),
+        let cover = entry.is_some_and(|e| !image::supported(e));
+        let read = move |item: &Item, stop: &dyn Fn() -> bool| {
+            // The cover stands in a folder that takes half of the tile.
+            if item.is_directory() {
+                return image::cover(item, edge / 2, stop);
+            }
+            match media::kind(item.path()) {
+                Some(media::Kind::Audio) => media::cover(item, edge, stop),
+                Some(media::Kind::Video) => media::still(item, edge, stop),
+                None => pdf::cover(item, edge, stop).map(|page| image::Thumbnail {
+                    bitmap: page.picture.bitmap,
+                    encoding: page.picture.encoding,
+                }),
+            }
         };
         let token = Token::default();
         let job = Job {

@@ -289,6 +289,47 @@ impl Card<'_> {
         image.blend_rounded(self.dc, place, round - 2)
     }
 
+    /// What a file shows of its content, with the sign of its kind in a corner.
+    fn covered(
+        &self,
+        tile: RECT,
+        image: &crate::surface::Surface,
+        rows: &dyn Rows,
+        row: usize,
+    ) -> bool {
+        let (t, px) = (self.t, |v| pixels(v, self.grid.dpi));
+        let drawn = if rows.paper(row) {
+            empty_tile(self.dc, tile, px(22), t);
+            let gap = (tile.right - tile.left) / 12;
+            let page = image.fitted(RECT {
+                left: tile.left + gap,
+                top: tile.top + gap,
+                right: tile.right - gap,
+                bottom: tile.bottom - gap,
+            });
+            image.blend_rounded(self.dc, page, px(6))
+        } else {
+            self.picture(tile, image)
+        };
+        if drawn && let Some((glyph, tint)) = rows.icon(row) {
+            let plate = RECT {
+                left: tile.left + px(10),
+                top: tile.bottom - px(36),
+                right: tile.left + px(36),
+                bottom: tile.bottom - px(10),
+            };
+            let (ground, edge) = (t.fill(0x161616d9), t.edge(0xffffff26));
+            crate::ink::framed(self.dc, plate, px(crate::theme::corner::ROW), ground, edge);
+            let ink = if t.contrast {
+                t.text
+            } else {
+                crate::theme::rgb(tint)
+            };
+            crate::ink::mark(self.dc, plate, glyph, (t.symbol, px(15)), ink, DT_CENTER);
+        }
+        drawn
+    }
+
     fn draw(&self, r: RECT, rows: &dyn Rows, row: usize, selected: bool, focused: bool) {
         let t = self.t;
         let px = |v| pixels(v, self.grid.dpi);
@@ -339,10 +380,12 @@ impl Card<'_> {
                 let glyph = rows.icon(row).map_or("", |(glyph, _)| glyph);
                 crate::ink::signed_folder(self.dc, r, !rows.cut(row), glyph, t.symbol);
             }
-        } else if !rows
-            .thumbnail(row)
-            .is_some_and(|image| self.picture(area(0), &image))
-        {
+        } else if !match rows.cover(row) {
+            Some(image) => self.covered(area(0), &image, rows, row),
+            None => rows
+                .thumbnail(row)
+                .is_some_and(|image| self.picture(area(0), &image)),
+        } {
             let sign = rows.sign(row, true);
             let (glyph, tint) = rows.icon(row).unwrap_or(("\u{e7c3}", 0xc0c0c0));
             let mark = sign

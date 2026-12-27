@@ -174,11 +174,18 @@ impl Directory {
     }
 
     /// A usual folder shows its first picture in the gallery. One with a sign
-    /// of its own keeps the sign. A sound shows the picture of its album.
+    /// of its own keeps the sign. A sound shows the picture of its album, a
+    /// video one of its own, a document its first page.
     pub(super) fn takes_cover(&self, row: usize) -> bool {
         self.entry(row).is_some_and(|e| {
             let same = |known: &(OsString, _)| known.0.eq_ignore_ascii_case(&e.name);
-            e.folder && !e.link && !self.known.iter().any(same) || is_sound(e)
+            let path = Path::new(&e.name);
+            let inside = || local::media::kind(path).is_some() || local::pdf::supported(path);
+            !e.link
+                && match e.folder {
+                    true => !self.known.iter().any(same),
+                    false => inside(),
+                }
         })
     }
 
@@ -293,6 +300,10 @@ impl Rows for Directory {
             return None;
         }
         self.thumbnails.borrow().get(self.index(row)?)
+    }
+    fn paper(&self, row: usize) -> bool {
+        self.entry(row)
+            .is_some_and(|e| local::pdf::supported(Path::new(&e.name)))
     }
     fn cover(&self, row: usize) -> Option<Rc<crate::surface::Surface>> {
         if !self.takes_cover(row) {

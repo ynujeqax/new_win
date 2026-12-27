@@ -16,8 +16,10 @@ use windows::{
     core::HSTRING,
 };
 mod frame;
+mod still;
 mod tags;
 mod wave;
+pub use still::still;
 pub use tags::Tags;
 pub use wave::{BARS, wave};
 

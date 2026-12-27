@@ -257,7 +257,7 @@ fn read(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Read> {
     match Kind::of(item.path()) {
         None => return Ok(Read::default()),
         Some(Kind::Document) => {
-            let page = pdf::cover(item, stop)?;
+            let page = pdf::cover(item, THUMBNAIL_EDGE, stop)?;
             let rows = pages::facts(Some(&page)).rows;
             return Ok(Read {
                 cover: Some(page.picture.bitmap),
@@ -284,6 +284,17 @@ fn read(item: &Item, stop: &impl Fn() -> bool) -> io::Result<Read> {
             ..only(rows)
         });
     };
+    // The same picture as in the gallery. The player only knows the first one.
+    match media::still(item, THUMBNAIL_EDGE, stop) {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+        Err(_) => {}
+        Ok(still) => {
+            return Ok(Read {
+                cover: Some(still.bitmap),
+                ..only(rows)
+            });
+        }
+    }
     let longest = video.width.max(video.height);
     let edge = longest.min(THUMBNAIL_EDGE);
     let side = |n: u32| (n * edge / longest).max(1);

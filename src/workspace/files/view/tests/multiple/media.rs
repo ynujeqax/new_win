@@ -136,7 +136,7 @@ fn a_sound_shows_the_picture_of_its_album_in_the_gallery_and_the_player() -> Res
     let shown = |f: &Files, name: &str| {
         let view = &f.pane().view;
         let row = (0..view.len()).find(|&n| view.entry(n).unwrap().name == *name);
-        view.thumbnail(row.unwrap()).is_some()
+        view.cover(row.unwrap()).is_some()
     };
     drain(&mut f, &win);
     assert!(!shown(&f, "d.mp3"));
