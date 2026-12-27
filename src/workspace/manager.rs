@@ -913,6 +913,7 @@ impl Screen for Manager {
             Event::Timer(restart::WATCH) => self.watch_restart(win),
             Event::Timer(hint::TIMER) => self.tick_hint(win),
             Event::Timer(glide::TIMER) => self.glide(win),
+            Event::Timer(cursor::STAY) => self.chart_stay(win),
             Event::Dismiss(_) => self.hint.dismiss(win),
             Event::Timer(TICK) if self.properties.is_some() => {
                 self.check_properties(win);

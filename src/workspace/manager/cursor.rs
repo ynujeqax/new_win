@@ -12,6 +12,11 @@ use windows::Win32::UI::{Controls::WM_MOUSELEAVE, WindowsAndMessaging::GetClient
 
 /// Seconds of the charts that have no period.
 const MINUTE: f64 = 60.0;
+/// The mouse has come to the charts or has left them.
+pub(super) const STAY: usize = 0x4e57_0104;
+/// The panel beside the charts waits so long: a mouse on its way across them,
+/// or from one to the next, would only make it flash.
+const PATIENCE: u32 = 350;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cursor {
@@ -34,6 +39,10 @@ pub(super) struct Board {
     period: Cell<Option<Period>>,
     cursor: Option<Cursor>,
     pinned: bool,
+    /// The same point under a mouse that has stayed on the charts.
+    stays: Option<Cursor>,
+    /// `STAY` is on its way.
+    waits: bool,
     /// Where the box with the values stood last.
     spot: Rc<Cell<usize>>,
     /// Windows repeats the last position of a mouse that did not move.
@@ -132,6 +141,7 @@ impl Board {
 
     pub(super) fn release(&mut self) {
         self.cursor = None;
+        self.stays = None;
         self.pinned = false;
     }
 
@@ -200,12 +210,28 @@ impl Board {
         }
     }
 
-    /// The time of the pinned point, unless there are no records of it.
+    /// The time that the panel is about: of the pinned point or of the one under
+    /// the mouse, unless there are no records of it.
     pub(super) fn held(&self) -> Option<(f64, f64)> {
-        let cursor = self.cursor.filter(|_| self.pinned)?;
+        let cursor = if self.pinned { self.cursor } else { self.stays }?;
+        let at = match self.period.get() {
+            None if !self.pinned => self.below(cursor.at),
+            _ => cursor.at,
+        };
         let stops = self.stops(cursor.id, cursor.plot);
-        let stop = stops[nearest(&stops, cursor.at)?];
+        let stop = stops[nearest(&stops, at)?];
         (!stop.gap).then(|| self.time(stop))
+    }
+
+    /// The mouse has moved. The point goes with it, but it comes and goes only
+    /// after a while.
+    fn follow(&mut self, win: &Window) {
+        if self.stays.is_some() && self.under_mouse() {
+            self.stays = self.cursor;
+        } else if self.stays.is_some() != self.under_mouse() && !self.waits {
+            self.waits = true;
+            win.timer(STAY, PATIENCE);
+        }
     }
 
     /// The values of the moment, `own` is the chart with the cursor.
@@ -323,7 +349,7 @@ impl Board {
                 stops.get(next).map_or(1.0, |s| s.at)
             }
         };
-        self.pinned = false;
+        self.release();
         self.cursor = Some(Cursor {
             id,
             plot,
@@ -400,6 +426,7 @@ impl Manager {
                     }
                 }
                 board.cursor = Some(cursor);
+                board.stays = board.cursor;
                 win.focus(id);
                 self.render_performance(win);
                 self.refresh_side(win);
@@ -411,7 +438,24 @@ impl Manager {
         for (id, _) in board.charts() {
             win.repaint(id);
         }
+        if pins {
+            board.follow(win);
+            if self.follow_side(win) {
+                self.load_icons(win);
+            }
+        }
         false
+    }
+
+    /// The mouse has been on the charts for a while, or away from them.
+    pub(super) fn chart_stay(&mut self, win: &Window) {
+        win.stop_timer(STAY);
+        let board = &mut self.performance.board;
+        board.waits = false;
+        board.stays = board.cursor.filter(|_| board.under_mouse());
+        if self.follow_side(win) {
+            self.load_icons(win);
+        }
     }
 
     pub(super) fn chart_key(&mut self, win: &Window, key: VIRTUAL_KEY, id: u16) -> bool {
