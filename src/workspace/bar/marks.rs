@@ -636,7 +636,9 @@ impl View {
     fn mark(&self, win: &Window, kind: Kind, path: Vec<(f32, f32)>) -> Mark {
         let unit = self.unit(win);
         let sheet = self.page.0.borrow();
+        // Some of them can be gone, and none may be there twice.
         let numbers = sheet.marks.iter().filter(|m| m.kind == Kind::Number);
+        let last = numbers.filter_map(|m| m.text.parse::<usize>().ok()).max();
         Mark {
             kind,
             path,
@@ -644,7 +646,7 @@ impl View {
             size: SIZES[self.look.size].0 * unit,
             unit,
             text: match kind {
-                Kind::Number => (numbers.count() + 1).to_string(),
+                Kind::Number => (last.unwrap_or(0) + 1).to_string(),
                 _ => String::new(),
             },
         }
@@ -785,9 +787,10 @@ impl View {
                 .all(|(a, b)| Rc::ptr_eq(a, b));
         drop(sheet);
         if !same {
+            // Without a mark there is nothing to lose.
+            self.fresh = !self.page.0.borrow().marks.is_empty();
             self.past.push(before);
             self.undone.clear();
-            self.fresh = true;
         }
     }
 
@@ -1451,6 +1454,43 @@ mod tests {
         assert_eq!((marks(&bar).len(), &*marks(&bar)[2].text), (3, "one two"));
         key(&mut bar, VK_Z, ctrl);
         assert_eq!(marks(&bar)[2].text, "one");
+        Ok(())
+    }
+
+    #[test]
+    fn a_number_is_never_there_twice_and_an_empty_page_asks_nothing() -> Result<()> {
+        let mut win = Window::isolated(Surface::Bar)?;
+        let mut bar = Bar::build(&mut win, None, Writers::new())?;
+        page(&win, &mut bar);
+        let plain = Modifiers::default();
+        let place = |n: i32| (n * 100, 100);
+        let numbers = |bar: &Bar| {
+            let all: Vec<_> = marks(bar).iter().map(|m| m.text.clone()).collect();
+            all.join(" ")
+        };
+        bar.marks_key(&win, VK_5, plain);
+        for n in 1..=3 {
+            drag(&win, &mut bar, place(n), place(n), 0);
+        }
+        let take = |bar: &mut Bar, n| {
+            bar.marks_key(&win, VK_9, plain);
+            drag(&win, bar, place(n), place(n), 0);
+            bar.marks_key(&win, VK_DELETE, plain);
+        };
+        take(&mut bar, 2);
+        bar.marks_key(&win, VK_5, plain);
+        drag(&win, &mut bar, (200, 200), (200, 200), 0);
+        assert_eq!(numbers(&bar), "1 3 4");
+        drag(&win, &mut bar, place(2), place(2), 0);
+        assert_eq!(numbers(&bar), "1 3 4 5");
+        assert!(bar.marks.as_ref().unwrap().fresh);
+        for n in 1..=3 {
+            take(&mut bar, n);
+        }
+        bar.marks_key(&win, VK_9, plain);
+        drag(&win, &mut bar, (200, 200), (200, 200), 0);
+        bar.marks_key(&win, VK_DELETE, plain);
+        assert!(numbers(&bar).is_empty() && !bar.marks.as_ref().unwrap().fresh);
         Ok(())
     }
 

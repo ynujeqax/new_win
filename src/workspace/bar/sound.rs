@@ -197,6 +197,11 @@ impl View {
 
     /// Whether anything of what plays is new.
     fn play(&mut self, mut playing: Option<Playing>) -> bool {
+        // The next recording has a place of its own.
+        let title = |now: &Option<Playing>| now.as_ref().map(|now| now.title.clone());
+        if title(&self.playing) != title(&playing) {
+            self.sought = None;
+        }
         if let Some(now) = &mut playing
             && let Some((since, at)) = self.sought.filter(|sought| sought.0.elapsed() < SETTLES)
             && let Some(time) = &mut now.time
@@ -1437,6 +1442,11 @@ mod tests {
         v.place = Some(3000);
         v.pointer(&win, PLACE, WM_LBUTTONUP)?;
         assert_eq!(sent(), [To(3000)]);
+        let mut next = long(2, true);
+        next.title = "Another one".into();
+        reply.send(heard(Some(next))).unwrap();
+        v.poll(&win, false)?;
+        assert!(said(v, PLACE).contains(" 0:02 "));
         Ok(())
     }
 
