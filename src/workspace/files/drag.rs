@@ -235,7 +235,7 @@ impl Files {
         if msg.message == WM_MOUSEMOVE {
             if starting && drag.moved && unsafe { IsWindowVisible(win.handle) }.as_bool() {
                 let pane = self.tabs[drag.source()].pane();
-                let label = pane.shown_name(win, &self.places);
+                let label = pane.shown_name(win, &self.places, &self.drives);
                 drag.ghost = ghost::Ghost::new(win.handle, &label).ok();
             }
             if let Some(ghost) = drag.ghost.as_mut() {

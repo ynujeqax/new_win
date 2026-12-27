@@ -595,11 +595,7 @@ impl Files {
             self.tab().can_split(),
         )
         .mark("\u{e89f}");
-        menu.action(
-            OPEN_TAB,
-            win.tr("Open in new tab", "Відкрити в новій вкладці"),
-        )
-        .mark("\u{e710}");
+        Self::aside_command(win, menu);
         menu.action(
             OPEN_WINDOW,
             win.tr("Open in new window", "Відкрити в новому вікні"),

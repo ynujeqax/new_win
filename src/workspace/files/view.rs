@@ -196,10 +196,16 @@ impl Pane {
 
     /// The name of the folder as the sidebar tells it. The address keeps the
     /// real path.
-    pub(super) fn shown_name(&self, win: &Window, places: &[Place]) -> std::borrow::Cow<'_, str> {
+    pub(super) fn shown_name(
+        &self,
+        win: &Window,
+        places: &[Place],
+        drives: &drives::Drives,
+    ) -> std::borrow::Cow<'_, str> {
         let path = self.location.path.as_os_str();
-        let here = |p: &&Place| !p.0.is_empty() && p.3.as_os_str().eq_ignore_ascii_case(path);
+        let here = |p: &&Place| p.3.as_os_str().eq_ignore_ascii_case(path);
         match places.iter().find(here) {
+            Some(place) if place.0.is_empty() => drives.title(win, &place.3).into(),
             Some(place) => win.tr(place.0, place.1).into(),
             None => self.tab_name(win),
         }
@@ -278,7 +284,7 @@ impl Files {
         }
         // The panes have little room, so their field names only the action.
         let filter = win.tr("Search", "Пошук");
-        let name = p.shown_name(win, &self.places);
+        let name = p.shown_name(win, &self.places, &self.drives);
         let cue = if p.is_page() {
             // Only what is on the page, never the files behind it.
             win.tr("Filter this page", "Фільтр сторінки").to_owned()
@@ -398,7 +404,7 @@ impl Files {
                 );
             }
         } else {
-            lines[0] = p.shown_name(win, &self.places).into_owned();
+            lines[0] = p.shown_name(win, &self.places, &self.drives).into_owned();
             // The status already counts the rows of the list.
             lines[1] = if p.unavailable {
                 win.tr("Folder unavailable", "Папка недоступна").into()
@@ -555,7 +561,7 @@ impl Files {
             let mark = own.as_ref().map(|(_, mark)| *mark);
             let label = match &own {
                 Some((title, _)) => title.as_str().into(),
-                None => pane.shown_name(win, &self.places),
+                None => pane.shown_name(win, &self.places, &self.drives),
             };
             win.draw_button(
                 id,
@@ -768,7 +774,7 @@ impl Files {
         }
         win.hide(FIND);
         let (number, total) = (tab.active_number(), tab.panes.len());
-        let place = pane.shown_name(win, &self.places);
+        let place = pane.shown_name(win, &self.places, &self.drives);
         let name = if win.uk() {
             format!("Область {number} з {total}, {place}, активна")
         } else {

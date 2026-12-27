@@ -2982,7 +2982,13 @@ impl Window {
     fn enter_field(&self, msg: &mut MSG) {
         let press = matches!(
             msg.message,
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
+            WM_LBUTTONDOWN
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONDBLCLK
+                | WM_MBUTTONUP
         );
         if msg.message == WM_MOUSELEAVE {
             let mut at = POINT::default();
@@ -3292,7 +3298,10 @@ impl Window {
                         | WM_MBUTTONDOWN
                         | WM_MBUTTONUP
                 ) || (self.surface == Surface::Files
-                    && matches!(msg.message, WM_LBUTTONDBLCLK | WM_MOUSEWHEEL))
+                    && matches!(
+                        msg.message,
+                        WM_LBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL
+                    ))
                 {
                     let id = if msg.hwnd == self.handle {
                         0

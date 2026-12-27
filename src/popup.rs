@@ -270,7 +270,8 @@ pub struct Head {
 
 #[derive(Clone)]
 pub enum Picture {
-    Folder,
+    /// With the mark of a known one on its front.
+    Folder(&'static str),
     Glyph(&'static str, u32),
     /// The whole icon of a program.
     Icon(Rc<new_win::native::shell::Icon>),
@@ -1316,9 +1317,10 @@ impl State<'_> {
         };
         let icon = square(look.picture);
         match &head.picture {
-            Picture::Folder => {
+            Picture::Folder(mark) => {
                 let [x, y, side] = look.picture;
-                ink::folder(dc, square([x + 2, y + 2, side - 4]), true);
+                let r = square([x + 2, y + 2, side - 4]);
+                ink::signed_folder(dc, r, true, mark, t.symbol);
             }
             Picture::Image(image) => {
                 ink::picture(dc, icon, px(10), image, true);

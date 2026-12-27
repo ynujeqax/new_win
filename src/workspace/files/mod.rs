@@ -20,6 +20,7 @@ mod home;
 mod images;
 mod inside;
 mod labels;
+mod middle;
 mod model;
 mod navigation;
 mod offer;
@@ -457,6 +458,7 @@ impl Files {
             tabs: vec![tab],
             closed: Vec::new(),
             active: 0,
+            newer: 0,
             tab_offset: 0,
             tab_drag: None,
             hot_tab: None,
@@ -471,6 +473,7 @@ impl Files {
             queue: queue::Queue::default(),
             cards: home::Cards::default(),
             context_press: None,
+            middle: None,
             empty_area: None,
             capacities: home::Capacities::default(),
             folders: home::Folders::default(),
@@ -610,6 +613,8 @@ struct Files {
     /// Closed ones with their places in the row, the last one at the end.
     closed: Vec<(usize, Tab)>,
     active: usize,
+    /// How many tabs were opened behind the one on screen.
+    newer: usize,
     tab_offset: usize,
     tab_drag: Option<drag::TabDrag>,
     /// The place of the tab under the mouse.
@@ -625,6 +630,8 @@ struct Files {
     queue: queue::Queue,
     cards: home::Cards,
     context_press: Option<context::Press>,
+    /// What the middle button was pressed on.
+    middle: Option<middle::Aim>,
     empty_area: Option<windows::Win32::Foundation::RECT>,
     capacities: home::Capacities,
     folders: home::Folders,
@@ -969,6 +976,7 @@ impl Files {
     }
 
     fn show_tab(&mut self, win: &Window) {
+        self.newer = 0;
         win.turn_page();
         self.prepare_pages(win);
         self.sync(win);
@@ -1234,6 +1242,7 @@ impl Screen for Files {
             || self.tab_pointer(win, id, msg)
             || self.track_context(win, id, msg)
             || self.gallery_pointer(win, id, msg)
+            || self.middle_pointer(win, id, msg)
     }
 
     fn pointer(&mut self, win: &Window, id: u16, msg: u32) {

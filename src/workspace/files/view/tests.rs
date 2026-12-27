@@ -592,11 +592,14 @@ fn a_standard_folder_has_one_name_and_its_real_address() -> Result<()> {
     f.pane_mut().location = new_win::files::Location::new(path);
     win.test_language(new_win::start::settings::Language::Ukrainian);
     f.relabel(&win);
-    assert_eq!(f.pane().shown_name(&win, &f.places), "Робочий стіл");
+    assert_eq!(
+        f.pane().shown_name(&win, &f.places, &f.drives),
+        "Робочий стіл"
+    );
     assert_eq!(win.value(INFO), "Робочий стіл");
     assert_eq!(win.value(ADDRESS), r"c:\users\me\desktop");
     let other = Pane::new(r"C:\Users\Me\Desktop\Old".into(), "Папка");
-    assert_eq!(other.shown_name(&win, &f.places), "Old");
+    assert_eq!(other.shown_name(&win, &f.places, &f.drives), "Old");
     Ok(())
 }
 

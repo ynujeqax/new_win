@@ -311,7 +311,7 @@ impl Files {
     /// What was looked for and where, in one sentence.
     fn missed(&self, win: &Window) -> String {
         let pane = self.pane();
-        let name = pane.shown_name(win, &self.places);
+        let name = pane.shown_name(win, &self.places, &self.drives);
         let name = short(&name, 40);
         let nested = pane.depth.active();
         let text = Some(pane.filter.trim()).filter(|text| !text.is_empty());

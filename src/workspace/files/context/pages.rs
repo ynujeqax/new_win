@@ -1,6 +1,6 @@
 //! Page actions never reuse the path of a directory listing. The captured
 //! view must survive both the secondary press and the native menu.
-use super::*;
+use super::{middle::Aim, *};
 
 const UNLABEL: u16 = 1;
 
@@ -55,6 +55,11 @@ impl Files {
             _ => win.tr("Open\tEnter", "Відкрити\tEnter"),
         };
         menu.action(OPEN_ITEM, open).mark("\u{e8b7}");
+        let row = hit.row.and_then(|n| self.pane().view.links.get(n));
+        let aside = row.and_then(|row| Aim::target(&row.target));
+        if aside.is_some() {
+            Self::aside_command(win, &mut menu);
+        }
         self.elevated_command(win, &mut menu);
         if link.is_some_and(|item| !item.is_directory()) {
             menu.action(
@@ -112,6 +117,11 @@ impl Files {
         if hit.page_matches(self, win) {
             match command {
                 OPEN_ITEM => self.open_page_item(win),
+                OPEN_TAB => {
+                    if let Some(aim) = aside {
+                        self.open_aside(win, aim, true);
+                    }
+                }
                 ELEVATED => {
                     self.open_elevated(win);
                 }

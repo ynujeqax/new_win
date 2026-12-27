@@ -125,8 +125,15 @@ impl Pane {
             Some(CollectionPage::Favorites) => "\u{e734}",
             Some(CollectionPage::Home) => "\u{e80f}",
             Some(CollectionPage::Label(_)) => "\u{e8ec}",
+            None if self.on_drive_root() => "\u{eda2}",
             None => "\u{e8b7}",
         }
+    }
+
+    /// The drive itself is open, and not one of its folders.
+    pub(super) fn on_drive_root(&self) -> bool {
+        let path = &self.location.path;
+        matches!(path.as_os_str().as_encoded_bytes(), [_, b':', b'\\'])
     }
 
     fn page_title(&self, win: &Window) -> &'static str {

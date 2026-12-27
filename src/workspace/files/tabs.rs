@@ -128,6 +128,7 @@ impl Files {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = moved_index(self.active, from, to);
+        self.newer = 0;
         self.layout_tabs(win, self.area(win).w);
 
         let base = match focus {
