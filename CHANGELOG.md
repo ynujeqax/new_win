@@ -33,6 +33,7 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 | The history of the computer and of programs | Was lost when the clock of the computer stood wrong for a while | Stays |
 | *Startup*, *Hardware* and *Pinned folders* | Opened with the first line already chosen | Nothing is chosen until you choose |
 | One folder open in two panes | Only one of them knew the size of the folders inside | Both show it |
+| Memory after many songs and videos | Every one that was chosen or looked at left a little behind | The same players are used again, so it stays level |
 
 ## 2.3.0
 

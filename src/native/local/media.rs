@@ -103,8 +103,26 @@ struct Shared {
     frame: Mutex<frame::Frame>,
 }
 
+/// Windows keeps something of every player it has made until the program ends,
+/// also of a closed one. So the players that played well are used again.
+static IDLE: Mutex<Vec<MediaPlayer>> = Mutex::new(Vec::new());
+/// One for the quick look and one for the details.
+const IDLE_MOST: usize = 2;
+
+/// What tells the player to stop calling us.
+type Silence = Box<dyn Fn(&MediaPlayer) -> windows::core::Result<()> + Send>;
+
+/// Lets go of its file. A player that does not follow is closed.
+fn retire(player: &MediaPlayer, calls: &[Silence]) -> windows::core::Result<()> {
+    player.Pause()?;
+    calls.iter().try_for_each(|silence| silence(player))?;
+    player.SetIsVideoFrameServerEnabled(false)?;
+    player.SetSource(None)
+}
+
 pub struct Media {
     player: MediaPlayer,
+    calls: Vec<Silence>,
     source: MediaSource,
     shared: Arc<Shared>,
     pub details: Details,
@@ -116,9 +134,23 @@ impl Drop for Media {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::Relaxed);
         let (player, source) = (self.player.clone(), self.source.clone());
+        let calls = std::mem::take(&mut self.calls);
+        // A late word about this file must not reach the next one.
+        let settled = self.shared.opened.load(Ordering::Acquire) && !self.failed();
         // Closing waits for the threads of the player. The window does not.
         std::thread::spawn(move || {
-            let _ = player.Close();
+            let kept = settled
+                && retire(&player, &calls).is_ok()
+                && IDLE.lock().is_ok_and(|mut idle| {
+                    let room = idle.len() < IDLE_MOST;
+                    if room {
+                        idle.push(player.clone());
+                    }
+                    room
+                });
+            if !kept {
+                let _ = player.Close();
+            }
             let _ = source.Close();
         });
     }
@@ -175,8 +207,10 @@ pub fn open(
         apartment()?;
         let source = MediaSource::CreateFromStream(&stream::open(file)?, &HSTRING::from(mime))?;
         let play = MediaPlaybackItem::Create(&source)?;
+        let idle = IDLE.lock().ok().and_then(|mut idle| idle.pop());
         let mut media = Media {
-            player: MediaPlayer::new()?,
+            player: idle.map_or_else(MediaPlayer::new, Ok)?,
+            calls: Vec::new(),
             source,
             shared: Arc::default(),
             details: Details::default(),
@@ -184,6 +218,10 @@ pub fn open(
         };
         let player = &media.player;
         player.SetAutoPlay(false)?;
+        // The last file may have changed them.
+        player.SetVolume(1.)?;
+        player.SetIsMuted(false)?;
+        player.PlaybackSession()?.SetPlaybackRate(1.)?;
         // Neither the media keys nor the volume overlay belong to a preview.
         player.CommandManager()?.SetIsEnabled(false)?;
         let notify = Arc::new(notify);
@@ -198,33 +236,39 @@ pub fn open(
             }
         };
         let shared = media.shared.clone();
-        player.MediaOpened(&TypedEventHandler::new(move |_, _| {
+        let calls = &mut media.calls;
+        let token = player.MediaOpened(&TypedEventHandler::new(move |_, _| {
             shared.opened.store(true, Ordering::Release);
             Ok(())
         }))?;
+        calls.push(Box::new(move |p| p.RemoveMediaOpened(token)));
         let (shared, say) = (media.shared.clone(), tell(&media.shared));
-        player.MediaFailed(&TypedEventHandler::new(move |_, _| {
+        let token = player.MediaFailed(&TypedEventHandler::new(move |_, _| {
             shared.failed.store(true, Ordering::Release);
             say();
             Ok(())
         }))?;
+        calls.push(Box::new(move |p| p.RemoveMediaFailed(token)));
         let (shared, say) = (media.shared.clone(), tell(&media.shared));
-        player.MediaEnded(&TypedEventHandler::new(move |_, _| {
+        let token = player.MediaEnded(&TypedEventHandler::new(move |_, _| {
             shared.ended.store(true, Ordering::Release);
             say();
             Ok(())
         }))?;
+        calls.push(Box::new(move |p| p.RemoveMediaEnded(token)));
         let say = tell(&media.shared);
-        player
-            .PlaybackSession()?
-            .PlaybackStateChanged(&TypedEventHandler::new(move |_, _| {
-                say();
-                Ok(())
-            }))?;
+        let session = player.PlaybackSession()?;
+        let token = session.PlaybackStateChanged(&TypedEventHandler::new(move |_, _| {
+            say();
+            Ok(())
+        }))?;
+        calls.push(Box::new(move |p| {
+            p.PlaybackSession()?.RemovePlaybackStateChanged(token)
+        }));
         if kind == Kind::Video {
             player.SetIsVideoFrameServerEnabled(true)?;
             let (shared, say) = (media.shared.clone(), tell(&media.shared));
-            player.VideoFrameAvailable(&TypedEventHandler::new(
+            let token = player.VideoFrameAvailable(&TypedEventHandler::new(
                 move |player: windows::core::Ref<MediaPlayer>, _| {
                     if !shared.closed.load(Ordering::Relaxed)
                         && let Ok(mut frame) = shared.frame.lock()
@@ -237,23 +281,25 @@ pub fn open(
                     Ok(())
                 },
             ))?;
+            calls.push(Box::new(move |p| p.RemoveVideoFrameAvailable(token)));
             // The picture comes before the end of a jump or right after it.
             let (shared, say) = (media.shared.clone(), tell(&media.shared));
-            player
-                .PlaybackSession()?
-                .SeekCompleted(&TypedEventHandler::new(
-                    move |session: windows::core::Ref<MediaPlaybackSession>, _| {
-                        if !shared.closed.load(Ordering::Relaxed)
-                            && let Ok(mut frame) = shared.frame.lock()
-                        {
-                            frame.receive(&session.ok()?.MediaPlayer()?)?;
-                            drop(frame);
-                            shared.moving.store(false, Ordering::Release);
-                            say();
-                        }
-                        Ok(())
-                    },
-                ))?;
+            let token = session.SeekCompleted(&TypedEventHandler::new(
+                move |session: windows::core::Ref<MediaPlaybackSession>, _| {
+                    if !shared.closed.load(Ordering::Relaxed)
+                        && let Ok(mut frame) = shared.frame.lock()
+                    {
+                        frame.receive(&session.ok()?.MediaPlayer()?)?;
+                        drop(frame);
+                        shared.moving.store(false, Ordering::Release);
+                        say();
+                    }
+                    Ok(())
+                },
+            ))?;
+            calls.push(Box::new(move |p| {
+                p.PlaybackSession()?.RemoveSeekCompleted(token)
+            }));
         }
         player.SetSource(&play)?;
         let start = Instant::now();

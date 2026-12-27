@@ -82,6 +82,39 @@ fn a_sound_plays_moves_and_shows_its_shape() -> io::Result<()> {
 }
 
 #[test]
+fn a_player_starts_afresh_with_every_file() -> io::Result<()> {
+    let root = folder("again")?;
+    let told = Arc::new(AtomicUsize::new(0));
+    for n in 1..=6 {
+        let path = root.join(format!("{n}.wav"));
+        fs::write(&path, samples::wav(n))?;
+        let count = told.clone();
+        let media = open(
+            &item(&path),
+            || false,
+            move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            },
+        )?;
+        assert_eq!(media.details.duration, Some(Duration::from_secs(n.into())));
+        assert!(!media.playing() && !media.muted() && media.position().is_zero());
+        assert_eq!((media.speed(), media.volume()), (1., 1.));
+        media.mute(true)?;
+        media.set_volume(0.2)?;
+        media.set_speed(2.)?;
+        media.play()?;
+        until("plays", || media.playing());
+        drop(media);
+        until("closed", || IDLE.lock().is_ok_and(|idle| !idle.is_empty()));
+        // Nobody hears of a file that was closed.
+        let before = told.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(told.load(Ordering::Relaxed), before);
+    }
+    fs::remove_dir_all(root)
+}
+
+#[test]
 fn a_sound_names_its_title_artist_and_album() -> io::Result<()> {
     let root = folder("tags")?;
     let path = root.join("song.mp3");
