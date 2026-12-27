@@ -56,9 +56,19 @@ fn main() -> std::process::ExitCode {
         unsafe {
             MessageBoxW(None, &msg, w!("new_win"), MB_ICONERROR);
         }
-        return ExitCode::FAILURE;
+        return end(ExitCode::FAILURE, 1);
     }
-    ExitCode::SUCCESS
+    end(ExitCode::SUCCESS, 0)
+}
+
+/// Everything is closed and saved by now. In the usual end all libraries still
+/// clean up without their threads, and the driver of a graphics card can fail at
+/// that. It did after Windows had drawn two PDF documents.
+#[cfg(windows)]
+fn end(code: std::process::ExitCode, number: u32) -> std::process::ExitCode {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), number) };
+    code
 }
 
 #[cfg(not(windows))]

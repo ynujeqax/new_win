@@ -28,6 +28,9 @@ Everything is compared with 2.3.0. The installer updates an installed new_win an
 | The arrows in a text of the quick look | Moved a mark that could not be seen, so nothing happened for a while | Scroll at once, also after you pressed a button of the card |
 | Markdown pages | A text cursor blinked on them | Nothing blinks |
 | The length of a song or a video | The player and the details could differ by a second | Both say the same |
+| Tables on Markdown pages | A short date could take two lines | Columns are as wide as their words |
+| Files after a look at several PDF files | Could end with a failure when you closed the window | Ends as usual |
+| The history of the computer and of programs | Was lost when the clock of the computer stood wrong for a while | Stays |
 
 ## 2.3.0
 
